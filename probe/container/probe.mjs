@@ -95,6 +95,19 @@ const PERP_HOSTS = { bookTicker: `${FSTREAM}/public/ws/`, aggTrade: `${FSTREAM}/
 const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
 const MAX_BUFFER = 4096;
 const relay = { clients: 0, messages: 0, sent: 0, merged: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
+// PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
+// one core (a "lite" container gets 1/16 of a core, about 6%); loopLagMs = the worst delay of a 100 ms
+// timer (a busy or throttled CPU shows here); ratePerS = Binance messages read a second; ageMs = our
+// clock - Binance's time on a recent best bid/ask, measured when we read it, before any relay delay.
+relay.health = { cpuPct: null, loopLagMs: null, ratePerS: null, ageMs: null };
+let cpu0 = process.cpuUsage(), t0 = Date.now(), msg0 = 0, lagMax = 0, tick = Date.now();
+setInterval(() => { const n = Date.now(); lagMax = Math.max(lagMax, n - tick - 100); tick = n; }, 100).unref();
+setInterval(() => {
+  const c = process.cpuUsage(cpu0), n = Date.now();
+  Object.assign(relay.health, { cpuPct: Math.round((c.user + c.system) / 10 / (n - t0)), loopLagMs: lagMax, ratePerS: Math.round((relay.messages - msg0) * 1000 / (n - t0)) });
+  cpu0 = process.cpuUsage(); t0 = n; msg0 = relay.messages; lagMax = 0;
+}, 10000).unref();
+const ageOf = (text) => { const m = /"E":(\d+)/.exec(text); if (m) relay.health.ageMs = Date.now() - Number(m[1]); };
 const wss = new WebSocketServer({ noServer: true });
 wss.on('connection', (client, req) => {
   const q = new URL(req.url, 'http://x').searchParams;
@@ -125,7 +138,11 @@ wss.on('connection', (client, req) => {
   };
   const ups = Object.entries(PERP_HOSTS).map(([stream, host]) => {
     const up = new WebSocket(`${host}${sym}@${stream}`);
-    up.onmessage = (ev) => { relay.messages++; (stream === 'bookTicker' ? onBest : onTrade)(String(ev.data)); };
+    up.onmessage = (ev) => {
+      const text = String(ev.data);
+      if (++relay.messages % 50 === 0 && stream === 'bookTicker') ageOf(text);
+      (stream === 'bookTicker' ? onBest : onTrade)(text);
+    };
     up.onclose = () => { try { client.close(1011, `binance ${stream} closed`); } catch { /* gone */ } };
     up.onerror = () => { try { client.close(1011, `binance ${stream} error`); } catch { /* gone */ } };
     return up;
