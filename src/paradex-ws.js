@@ -36,11 +36,13 @@ export const RETAIL_BOOK = 'interactive@15@100ms';
 
 // onData(family, data, arrivalMs, channel). getJwt: async () => token, or null for public data only.
 // only: a list of channels to subscribe instead of the usual ones (the Retail book connection).
-export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onReply, fetchFn, now, setTimer, name = 'paradex', only }) {
+// silentMs (PR #59): no message for 15 s on an open connection (normally one every 50-100 ms) means a
+// dead link: it is dropped and reopened.
+export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onReply, fetchFn, now, setTimer, name = 'paradex', only, silentMs = 15_000 }) {
   let id = 0;
   const pending = new Map();   // request id -> what it was
   const sock = new Socket({
-    name, url: WS_URLS[env] || WS_URLS.prod, fetchFn, now, setTimer,
+    name, url: WS_URLS[env] || WS_URLS.prod, fetchFn, now, setTimer, silentMs,
     async onOpen(s) {
       let jwt = null;
       try { jwt = getJwt ? await getJwt() : null; } catch (e) { s.stats.authError = String(e.message || e).slice(0, 100); }

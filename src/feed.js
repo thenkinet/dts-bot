@@ -6,6 +6,7 @@ import { Lob } from './lob.js';
 import { Trades } from './trades.js';
 import { ReadOnlyOms } from './oms.js';
 import { Series } from './leadlag.js';
+import { FEEDS } from './health.js';
 
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -58,6 +59,9 @@ export function lobFromRest(market, ob, at = 0) {
   lob.apply({ update_type: 's', inserts: [...lv(ob?.bids, 'BUY'), ...lv(ob?.asks, 'SELL')], last_updated_at: ob?.last_updated_at }, at);
   return lob;
 }
+
+const BASIS_TAU_MS = 60_000;           // the perp-spot gap is smoothed over about a minute
+const BASIS_KEEP_MS = 3_600_000;       // and trusted for an hour after the perp was last seen
 
 class Age {
   constructor(n = 500) { this.a = []; this.n = n; }
@@ -159,7 +163,43 @@ export class Feed {
       this.age.binancePerp.add(e.at - e.exchTs);
       const usd = this.binancePerpUsd();
       if (usd) this.series.binancePerp.push(e.at, usd);
+      this.trackBasis(e.at);
     }
+  }
+
+  // PR #59: the perp-spot gap, smoothed over about a minute while both are fresh, so that when the
+  // relay is down the spot price can stand in for the perp without a jump of a few bp.
+  trackBasis(at) {
+    const p = this.binancePerpUsd(), sp = this.binanceUsd();
+    if (!(p > 0 && sp > 0) || at - this.binance.at > 1000) return;
+    const b = p / sp - 1;
+    if (!this.basis) { this.basis = { v: b, at }; return; }
+    const w = 1 - Math.exp(-Math.max(0, at - this.basis.at) / BASIS_TAU_MS);
+    this.basis = { v: this.basis.v + w * (b - this.basis.v), at };
+  }
+
+  // When each feed last spoke (our clock, ms), for health.js. null = never.
+  lastAt(key) {
+    if (key === 'paradex') { const a = Math.max(this.bbo?.at ?? -Infinity, this.lob.receivedAt ?? -Infinity); return Number.isFinite(a) ? a : null; }
+    if (key === 'retail') return this.lobRetail.receivedAt ?? null;
+    if (key === 'spot') return this.binance?.at ?? null;
+    if (key === 'perp') return this.binancePerp?.at ?? null;
+    if (key === 'usdc') return this.usdc?.at ?? null;
+    return null;
+  }
+
+  // The Binance reference price in USD: the perp while it is fresh; else spot plus the last smoothed
+  // perp-spot gap (kept up to an hour); else plain spot; null when neither is fresh. PR #59.
+  reference(now) {
+    const fresh = (x, k) => x && now - x.at <= FEEDS[k].staleMs;
+    if (fresh(this.binancePerp, 'perp')) { const price = this.binancePerpUsd(); if (price > 0) return { src: 'perp', price }; }
+    if (fresh(this.binance, 'spot')) {
+      const spot = this.binanceUsd();
+      if (!(spot > 0)) return null;
+      if (this.basis && now - this.basis.at <= BASIS_KEEP_MS) return { src: 'spot', price: spot * (1 + this.basis.v), basisBps: this.basis.v * 10_000 };
+      return { src: 'spot-raw', price: spot };
+    }
+    return null;
   }
 
   // Binance perp mid in USD, the same way as spot (USDT price / USDCUSDT).
@@ -204,6 +244,7 @@ export class Feed {
     const f = this.fair(), bn = this.binanceUsd(), bp = this.binancePerpUsd(), mark = this.summary?.mark;
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
+      reference: this.reference(now), basisBps: this.basis ? this.basis.v * 10_000 : null,
       bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, perpRelay: this.perpRelay, usdc: this.usdc?.mid ?? null,
       gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null,
         fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn) },
