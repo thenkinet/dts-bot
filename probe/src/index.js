@@ -102,8 +102,32 @@ export async function slots(env, names = SLOTS) {
   return Object.fromEntries(rows);
 }
 
+// PR #58: slot "auto". Cloudflare can move a container to another city whenever dts-probe redeploys
+// (each merge to main does), so instead of a fixed slot name the engine asks for "auto": each slot says
+// where it runs (quick: no Binance ping), and the first in Tokyo (NRT) wins, then Osaka (KIX), then
+// Hong Kong (HKG), then any that answered. The choice is kept for 60 s, so a reconnect burst asks once.
+// When the container moves, its connection drops, the engine reconnects, and auto picks again.
+const PREFER = ['NRT', 'KIX', 'HKG'];
+let picked = null;   // { slot, where, at }
+export async function pickSlot(env, { now = Date.now, names = SLOTS, keepMs = 60_000 } = {}) {
+  if (picked && now() - picked.at < keepMs) return picked;
+  const rows = await Promise.all(names.map(async (slot) => {
+    try {
+      const r = await box(env, slot).fetch('http://container/where?quick=1');
+      return r.ok ? { slot, where: (await r.json()).where || '' } : null;
+    } catch { return null; }
+  }));
+  const ok = rows.filter((r) => r && /colo=[A-Z]{3}/.test(r.where));
+  const colo = (r) => /colo=([A-Z]{3})/.exec(r.where)[1];
+  const best = PREFER.map((c) => ok.find((r) => colo(r) === c)).find(Boolean) || ok[0];
+  if (!best) return null;
+  picked = { ...best, at: now() };
+  return picked;
+}
+export function forgetPick() { picked = null; }
+
 export function describeSlots(rows) {
-  const L = ['Relay container slots (each runs somewhere in Asia-Pacific). Pick one in Tokyo (colo=NRT) for PERP_RELAY_SLOT:'];
+  const L = ['Relay container slots (each runs somewhere in Asia-Pacific). With PERP_RELAY_SLOT = "auto" the engine uses the one in Tokyo (colo=NRT) by itself:'];
   for (const [slot, r] of Object.entries(rows)) {
     L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
   }
@@ -115,15 +139,23 @@ export default {
     const url = new URL(request.url);
     // The relay: the engine's WebSocket goes to the container named by ?slot= (PR #52).
     if (url.pathname === '/perp') {
-      const slot = url.searchParams.get('slot');
-      if (!SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
+      let slot = url.searchParams.get('slot');
+      if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+      if (slot === 'auto') {
+        const p = await pickSlot(env);
+        if (!p) return new Response('no relay slot answered', { status: 503 });
+        slot = p.slot;
+        url.searchParams.set('slot', slot);   // the container names itself in its hello message
+        request = new Request(url, request);
+      }
       return box(env, slot).fetch(request);
     }
     if (url.pathname === '/slots') {
       const r = await slots(env);
       if (url.searchParams.get('json')) return Response.json(r);
-      return new Response(describeSlots(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const p = picked && Date.now() - picked.at < 60_000 ? `\n"auto" (the engine's setting) last picked ${picked.slot} (${picked.where}).` : '';
+      return new Response(describeSlots(r) + p, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname !== '/') return new Response('not found', { status: 404 });
     const r = await runProbe(env);

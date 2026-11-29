@@ -318,7 +318,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
-    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}${st.ageMs.binancePerp != null ? `, Binance perp best ${ms(st.ageMs.binancePerp)} (via relay)` : ''}`,
+    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}${st.ageMs.binancePerp != null ? `, Binance perp best ${ms(st.ageMs.binancePerp)} (via relay${st.perpRelay ? ` ${st.perpRelay.slot}, ${st.perpRelay.where}` : ''})` : ''}`,
     '',
     'Who leads (last 10 min, 5 ms steps):',
     describeLag('Binance spot', 'Paradex best', lags?.binanceVsBbo),

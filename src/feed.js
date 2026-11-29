@@ -75,6 +75,7 @@ export class Feed {
     this.bbo = null;        // Paradex best bid/ask, from the bbo channel
     this.summary = null;    // Paradex mark, index, funding
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
+    this.perpRelay = null;     // which relay slot and city the perp comes through (PR #58)
     this.binancePerp = null;   // Binance perp (USDT-M) BTCUSDT best bid/ask, through the relay (PR #52)
     this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
     this.counts = {};       // messages per feed
@@ -151,6 +152,8 @@ export class Feed {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
       this.age.binanceTrades.add(e.at - e.exchTs);
+    } else if (e.kind === 'perpRelay') {
+      this.perpRelay = { slot: e.slot, where: e.where, at: e.at };
     } else if (e.kind === 'perpBbo' && e.symbol === this.binanceSymbol) {
       this.binancePerp = { bid: e.bid, ask: e.ask, at: e.at };
       this.age.binancePerp.add(e.at - e.exchTs);
@@ -201,7 +204,7 @@ export class Feed {
     const f = this.fair(), bn = this.binanceUsd(), bp = this.binancePerpUsd(), mark = this.summary?.mark;
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
-      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, usdc: this.usdc?.mid ?? null,
+      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, perpRelay: this.perpRelay, usdc: this.usdc?.mid ?? null,
       gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null,
         fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn) },
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
