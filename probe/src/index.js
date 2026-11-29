@@ -1,0 +1,96 @@
+// dts-probe: a separate Worker, deployed on its own, so nothing here can block the bot's deploy.
+// One read-only question: can Binance's perp be reached from Cloudflare by a route that is not a
+// Worker's own fetch()? Binance answers Worker fetches with 403 (likely a Cloudflare rule against
+// other customers' Workers, not a country rule). Three routes are compared:
+//   worker    the Worker's own fetch() (the bot's route today): expected 403
+//   container a Cloudflare Container calls out itself (its own network path)
+//   gateway   Workers VPC binding EGRESS (network_id "cf1:network"): out through Cloudflare Gateway
+// Public market data and "what is my IP" services only. No key, no account, never trades.
+// GET /        plain-text summary;  GET /?json=1  raw numbers
+import { Container } from '@cloudflare/containers';
+
+export class ProbeBox extends Container {
+  defaultPort = 8080;
+  sleepAfter = '2m';   // stops 2 minutes after the last probe, so it costs (almost) nothing
+}
+
+const IP_ECHO = { ipify: 'https://api.ipify.org?format=json', 'ifconfig.co': 'https://ifconfig.co/json', 'country.is': 'https://api.country.is/' };
+const BINANCE = {
+  'fapi (perp REST)': 'https://fapi.binance.com/fapi/v1/ticker/bookTicker?symbol=BTCUSDT',
+  'api (spot REST)': 'https://api.binance.com/api/v3/time',
+};
+const PERP_WS = 'https://fstream.binance.com/public/ws/btcusdt@bookTicker';
+const KEEP = ['server', 'x-cache', 'x-amz-cf-pop', 'cf-ray'];
+const short = (s, n = 90) => String(s ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+
+export async function get(fetchFn, url) {
+  const t0 = Date.now();
+  try {
+    const r = await fetchFn(url, { headers: { accept: 'application/json' } });
+    const text = await r.text();
+    let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+    const headers = Object.fromEntries(KEEP.map((h) => [h, r.headers.get(h)]).filter(([, v]) => v));
+    return { status: r.status, ms: Date.now() - t0, headers, ...(json ? { json } : { body: short(text) }) };
+  } catch (e) { return { error: short(e.message || e) }; }
+}
+
+// A WebSocket handshake, then 3 s of listening: messages and age on arrival.
+export async function listen(fetchFn, url, ms = 3000) {
+  let resp;
+  try { resp = await fetchFn(url, { headers: { Upgrade: 'websocket' } }); } catch (e) { return { ok: false, error: short(e.message || e) }; }
+  const ws = resp.webSocket;
+  if (!ws) { let b = ''; try { b = short(await resp.text()); } catch { /* status is enough */ } return { ok: false, status: resp.status, body: b }; }
+  const ages = []; let n = 0;
+  ws.accept();
+  ws.addEventListener('message', (ev) => { n++; try { const m = JSON.parse(ev.data); if (m.E) ages.push(Date.now() - m.E); } catch { /* counted */ } });
+  await new Promise((r) => setTimeout(r, ms));
+  try { ws.close(1000, 'probe done'); } catch { /* closed */ }
+  ages.sort((a, b) => a - b);
+  return { ok: n > 0, messages: n, ageMs: ages.length ? ages[Math.floor(ages.length / 2)] : null };
+}
+
+async function route(fetchFn) {
+  const pick = async (obj) => Object.fromEntries(await Promise.all(Object.entries(obj).map(async ([k, u]) => [k, await get(fetchFn, u)])));
+  const [ip, binance, perpWs] = await Promise.all([pick(IP_ECHO), pick(BINANCE), listen(fetchFn, PERP_WS)]);
+  return { ip, binance, perpWs };
+}
+
+export async function runProbe(env, fetchFn = (u, i) => fetch(u, i)) {
+  const worker = route(fetchFn);
+  const gateway = env.EGRESS ? route((u, i) => env.EGRESS.fetch(u, i)).catch((e) => ({ error: short(e.message || e) })) : Promise.resolve({ off: 'no EGRESS binding' });
+  const container = env.BOX
+    ? env.BOX.getByName('probe').fetch('http://container/probe').then(async (r) => (r.ok ? r.json() : { error: `HTTP ${r.status} ${short(await r.text())}` })).catch((e) => ({ error: short(e.message || e) }))
+    : Promise.resolve({ off: 'no BOX binding' });
+  let where = null;
+  try { where = (await (await fetchFn('https://www.cloudflare.com/cdn-cgi/trace')).text()).split('\n').filter((l) => /^colo=/.test(l)).join(' '); } catch { /* optional */ }
+  return { where, worker: await worker, container: await container, gateway: await gateway };
+}
+
+export function describe(r) {
+  const L = [`dts-probe (Worker in ${r.where || '?'}): can Binance perp be reached by a route that is not a Worker fetch?`];
+  for (const name of ['worker', 'container', 'gateway']) {
+    const p = r[name] || {};
+    L.push('', `== ${name} ==`);
+    if (p.off || p.error) { L.push(`  ${p.off ? `off (${p.off})` : `FAILED ${p.error}`}`); continue; }
+    for (const [k, v] of Object.entries(p.ip || {})) L.push(`  IP ${k}: ${v.error ? `FAILED ${v.error}` : v.json ? `${v.json.ip || '?'} ${v.json.country_iso || v.json.country || ''} ${v.json.asn_org || v.json.org || ''}`.trim() : `HTTP ${v.status} ${v.body || ''}`}`);
+    for (const [k, v] of Object.entries(p.binance || {})) {
+      if (v.error) { L.push(`  ${k}: FAILED ${v.error}`); continue; }
+      const h = v.headers || {}; const layer = [h.server, h['x-cache'], h['x-amz-cf-pop']].filter(Boolean).join(', ');
+      const ok = v.status === 200 && v.json ? (v.json.bidPrice ? ` bid ${v.json.bidPrice} ask ${v.json.askPrice}` : ' OK') : ` ${v.body || ''}`;
+      L.push(`  ${k}: ${v.status} ${v.ms} ms${layer ? ` [${layer}]` : ''}${ok}`);
+    }
+    const w = p.perpWs || {};
+    L.push(`  perp stream: ${w.ok ? `OK, ${w.messages} msgs in 3 s, data ${w.ageMs ?? '?'} ms old on arrival` : w.error ? `FAILED ${w.error}` : `HTTP ${w.status ?? '?'} ${w.body || 'connected, no data'}`}`);
+  }
+  return L.join('\n');
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/') return new Response('not found', { status: 404 });
+    const r = await runProbe(env);
+    if (url.searchParams.get('json')) return Response.json(r);
+    return new Response(describe(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  },
+};

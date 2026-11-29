@@ -1,0 +1,30 @@
+# dts-probe: a separate, read-only Worker (not the bot). Deployed on its own Workers Builds project
+# (root directory "probe"), so a failed deploy here never blocks the bot. No key, no secret.
+name = "dts-probe"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Route 2: a Cloudflare Container (smallest size, one instance at most) that calls out itself.
+[[containers]]
+class_name = "ProbeBox"
+image = "./container/Dockerfile"
+max_instances = 1
+instance_type = "lite"
+
+[[durable_objects.bindings]]
+name = "BOX"
+class_name = "ProbeBox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProbeBox"]
+
+# Route 3: out through Cloudflare Gateway (needs the Zero Trust steps already done on 2026-11-29).
+[[vpc_networks]]
+binding = "EGRESS"
+network_id = "cf1:network"
+remote = true
+
+[observability]
+enabled = true
