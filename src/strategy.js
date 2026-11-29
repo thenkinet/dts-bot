@@ -32,7 +32,8 @@ export function h1Config(env) {
 
 export class Observer {
   // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
-  constructor(cfg, { save, getJwt, fetchFn, now = Date.now, setTimer = setTimeout, every = setInterval, stopEvery = clearInterval } = {}) {
+  // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
+  constructor(cfg, { save, getJwt, fetchFn, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     this.rows = [];
@@ -89,7 +90,7 @@ export class Observer {
   status() {
     const now = this.now();
     return {
-      upMs: now - this.startedAt, snapshotMs: this.cfg.snapshotMs, rowsThisMinute: this.rows.length,
+      upMs: now - this.startedAt, snapshotMs: this.cfg.snapshotMs, depthUsd: this.cfg.depthUsd, rowsThisMinute: this.rows.length,
       sockets: this.sockets.map((s) => ({ name: s.name, state: s.state, ...s.stats })),
       ...this.feed.status(now),
     };
@@ -114,7 +115,7 @@ export function describeFeed(st, lags) {
     `Own orders/fills: ${own}`,
     '',
     `Paradex best ${n(st.bbo?.bid)} / ${n(st.bbo?.ask)}`,
-    `Fair (VAMP, $${Math.round((st.fair?.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
+    `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
     '',
