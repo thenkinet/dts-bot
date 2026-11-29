@@ -2,6 +2,7 @@
 //   GET  /health     liveness, plus which secrets are set (names only, never values)
 //   GET  /probe      can Cloudflare reach Paradex and Binance, near the caller and from the engine? No key needed
 //   GET  /binance    can Cloudflare receive Binance's live streams (WebSocket), from the engine and near the caller? Read-only, no key
+//   GET  /egress     from the engine: which country we are seen from (normal path and Gateway path), does Binance perp answer, other perps. Read-only, no key
 //   GET  /setup      one-time page: links Telegram to this bot (asks for the admin token)
 //   GET  /check      the Paradex check: tiny orders far from the price, cancelled (header x-admin-token required)
 //   (POST /alert, /tick and /signal answer 503 unless WEBHOOKS = "on")
@@ -13,7 +14,7 @@
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
-//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only)
+//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -26,6 +27,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
+import { egressProbe, describeEgress } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
 
 // ---------- small helpers ----------
@@ -152,6 +154,9 @@ export class Engine extends DurableObject {
     // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
     // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
     if (url.pathname === '/placeprobe') return Response.json(await placeProbe(this.ctx.storage, this.env));
+    // /egress (read-only): which country we are seen from, by the normal path and the Gateway path
+    // (EGRESS binding), and which perp prices answer. Public data only; it does not start the minute loop.
+    if (url.pathname === '/egress') return Response.json(await egressProbe(this.env));
     // Any contact starts the minute loop (reconcile, disaster stop, samples) if it is not running:
     // a new engine starts it at its first /status or /spread, not only at its first signal.
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + 1000);
@@ -690,6 +695,7 @@ const COMMANDS = [
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
   { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
+  { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
@@ -790,6 +796,11 @@ async function binanceBoth(env) {
   ]);
   return { engine: eng, here };
 }
+// /egress, run in the engine (Tokyo), where a perp feed would be used.
+async function egressFromEngine(env) {
+  try { return { engine: await (await engine(env).fetch('https://engine/egress')).json() }; }
+  catch (e) { return { engineError: String(e.message || e).slice(0, 200) }; }
+}
 async function probeFromHere() {
   const out = {};
   out.location = await whereAmI();
@@ -851,6 +862,13 @@ export default {
       const r = await binanceBoth(env);
       if (url.searchParams.get('json')) return Response.json(r);
       return new Response(describeBinance(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
+    if (url.pathname === '/egress') {
+      // Read-only: public data, no key. ?json=1 for the raw numbers.
+      const r = await egressFromEngine(env);
+      if (url.searchParams.get('json')) return Response.json(r);
+      return new Response(describeEgress(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
 
     if (url.pathname === '/check') {
@@ -966,7 +984,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -994,6 +1012,10 @@ export default {
         if (cmd === '/binance') {
           // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
           await telegram(env, `<pre>${esc(describeBinance(await binanceBoth(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/egress') {
+          // Read-only: which country the engine is seen from (normal and Gateway paths), Binance perp, other perps.
+          await telegram(env, `<pre>${esc(describeEgress(await egressFromEngine(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/version') await telegram(env, await versionsNow(env));
         if (cmd === '/feed') {
@@ -1041,8 +1063,8 @@ export default {
       // Side path timings: command in = Telegram's stamp (to the second) -> here; reply sent = our
       // answer, from receiving the command to Telegram accepting the reply. Never blocks the reply.
       const sendMs = Date.now() - inAt, inMs = Number(msg.date) > 0 ? Math.max(0, inAt - Number(msg.date) * 1000) : null;
-      // /binance listens for 8 s on purpose: left out, so it does not skew the reply times.
-      if (cmd !== '/binance') {
+      // /binance and /egress listen for seconds on purpose: left out, so they do not skew the reply times.
+      if (cmd !== '/binance' && cmd !== '/egress') {
         try { await engine(env).fetch('https://engine/tg', { method: 'POST', body: JSON.stringify({ inMs, sendMs }) }); } catch { /* measurement only */ }
       }
       return new Response('ok');

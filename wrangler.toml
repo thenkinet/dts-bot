@@ -48,6 +48,15 @@ MAX_DAILY_LOSS = "10"            # USD drop in account value since 00:00 UTC tha
 FLATTEN_CAP_BPS = "100"          # /flatten: IOC limit at most 1% beyond the touch
 DISASTER_STOP_BPS = "500"        # every position carries a reduce-only stop 5% beyond its entry, resting at Paradex
 
+# /egress test (PR #46, read-only): a second way out to the internet, through Cloudflare Gateway's
+# shared addresses instead of the Worker's own (which geolocate to the Netherlands, so Binance refuses
+# its perp). Workers VPC, beta, free during the beta. Needs a Zero Trust organization with the Gateway
+# proxy turned on (done once in the dashboard). Only /egress uses it; every other request is unchanged.
+[[vpc_networks]]
+binding = "EGRESS"
+network_id = "cf1:network"
+remote = true
+
 [[durable_objects.bindings]]
 name = "CONTROL"
 class_name = "Control"
