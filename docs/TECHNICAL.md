@@ -202,16 +202,18 @@ With `H1_FEED = "on"` the engine keeps WebSockets open to Paradex and Binance sp
 | Data | Resolution | Where |
 |---|---|---|
 | Every message | stamped to the ms on arrival | memory, about 10 minutes |
-| Snapshot: best bid/ask, fair, mark, Binance USD, last trade, API and Retail spreads (bp) | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, 24 h |
+| Snapshot: best bid/ask, fair, mark, Binance USD, last trade, API and Retail spreads (bp), Retail best bid/ask and Retail VAMP | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, `H1_KEEP_DAYS` (7 days) |
 | Retail book (`order_book.{market}.interactive@15@100ms`, with RPI orders), on a second connection: Paradex allows one book feed per market per connection, and leaves its own best-price fields blank on the plain snapshot feed | every 100 ms | memory; shown in `/feed`, never used for the fair price |
 | API (Pro) and Retail spreads in bp, from the top of each book | 1 sample/s | memory, 24 h: p50/p99/max over 1 h and 24 h in `/feed` |
 | REST check: both books read once over REST (`/orderbook/{market}` and `/interactive`) when `/feed` is asked | on demand | not saved |
-| Paradex trades | every trade | storage, `h1t:<minute>`, 24 h |
+| Paradex trades | every trade | storage, `h1t:<minute>`, `H1_KEEP_DAYS` (7 days) |
 
 Fair price = VAMP: the volume-weighted price of the first `VAMP_DEPTH_USD` ($25,000) on each side,
 averaged, after taking our own resting orders out of the book. Lead-lag correlates price changes on a
 5 ms grid over the last 10 minutes; both feeds use the engine's clock, so no clock difference enters it.
-`/feed` in Telegram, or `GET /feed` (header `x-admin-token`, `?json=1` for numbers). Each `/tick` also
+`/feed` in Telegram, or `GET /feed` (header `x-admin-token`, `?json=1` for numbers). Saved rows as CSV for offline
+analysis: `GET /h1/export?hours=2` (header `x-admin-token`; at most 2 h per call, `&to=<ms>` to page back, `&trades=1`
+for trades). Each `/tick` also
 records the fair price and Binance spot at that moment (`h1` field), next to the tool's Binance close.
 
 Limits: Paradex's book channel is sent at most every 50 ms, so the fair price moves on a 50 ms grid; the

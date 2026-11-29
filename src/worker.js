@@ -23,7 +23,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
-import { Observer, h1Config, describeFeed, restBooks, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_KEEP_MS, h1Key } from './strategy.js';
+import { Observer, h1Config, describeFeed, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -111,7 +111,7 @@ export class Engine extends DurableObject {
       save: async (entries) => {
         await st.put(entries);
         for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX]) {
-          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - H1_KEEP_MS), limit: 128 })).keys()];
+          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
       },
@@ -146,6 +146,17 @@ export class Engine extends DurableObject {
       const stale = [...(await st.list({ prefix: TICK_PREFIX, end: `${TICK_PREFIX}${String(Date.now() - KEEP_MS).padStart(15, '0')}` })).keys()];
       for (let i = 0; i < stale.length; i += 128) await st.delete(stale.slice(i, i + 128));
       return Response.json({ recorded: true });
+    }
+    // Saved H1 rows as CSV, for offline analysis: ?hours=1 (at most 2 per call), ?to=<ms> to page back,
+    // ?trades=1 for the trades instead of the 100 ms rows. Read-only.
+    if (url.pathname === '/h1/export') {
+      const hours = Math.min(2, Math.max(0.01, Number(url.searchParams.get('hours') || 1)));
+      const to = Number(url.searchParams.get('to')) || Date.now();
+      const prefix = url.searchParams.get('trades') ? H1_TRADE_PREFIX : H1_SNAP_PREFIX;
+      const got = await st.list({ prefix, start: h1Key(prefix, to - hours * 3_600_000), end: h1Key(prefix, to + 1) });
+      const minutes = [...got.values()];
+      const csv = prefix === H1_TRADE_PREFIX ? tradesCsv(minutes) : snapshotsCsv(minutes);
+      return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'x-minutes': String(minutes.length) } });
     }
     if (url.pathname === '/feed') {
       const h = this.ensureFeed();
@@ -805,6 +816,11 @@ export default {
     if (url.pathname === '/feed') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       return engine(env).fetch(`https://engine/feed${url.search}`);
+    }
+
+    if (url.pathname === '/h1/export') {
+      if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
+      return engine(env).fetch(`https://engine/h1/export${url.search}`);
     }
 
     if (url.pathname === '/engine') {

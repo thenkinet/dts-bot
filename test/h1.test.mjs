@@ -8,7 +8,7 @@ import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
-import { Observer, h1Config, describeFeed, restBooks, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { Observer, h1Config, describeFeed, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
 
 let fails = 0;
@@ -94,8 +94,8 @@ await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last 
   assert.match(text, /Retail tighter than API 100% of the time/);
   assert.doesNotMatch(text, /Paradex's best/, 'Paradex leaves its own best prices blank on these feeds: no line');
   const row = f.snapshot(now);
-  assert.deepEqual(SNAPSHOT_COLS.slice(-2), ['apiSpreadBps', 'retailSpreadBps']);
-  assert.deepEqual(row.slice(-2), [17.04, 0.12]);
+  assert.deepEqual(SNAPSHOT_COLS.slice(-5), ['apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp']);
+  assert.deepEqual(row.slice(-5), [17.04, 0.12, 58430.1, 58430.8, 58430.45], 'the Retail book is saved too, for offline analysis');
   assert.equal(row.length, SNAPSHOT_COLS.length);
   // a Retail book silent for over 5 s counts as missing
   assert.equal(f.spreadsNow(now + 6000).retail, null);
@@ -163,6 +163,22 @@ await t('Trades arriving on both connections are counted once; the Retail mid is
   assert.equal(f.status(20).trades.count, 2, 'the count leaves out duplicates');
   f.onParadex('order_book_retail', book([[100, 1]], [[101, 1]]), 5);
   assert.deepEqual(f.series.paradexRetail.last(), [5, 100.5]);
+});
+
+await t('CSV export: rows of every saved minute under the newest columns; older minutes get blanks', () => {
+  const old = { cols: ['t', 'bid', 'ask'], rows: [[1, 100, 101]] };
+  const now = { cols: SNAPSHOT_COLS, rows: [SNAPSHOT_COLS.map((c, i) => (c === 'retailVamp' ? null : i))] };
+  const lines = snapshotsCsv([old, now]).trim().split('\n');
+  assert.equal(lines[0], SNAPSHOT_COLS.join(','));
+  assert.equal(lines[1], ['1', '100', '101', ...Array(SNAPSHOT_COLS.length - 3).fill('')].join(','));
+  assert.equal(lines[2].split(',').length, SNAPSHOT_COLS.length);
+  assert.equal(lines[2].split(',').at(-1), '', 'a null is an empty cell');
+  assert.equal(tradesCsv([{ rows: [[5, 6, 100.5, 0.01, 1]] }]), 't,at,price,size,side\n5,6,100.5,0.01,1\n');
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  const st = { ...f.status(1), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 };
+  assert.doesNotMatch(describeFeed(st, { hour: { spanMs: 5 * 60_000 } }), /Last \d+ min \(100 ms/, 'under 11 min: same as the 10 min block, not shown');
+  assert.match(describeFeed(st, { hour: { spanMs: 3_600_000 } }), /Last 60 min \(100 ms steps\):\nBinance spot vs Paradex Retail mid: not enough data yet/);
+  assert.equal(h1Config({}).keepMs, 7 * 86_400_000); assert.equal(h1Config({ H1_KEEP_DAYS: '2' }).keepMs, 2 * 86_400_000);
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {

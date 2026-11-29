@@ -15,7 +15,7 @@ import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.j
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
-export const H1_KEEP_MS = 24 * 3_600_000;
+export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
 export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 
 export function h1Config(env) {
@@ -27,6 +27,7 @@ export function h1Config(env) {
     snapshotMs: Math.max(10, Number(env.SNAPSHOT_MS || 100)),
     depthUsd: Number(env.VAMP_DEPTH_USD || 25_000),
     book: env.PARADEX_BOOK_FEED || 'snapshot@15@50ms',
+    keepMs: Math.max(1, Number(env.H1_KEEP_DAYS || 7)) * 24 * 3_600_000,   // how long saved rows and trades are kept
     // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
   };
@@ -85,10 +86,17 @@ export class Observer {
 
   stop() { this.stopEvery(this.timer); for (const s of this.sockets) s.stop(); }
 
-  // Who leads, over the last windowMs of recorded prices (default 10 minutes).
+  // Who leads, over the last windowMs of recorded prices (default 10 minutes). The slow lead-lag and the
+  // follow-through are also given over the last hour (hour: ...), for a steadier answer.
   leadLag({ windowMs = 10 * 60_000, stepMs = 5, maxLagMs = 300 } = {}) {
-    const to = this.now(), from = to - windowMs, s = this.feed.series;
+    const to = this.now(), from = to - windowMs, s = this.feed.series, h = to - 3_600_000;
     return {
+      hour: {
+        spanMs: Math.min(3_600_000, to - (s.binance.firstT() ?? to)),
+        binanceVsRetail: leadLag(s.binance, s.paradexRetail, { from: h, to, stepMs: 100, maxLagMs: 3000 }),
+        followRetail: followThrough(s.binance, s.paradexRetail, { from: h, to }),
+        followFair: followThrough(s.binance, s.paradexFair, { from: h, to }),
+      },
       binanceVsBbo: leadLag(s.binance, s.paradexBbo, { from, to, stepMs, maxLagMs }),
       binanceVsFair: leadLag(s.binance, s.paradexFair, { from, to, stepMs, maxLagMs }),
       binanceVsRetail: leadLag(s.binance, s.paradexRetail, { from, to, stepMs, maxLagMs }),
@@ -164,6 +172,26 @@ export function restTrades(j, now = Date.now()) {
   return { n: t.length, spanMs: now - Math.min(...t), lastAgoMs: now - Math.max(...t) };
 }
 
+// Saved rows as CSV, for offline analysis: one header line, then one line per 100 ms row.
+// minutes: [{ cols, rows }] as saved under h1s:, oldest first. Columns may differ between minutes (an
+// older minute has fewer): each minute's own columns are mapped onto the newest set, missing ones empty.
+export function snapshotsCsv(minutes) {
+  const cols = minutes.reduce((best, m) => ((m?.cols?.length || 0) > best.length ? m.cols : best), SNAPSHOT_COLS);
+  const out = [cols.join(',')];
+  for (const m of minutes) {
+    const idx = cols.map((c) => (m.cols || []).indexOf(c));
+    for (const r of m.rows || []) out.push(idx.map((i) => (i < 0 || r[i] == null ? '' : r[i])).join(','));
+  }
+  return out.join('\n') + '\n';
+}
+
+// Saved trades as CSV.
+export function tradesCsv(minutes) {
+  const out = ['t,at,price,size,side'];
+  for (const m of minutes) for (const r of m.rows || []) out.push(r.join(','));
+  return out.join('\n') + '\n';
+}
+
 // Two lines for one book: levels, dollars and best price per side; the average price for depthUsd.
 export function bookLines(label, b, depthUsd) {
   if (!b) return [];
@@ -231,6 +259,11 @@ export function describeFeed(st, lags, rest) {
     'Does Paradex follow Binance? (share of each Binance move, 100 ms steps)',
     describeFollow('Binance', 'Retail mid', lags?.follow?.retail),
     describeFollow('Binance', 'fair', lags?.follow?.fair),
+    // The same over the last hour (once there is more than 10 minutes of data).
+    ...(lags?.hour?.spanMs > 11 * 60_000 ? ['', `Last ${Math.round(lags.hour.spanMs / 60_000)} min (100 ms steps):`,
+      describeLag('Binance spot', 'Paradex Retail mid', lags.hour.binanceVsRetail),
+      describeFollow('Binance', 'Retail mid', lags.hour.followRetail),
+      describeFollow('Binance', 'fair', lags.hour.followFair)] : []),
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
   ].join('\n');
