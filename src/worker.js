@@ -167,7 +167,7 @@ export class Engine extends DurableObject {
       if (env.LATENCY_TEST !== 'on') return Response.json({ refused: 'LATENCY_TEST is not "on" in wrangler.toml' });
       if (!looksSet(env.PARADEX_ACCOUNT) || !looksSet(env.PARADEX_PRIVATE_KEY)) return Response.json({ refused: 'no Paradex keys' });
       if (this._latencyTest) return Response.json({ refused: 'a latency test is already running' });
-      if ((await controlCall(env, '')).halted) return Response.json({ refused: 'the bot is halted (/resume first)' });
+      if ((await controlCall(env, '')).halted) return Response.json({ refused: 'the bot is paused (halted), so no test orders are placed' });
       if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
       const { cycles } = await request.json().catch(() => ({}));
       const h = this.ensureFeed();
