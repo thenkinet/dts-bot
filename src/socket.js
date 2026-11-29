@@ -2,9 +2,12 @@
 // WebSocket upgrade through fetch, so a refusal shows its HTTP status). Every message is stamped
 // with our clock, in ms, the moment it arrives. Read-only plumbing: it sends only what it is given
 // (subscriptions), never an order.
+//
+// Cloudflare refuses fetch and setTimeout called as a method of another object ("Illegal
+// invocation"), so the defaults are small wrappers, never the bare functions stored on `this`.
 
 export class Socket {
-  constructor({ name, url, onOpen, onText, onBinary, fetchFn = fetch, now = Date.now, setTimer = setTimeout, maxBackoffMs = 30_000 }) {
+  constructor({ name, url, onOpen, onText, onBinary, fetchFn = (u, i) => fetch(u, i), now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), maxBackoffMs = 30_000 }) {
     Object.assign(this, { name, url, onOpen, onText, onBinary, fetchFn, now, setTimer, maxBackoffMs });
     this.ws = null; this.state = 'idle'; this.stopped = false;
     this.stats = { connects: 0, messages: 0, binary: 0, lastAt: null, lastError: null, connectedAt: null, connectMs: null };
