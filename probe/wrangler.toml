@@ -10,7 +10,8 @@ workers_dev = true
 class_name = "ProbeBox"
 image = "./container/Dockerfile"
 max_instances = 6               # 5 relay slots (relay-0..4, see /slots) + the probe page's own
-instance_type = "lite"
+instance_type = "basic"         # PR #55: 1/4 of a CPU core, 1 GiB. "lite" (1/16 core) could not keep up with
+                                # ~400 perp msgs/s: the relay fell 30 s to 5 min behind Binance.
 
 # PR #51: keep the container in Asia-Pacific, near Binance's perp (AWS Tokyo). The first run landed
 # in Europe (address NL, CloudFront FRA/AMS) and the data arrived ~300 ms old.
