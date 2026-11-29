@@ -36,5 +36,28 @@ if (sdk) for (const [label, h] of jobs) {
   check(`${label} hash identical to the official Paradex SDK`, c && BigInt(c.hash) === h);
 }
 if (sdk) check('official-SDK file covers every case', jobs.every(([label]) => sdk.cases.some((x) => x.label === label)));
+// Same hashes once the fast tables are on (the engine turns them on; the checks above ran without).
+{
+  const { warmPedersen } = await import('../src/pedersen.js');
+  warmPedersen();
+  for (const [label] of jobs) {
+    const o = V.orders.find((x) => 'order:' + x.label === label);
+    const h = o ? orderHash(V.chain_id_str, V.account_address, o) : authHash(V.chain_id_str, V.account_address, V.auth.timestamp, V.auth.expiration);
+    check(`${label} hash identical with fast tables`, BigInt(byLabel[label].hash) === h);
+  }
+}
+// The fast Pedersen hash (src/pedersen.js) must equal the library's on any input, edges included.
+{
+  const { pedersen: ref } = await import('@scure/starknet');
+  const { pedersen, warmPedersen } = await import('../src/pedersen.js');
+  warmPedersen();
+  const PRIME = 2n ** 251n + 17n * 2n ** 192n + 1n;
+  let x = 0x1234567n, same = 0, n = 0;
+  const next = () => (x = (x * 0x5DEECE66Dn + 0xBn + (x >> 17n) * 0x9E3779B97F4A7C15n) % PRIME);
+  const pairs = [[0n, 0n], [1n, 2n], [PRIME - 1n, PRIME - 1n], [2n ** 251n, 2n ** 248n - 1n], [2n ** 248n, 255n]];
+  for (let i = 0; i < 200; i++) pairs.push([next(), i % 9 ? next() : BigInt(i)]);
+  for (const [a, b] of pairs) { n++; if (BigInt(ref(a, b)) === pedersen(a, b)) same++; }
+  check('fast Pedersen equals @scure/starknet on 205 inputs', same === n, `(${same}/${n})`);
+}
 console.log(fail ? `\n${fail} check(s) failed` : '\nAll required checks passed');
 process.exit(fail ? 1 : 0);

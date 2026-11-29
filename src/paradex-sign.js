@@ -2,7 +2,13 @@
 // Implements StarkNet typed-data hashing (legacy "StarkNetDomain" revision)
 // on top of @scure/starknet only, so the Worker bundle stays small.
 // Message layouts follow Paradex's public API documentation.
-import { keccak, computeHashOnElements, sign, verify, getStarkKey, getPublicKey, Signature } from '@scure/starknet';
+// Speed (PR #56): Pedersen hashing uses the table-based pedersen.js, and the parts of each message that
+// never change (type names, the Paradex domain, our account) are hashed once and reused. An order
+// signature went from about 27 ms to about 4 ms (node test/bench-sign.mjs). Same bytes signed:
+// test/test.mjs checks every hash against the Python oracle and Paradex's official SDK.
+import { pedersen } from './pedersen.js';
+export { warmPedersen } from './pedersen.js';
+import { keccak, sign, verify, getStarkKey, getPublicKey, Signature } from '@scure/starknet';
 
 const enc = new TextEncoder();
 
@@ -20,27 +26,35 @@ export function toFelt(v) {
   return n;
 }
 
-const typeHash = (name, fields) =>
-  keccak(enc.encode(`${name}(${fields.map((f) => `${f}:felt`).join(',')})`));
+// Small cache for values that depend only on constants (type strings, chain id, account).
+const memo = new Map();
+const cached = (key, f) => { let v = memo.get(key); if (v === undefined) { v = f(); memo.set(key, v); } return v; };
 
-const hashElements = (xs) => BigInt(computeHashOnElements(xs));
+const typeHash = (name, fields) => cached(`type:${name}`, () =>
+  keccak(enc.encode(`${name}(${fields.map((f) => `${f}:felt`).join(',')})`)));
 
-const structHash = (name, fields, values) =>
-  hashElements([typeHash(name, fields), ...fields.map((f) => toFelt(values[f]))]);
+// hashOnElements([typeHash, ...values]), with the first step pedersen(0, typeHash) done once per type.
+const structHash = (name, fields, values) => {
+  let h = cached(`type0:${name}`, () => pedersen(0n, typeHash(name, fields)));
+  for (const f of fields) h = pedersen(h, toFelt(values[f]));
+  return pedersen(h, BigInt(fields.length + 1));
+};
 
 const DOMAIN_FIELDS = ['name', 'chainId', 'version'];
 const REQUEST_FIELDS = ['method', 'path', 'body', 'timestamp', 'expiration'];
 const ORDER_FIELDS = ['timestamp', 'market', 'side', 'orderType', 'size', 'price'];
 
 // chainIdStr is the StarkNet chain id string from Paradex's /system/config.
+// = hashOnElements(['StarkNet Message', domain hash, account, struct hash]); the first three steps
+// depend only on the chain id and the account, so they are computed once and reused.
 export function messageHash(chainIdStr, account, primaryType, fields, message) {
-  const domain = { name: 'Paradex', chainId: toFelt(chainIdStr), version: '1' };
-  return hashElements([
-    toFelt('StarkNet Message'),
-    structHash('StarkNetDomain', DOMAIN_FIELDS, domain),
-    toFelt(account),
-    structHash(primaryType, fields, message),
-  ]);
+  const prefix = cached(`msg:${chainIdStr}:${account}`, () => {
+    const domain = { name: 'Paradex', chainId: toFelt(chainIdStr), version: '1' };
+    let h = pedersen(0n, toFelt('StarkNet Message'));
+    h = pedersen(h, structHash('StarkNetDomain', DOMAIN_FIELDS, domain));
+    return pedersen(h, toFelt(account));
+  });
+  return pedersen(pedersen(prefix, structHash(primaryType, fields, message)), 4n);
 }
 
 // Exact decimal -> integer scaled by 1e8 (Paradex quantum), no floating point.
