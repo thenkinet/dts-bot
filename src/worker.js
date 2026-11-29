@@ -18,6 +18,7 @@
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
+import { warmPedersen } from './paradex-sign.js';
 import { runCheck } from './check.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8, floorToStep, floorToTick, ceilToTick } from './paradex-client.js';
@@ -124,7 +125,9 @@ export class Engine extends DurableObject {
   }
 
   px() {
-    if (!this._px) this._px = paradex(this.env);
+    // Fast order signing (PR #56): build the Pedersen tables once, with the client. px() is first used
+    // by the minute reconcile after a start, so a real order never waits for this.
+    if (!this._px) { warmPedersen(); this._px = paradex(this.env); }
     return this._px;
   }
 
