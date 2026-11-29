@@ -64,11 +64,13 @@ export class Control extends DurableObject {
     }
     // Read-only: which Cloudflare data centre this object lives in (it never moves), for /feed.
     if (url.pathname === '/where') return Response.json({ where: await whereAmI() });
-    if (url.pathname === '/halt' && !(await this.ctx.storage.get('halted'))) {
-      await this.ctx.storage.put('halted', { at: Date.now(), by: url.searchParams.get('by') || 'telegram' });
+    if (url.pathname === '/halt') {
+      if (!(await this.ctx.storage.get('halted'))) await this.ctx.storage.put('halted', { at: Date.now(), by: url.searchParams.get('by') || 'telegram' });
+      // Every halt request is counted, even when already paused: a running /latencytest stops on it.
+      await this.ctx.storage.put('lastHaltAt', Date.now());
     }
     if (url.pathname === '/resume') await this.ctx.storage.delete('halted');
-    return Response.json({ halted: (await this.ctx.storage.get('halted')) || null });
+    return Response.json({ halted: (await this.ctx.storage.get('halted')) || null, lastHaltAt: (await this.ctx.storage.get('lastHaltAt')) || 0 });
   }
 }
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
@@ -200,18 +202,27 @@ export class Engine extends DurableObject {
       if (env.LATENCY_TEST !== 'on') return Response.json({ refused: 'LATENCY_TEST is not "on" in wrangler.toml' });
       if (!looksSet(env.PARADEX_ACCOUNT) || !looksSet(env.PARADEX_PRIVATE_KEY)) return Response.json({ refused: 'no Paradex keys' });
       if (this._latencyTest) return Response.json({ refused: 'a latency test is already running' });
-      if ((await controlCall(env, '')).halted) return Response.json({ refused: 'the bot is paused (halted), so no test orders are placed' });
+      // The test runs whether or not the bot is paused: the pause keeps blocking signals and every other
+      // order; only these minimum-size, post-only, far-from-market test orders go through. Any halt request
+      // (/killall, the daily-loss stop) sent after it starts stops it before its next order.
+      const ctl = await controlCall(env, '');
+      const haltSeenAt = ctl.lastHaltAt || 0, paused = Boolean(ctl.halted);
       if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
       const { cycles } = await request.json().catch(() => ({}));
       const h = this.ensureFeed();
       const listen = h?.status().sockets?.[0]?.private ? (fn) => h.feed.listenOrders(fn) : null;
       this._latencyTest = runLatencyTest({ px: this.px(), market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION,
-        stop: async () => ((await controlCall(env, '')).halted ? 'the bot was halted' : null) })
+        stop: async () => {
+          const c = await controlCall(env, '');
+          if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
+          if (!paused && c.halted) return 'the bot was halted';
+          return null;
+        } })
         .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return telegram(env, `<pre>${esc(describeLatencyTest(r))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'); })
         .catch((e) => telegram(env, `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
         .finally(() => { this._latencyTest = null; });
       this.ctx.waitUntil(this._latencyTest);
-      return Response.json({ started: true, cycles: Math.min(LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+      return Response.json({ started: true, paused, cycles: Math.min(LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
     }
     if (url.pathname === '/feed') {
       const h = this.ensureFeed();
@@ -1050,11 +1061,11 @@ export default {
           // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
           const args = (msg.text || '').trim().toLowerCase().split(/\s+/).slice(1);
           if (args[0] !== 'go') {
-            await telegram(env, `Latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill; timed from sending to Paradex's answer, to our feed seeing it rest, then cancelled and timed until our feed sees it gone. One order at a time; anything left open is cancelled at the end.\n`
+            await telegram(env, `Latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill; timed from sending to Paradex's answer, to our feed seeing it rest, then cancelled and timed until our feed sees it gone. One order at a time; anything left open is cancelled at the end. It runs even while the bot is paused (the pause still blocks everything else); /killall stops it.\n`
               + `Send "/latencytest go" for 5 cycles, or "/latencytest go 10" (at most ${LATENCY_TEST_MAX_CYCLES}). Results in about 3 s per cycle.`);
           } else {
             const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cycles: Number(args[1]) || 5 }) })).json();
-            await telegram(env, r.refused ? `Latency test refused: ${r.refused}` : `Latency test started: ${r.cycles} cycles${r.feed ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * 3} s.`);
+            await telegram(env, r.refused ? `Latency test refused: ${r.refused}` : `Latency test started: ${r.cycles} cycles${r.paused ? ' (bot paused: only these test orders go out)' : ''}${r.feed ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * 3} s.`);
           }
         }
       } catch (e) {
