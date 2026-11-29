@@ -428,11 +428,13 @@ export class Engine extends DurableObject {
         return (...a) => timed(LABEL[k] || String(k).slice(0, 9), () => v.apply(t, a));
       },
     });
-    // The guard's two parts, timed apart: the pause flag (Control object) and the account value (daily
-    // loss). Both are always read here, as when the bot runs; the real guard skips the second while paused.
+    // The guard's two parts, each timed: the pause flag (Control object) and the account value (daily
+    // loss), read at the same time as the real guard does (PR #57).
     const guard = async () => {
-      await timed('pause', () => controlCall(this.env, ''));
-      if (Number(this.env.MAX_DAILY_LOSS) > 0) await timed('account', () => this.dailyLoss());
+      await Promise.all([
+        timed('pause', () => controlCall(this.env, '')),
+        Number(this.env.MAX_DAILY_LOSS) > 0 ? timed('account', () => this.dailyLoss()) : null,
+      ]);
       return null;
     };
     const t0 = Date.now();
@@ -518,9 +520,15 @@ export class Engine extends DurableObject {
   }
 
   // Checked before every order. Returns null to allow it, or the reason to stop.
+  // The pause flag and the account value (daily loss) are read at the same time (PR #57): the check
+  // takes the slower of the two (~11 ms) instead of both added up. Same answers as before: a pause
+  // wins over everything, and any failed read stops the order.
   async guard() {
-    if ((await controlCall(this.env, '')).halted) return 'HALTED';
-    const d = await this.dailyLoss();
+    const [ctl, loss] = await Promise.allSettled([controlCall(this.env, ''), this.dailyLoss()]);
+    if (ctl.status === 'rejected') throw ctl.reason;
+    if (ctl.value.halted) return 'HALTED';
+    if (loss.status === 'rejected') throw loss.reason;
+    const d = loss.value;
     if (d.breached) return `MAX_DAILY_LOSS reached (lost ${d.loss.toFixed(2)} since ${d.date} 00:00 UTC): engine HALTED`;
     return null;
   }
