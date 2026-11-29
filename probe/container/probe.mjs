@@ -81,24 +81,59 @@ async function probe() {
 }
 
 // The relay (PR #52): GET /perp?symbol=btcusdt with a WebSocket upgrade. For each client (the engine)
-// it opens Binance's perp best bid/ask and trades and passes every message on unchanged. Public data
-// only; nothing the client sends is passed to Binance. When either side closes, both close, and the
-// engine reconnects.
+// it opens Binance's perp best bid/ask and trades and passes them on. Public data only; nothing the
+// client sends is passed to Binance. When either side closes, both close, and the engine reconnects.
+//
+// PR #54: the path to the engine carries about 200 messages a second, and Binance sends about 400
+// (best bid/ask changes very often), so passing every message on built a queue minutes long. Now only
+// the newest best bid/ask is kept: it goes out at once if the last one left GAP_MS ago, otherwise when
+// GAP_MS is up, and a newer one replaces it while it waits. Trades all go out. If the outgoing buffer
+// still holds more than MAX_BUFFER bytes, nothing new is added to it (best bid/ask waits, trades are
+// skipped and counted), so the engine never reads old data.
 const FSTREAM = process.env.BINANCE_FSTREAM || 'wss://fstream.binance.com';   // overridden only by the local test
 const PERP_HOSTS = { bookTicker: `${FSTREAM}/public/ws/`, aggTrade: `${FSTREAM}/market/ws/` };
-const relay = { clients: 0, messages: 0, since: Date.now() };
+const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
+const MAX_BUFFER = 4096;
+const relay = { clients: 0, messages: 0, sent: 0, merged: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
 const wss = new WebSocketServer({ noServer: true });
 wss.on('connection', (client, req) => {
-  const sym = (new URL(req.url, 'http://x').searchParams.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const q = new URL(req.url, 'http://x').searchParams;
+  const sym = (q.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const gap = Math.min(Math.max(Number(q.get('gap')) || GAP_MS, 0), 1000);
   relay.clients++;
+  let latest = null, lastSent = 0, timer = null;
+  const room = () => {
+    relay.maxBuffered = Math.max(relay.maxBuffered, client.bufferedAmount);
+    return client.readyState === 1 && client.bufferedAmount <= MAX_BUFFER;
+  };
+  const flush = () => {
+    timer = null;
+    if (latest == null || client.readyState !== 1) return;
+    if (!room()) { timer = setTimeout(flush, Math.max(gap, 1)); return; }
+    client.send(latest); latest = null; lastSent = Date.now(); relay.sent++;
+  };
+  const onBest = (text) => {
+    if (latest != null) relay.merged++;
+    latest = text;
+    if (timer) return;
+    const wait = gap - (Date.now() - lastSent);
+    if (wait <= 0) flush(); else timer = setTimeout(flush, wait);
+  };
+  const onTrade = (text) => {
+    if (!room()) { relay.skipped++; return; }
+    client.send(text); relay.sent++;
+  };
   const ups = Object.entries(PERP_HOSTS).map(([stream, host]) => {
     const up = new WebSocket(`${host}${sym}@${stream}`);
-    up.onmessage = (ev) => { if (client.readyState === 1) { client.send(String(ev.data)); relay.messages++; } };
+    up.onmessage = (ev) => { relay.messages++; (stream === 'bookTicker' ? onBest : onTrade)(String(ev.data)); };
     up.onclose = () => { try { client.close(1011, `binance ${stream} closed`); } catch { /* gone */ } };
     up.onerror = () => { try { client.close(1011, `binance ${stream} error`); } catch { /* gone */ } };
     return up;
   });
-  client.on('close', () => { relay.clients--; for (const up of ups) { try { up.close(); } catch { /* closed */ } } });
+  client.on('close', () => {
+    relay.clients--; if (timer) clearTimeout(timer);
+    for (const up of ups) { try { up.close(); } catch { /* closed */ } }
+  });
 });
 
 http.createServer(async (req, res) => {
