@@ -8,9 +8,10 @@
 //   POST /tick       a charting tool's 1-minute bar-close alert {src?, bar, ts?, price}: delays per tool, for /latency. Never trades.
 //   POST /signal     Track A: a directional signal {id, side: long|short|flat, price?, size?} for the Engine
 //   GET  /engine     the Engine's state: last report, target, queue (header x-admin-token required)
+//   GET  /version    which code is live: the Worker's and the engine's (they differ for up to 5 min after a deploy). No key
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
-//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
+//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -87,6 +88,9 @@ function missingSettings(env) {
 }
 
 export class Engine extends DurableObject {
+  // When this copy of the engine started: it restarts on each deploy (up to 5 min later) or eviction.
+  bornAt = Date.now();
+
   // One Paradex client per Engine instance, so its login token is reused (review D8).
   px() {
     if (!this._px) this._px = paradex(this.env);
@@ -181,6 +185,7 @@ export class Engine extends DurableObject {
       const text = url.searchParams.get('full') ? await this.marketReport() : await this.shortMarket(days);
       return new Response(text, { headers: { 'content-type': 'text/plain' } });
     }
+    if (url.pathname === '/version') return Response.json(versionInfo(this.env, { bornAt: this.bornAt, feedUpMs: this._h1 ? Date.now() - this._h1.startedAt : null }));
     if (url.pathname === '/state') {
       return Response.json({
         target: await st.get('target'), last: await st.get('last'), queue: (await st.get('queue')) || [],
@@ -494,6 +499,33 @@ const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ? { loca
 const control = (env) => env.CONTROL.get(env.CONTROL.idFromName('account'));
 const controlCall = async (env, path) => (await control(env).fetch(`https://control${path}`)).json();
 
+// ---------- versions ----------
+// Which code is running here. CF_VERSION_METADATA (a wrangler binding) is Cloudflare's own version id
+// and upload time for the code this copy runs; it is missing in tests and older deploys.
+const versionInfo = (env, extra = {}) => ({
+  version: VERSION, cfId: env.CF_VERSION_METADATA?.id || null, cfAt: env.CF_VERSION_METADATA?.timestamp || null, ...extra,
+});
+
+// The /version answer. The Worker (routes, Telegram) takes new code at once; the engine, always busy,
+// can keep its old code for up to 5 minutes after a deploy (Cloudflare's deferred code updates).
+export function describeVersions(worker, eng, now = Date.now()) {
+  const id = (v) => (v?.cfId ? ` · Cloudflare ${String(v.cfId).slice(0, 8)}` : '');
+  const at = (v) => (v?.cfAt ? `, uploaded ${String(v.cfAt).slice(11, 16)} UTC` : '');
+  const mins = (ms) => (ms == null ? '?' : ms < 60_000 ? 'under 1 min' : `${Math.floor(ms / 60_000)} min`);
+  const lines = ['Live versions', `Front end (Telegram, routes): ${worker.version}${id(worker)}${at(worker)}`];
+  if (!eng || eng.error) {
+    lines.push(`Engine: no answer (${eng?.error || 'unknown'})`);
+    return lines.join('\n');
+  }
+  lines.push(`Engine (orders, /feed): ${eng.version}${id(eng)}, running ${mins(now - eng.bornAt)}`
+    + (eng.feedUpMs != null ? `, live feed up ${mins(eng.feedUpMs)}` : ''));
+  const same = worker.cfId && eng.cfId ? worker.cfId === eng.cfId : worker.version === eng.version;
+  lines.push(same ? 'Both run the same code.' : 'The engine still runs the older code: it switches by itself within 5 minutes of a deploy.');
+  return lines.join('\n');
+}
+const versionsNow = async (env) => describeVersions(versionInfo(env),
+  await engine(env).fetch('https://engine/version').then((r) => r.json()).catch((e) => ({ error: String(e.message || e).slice(0, 100) })));
+
 // ---------- Paradex and Telegram ----------
 // The kill switch uses its own subkey, so it still works if the engine's key is revoked.
 // On prod the Engine refuses to trade without it (missingSettings); here it falls back to the
@@ -532,6 +564,7 @@ const COMMANDS = [
   { command: 'latency', description: 'Bar close to order, by module (7d, full)' },
   { command: 'binance', description: 'Can Cloudflare receive Binance live? (read-only, ~10 s)' },
   { command: 'feed', description: 'Live prices: Paradex fair price, Binance spot, who leads' },
+  { command: 'version', description: 'Which code is live (front end and engine)' },
   { command: 'killall', description: 'Halt and cancel every order' },
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
@@ -761,6 +794,10 @@ export default {
       return engine(env).fetch('https://engine/signal', { method: 'POST', body: JSON.stringify(sig) });
     }
 
+    if (url.pathname === '/version') {
+      return new Response(await versionsNow(env), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
     if (url.pathname === '/feed') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       return engine(env).fetch(`https://engine/feed${url.search}`);
@@ -791,7 +828,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /killall, /flatten, /resume.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -820,6 +857,7 @@ export default {
           // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
           await telegram(env, `<pre>${esc(describeBinance(await binanceBoth(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
+        if (cmd === '/version') await telegram(env, await versionsNow(env));
         if (cmd === '/feed') {
           // H1, read-only: what the live feed sees now, and who leads.
           const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);

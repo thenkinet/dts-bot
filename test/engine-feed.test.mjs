@@ -1,6 +1,7 @@
 // The Engine's /feed route and the Worker's /feed and Telegram /feed. Network is mocked.
 import assert from 'node:assert/strict';
-const { default: worker, Engine } = await import('../src/worker.js');
+const { default: worker, Engine, describeVersions } = await import('../src/worker.js');
+const { VERSION } = await import('../src/version.js');
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -64,6 +65,48 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
 await t('Worker /feed needs the admin token', async () => {
   const r = await worker.fetch(new Request('https://x.workers.dev/feed'), { ...env(), ADMIN_TOKEN: 'a'.repeat(20) });
   assert.equal(r.status, 403);
+});
+
+await t('/version: engine reports its own code and how long it has run', async () => {
+  const meta = { id: 'abcdef12-3456', timestamp: '2026-11-29T09:14:40.000Z' };
+  const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ CF_VERSION_METADATA: meta }));
+  const j = await (await e.fetch(new Request('https://engine/version'))).json();
+  assert.equal(j.version, VERSION);
+  assert.equal(j.cfId, meta.id);
+  assert.ok(Date.now() - j.bornAt < 5000);
+  assert.equal(j.feedUpMs, null);
+});
+
+await t('/version text: same code, older engine code, and an engine that does not answer', () => {
+  const now = Date.parse('2026-11-29T09:20:00Z');
+  const w = { version: 'PR #26', cfId: 'new11111-x', cfAt: '2026-11-29T09:14:40.000Z' };
+  const same = describeVersions(w, { ...w, bornAt: now - 3 * 60_000, feedUpMs: 2 * 60_000 }, now);
+  assert.match(same, /Front end \(Telegram, routes\): PR #26 · Cloudflare new11111, uploaded 09:14 UTC/);
+  assert.match(same, /Engine \(orders, \/feed\): PR #26 · Cloudflare new11111, running 3 min, live feed up 2 min/);
+  assert.match(same, /Both run the same code/);
+  const old = describeVersions(w, { version: 'PR #25', cfId: 'old22222-y', bornAt: now - 9 * 60_000 }, now);
+  assert.match(old, /Engine \(orders, \/feed\): PR #25 · Cloudflare old22222, running 9 min/);
+  assert.match(old, /older code: it switches by itself within 5 minutes/);
+  assert.match(describeVersions(w, { error: 'timeout' }, now), /Engine: no answer \(timeout\)/);
+  // Without Cloudflare's ids (tests, local): the PR numbers decide.
+  assert.match(describeVersions({ version: 'PR #26' }, { version: 'PR #26', bornAt: now }, now), /Both run the same code/);
+});
+
+await t('Telegram /version answers with both versions', async () => {
+  calls.length = 0;
+  const admin = 'a'.repeat(20);
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`));
+  const secret = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const eng = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env());
+  const fullEnv = { ...env(), ADMIN_TOKEN: admin, TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222',
+    ENGINE: { idFromName: () => ({ toString: () => 'x' }), get: () => ({ fetch: (u) => eng.fetch(new Request(u)) }) } };
+  globalThis.fetch = async (url, init = {}) => { calls.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return new Response('{"ok":true}'); };
+  await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({ message: { text: '/version', chat: { id: 111 }, from: { id: 222 } } }) }), fullEnv);
+  const sent = calls.find((c) => c.url.endsWith('/sendMessage'));
+  assert.match(sent.body.text, /Live versions/);
+  assert.match(sent.body.text, new RegExp(`Engine \\(orders, /feed\\): ${VERSION}, running under 1 min`));
+  assert.match(sent.body.text, /Both run the same code/);
 });
 
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
