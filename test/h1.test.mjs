@@ -417,6 +417,16 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   assert.match(text2, /Binance perp 2\.0 USD/);
   assert.match(text2, /Binance perp best 10 ms \(via relay\)/);
   assert.match(text2, /Binance perp vs Binance spot: not enough data yet/);
+  // PR #58: slot "auto"; the relay's hello names the slot and city, and /feed shows it.
+  assert.equal(h1Config({ PERP_RELAY_SLOT: 'auto' }).perpSlot, 'auto');
+  const relay2 = fakeFetch();
+  const sock2 = binancePerpSocket({ relayFetch: relay2, slot: 'auto', onEvent: (e) => withRelay.feed.onBinance(e), now: () => clock });
+  await sock2.start();
+  assert.equal(relay2.sockets[0].url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt');
+  relay2.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT loc=JP' });
+  assert.deepEqual(withRelay.feed.perpRelay, { slot: 'relay-0', where: 'colo=NRT loc=JP', at: 1000 });
+  assert.equal(withRelay.feed.binancePerpUsd(), 2, 'a hello is not a price');
+  assert.match(describeFeed(withRelay.status(), withRelay.leadLag()), /Binance perp best 10 ms \(via relay relay-0, colo=NRT loc=JP\)/);
 });
 
 await t('Observer: a snapshot row every 100 ms, saved once a minute with the trades', async () => {

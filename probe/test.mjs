@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s === '@cloudflare/containers') return { url: 'data:text/javascript,export class Container {}', shortCircuit: true }; return n(s, c); }`));
-const { default: worker, runProbe, describe, slots, describeSlots } = await import('./src/index.js');
+const { default: worker, runProbe, describe, slots, describeSlots, pickSlot, forgetPick } = await import('./src/index.js');
 
 const net = (blocked) => async (url, init) => {
   if (init?.method && init.method !== 'GET') throw new Error('only reads');
@@ -47,6 +47,32 @@ assert.equal((await worker.fetch(new Request('https://dts-probe/perp?slot=relay-
 const sl = describeSlots(await slots(relayEnv));
 assert.match(sl, /relay-1: colo=NRT loc=X, round trip to Binance 4 ms/);
 assert.match(sl, /relay-0: colo=HKG loc=X, round trip to Binance 58 ms/);
+
+// PR #58: slot "auto" picks the Tokyo container (NRT), then KIX, then HKG, and keeps the choice 60 s.
+const autoEnv = (map) => { const asked = []; return { asked, BOX: { getByName: (n) => ({ fetch: async (req) => {
+  if (typeof req === 'string') { asked.push([n, req]); return map[n] === 'down' ? new Response('x', { status: 500 }) : Response.json({ where: `colo=${map[n]} loc=X` }); }
+  return new Response('upgraded', { status: 200, headers: { 'x-box': n, 'x-path': new URL(req.url).search, 'x-up': req.headers.get('Upgrade') || '' } });
+} }) } }; };
+forgetPick();
+let env2 = autoEnv({ 'relay-0': 'BOM', 'relay-1': 'HKG', 'relay-2': 'down', 'relay-3': 'NRT', 'relay-4': 'KIX' });
+res = await worker.fetch(up('https://dts-probe/perp?slot=auto&symbol=btcusdt'), env2);
+assert.equal(res.headers.get('x-box'), 'relay-3');
+assert.equal(res.headers.get('x-path'), '?slot=relay-3&symbol=btcusdt');
+assert.equal(res.headers.get('x-up'), 'websocket');
+assert.ok(env2.asked.every(([, u]) => u === 'http://container/where?quick=1'));
+const n = env2.asked.length;
+res = await worker.fetch(up('https://dts-probe/perp?slot=auto&symbol=btcusdt'), env2);
+assert.equal(res.headers.get('x-box'), 'relay-3'); assert.equal(env2.asked.length, n, 'kept for 60 s');
+forgetPick();
+assert.equal((await pickSlot(autoEnv({ 'relay-0': 'BOM', 'relay-1': 'HKG', 'relay-2': 'KIX', 'relay-3': 'MAA', 'relay-4': 'BLR' }))).slot, 'relay-2');
+forgetPick();
+assert.equal((await pickSlot(autoEnv({ 'relay-0': 'down', 'relay-1': 'BOM', 'relay-2': 'MAA', 'relay-3': 'down', 'relay-4': 'BLR' }))).slot, 'relay-1');
+forgetPick();
+assert.equal(await pickSlot(autoEnv({ 'relay-0': 'down', 'relay-1': 'down', 'relay-2': 'down', 'relay-3': 'down', 'relay-4': 'down' })), null);
+res = await worker.fetch(up('https://dts-probe/perp?slot=auto'), autoEnv({ 'relay-0': 'down', 'relay-1': 'down', 'relay-2': 'down', 'relay-3': 'down', 'relay-4': 'down' }));
+assert.equal(res.status, 503);
+assert.equal((await worker.fetch(new Request('https://dts-probe/perp?slot=auto'), env2)).status, 426);
+forgetPick();
 assert.equal(sl.split('\n').length, 6);
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');

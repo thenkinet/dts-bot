@@ -49,10 +49,15 @@ function listen(url, ms = 3000) {
 }
 
 // Where the container runs (Cloudflare's trace from inside it: colo = nearest Cloudflare site).
+// PR #58: kept once known (a container does not move while it runs).
+let whereKnown = null;
 async function where() {
+  if (whereKnown) return whereKnown;
   try {
     const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(5000) })).text();
-    return t.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' ');
+    const w = t.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' ');
+    if (/colo=/.test(w)) whereKnown = w;
+    return w;
   } catch (e) { return `? (${short(e.message)})`; }
 }
 
@@ -114,6 +119,11 @@ wss.on('connection', (client, req) => {
   const sym = (q.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
   const gap = Math.min(Math.max(Number(q.get('gap')) || GAP_MS, 0), 1000);
   relay.clients++;
+  // PR #58: first message to the engine says which slot and city it is talking to.
+  const slot = (q.get('slot') || '').replace(/[^a-z0-9-]/g, '').slice(0, 20);
+  const hello = (w) => { if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHello', slot, where: w })); };
+  hello(whereKnown || '?');
+  if (!whereKnown) where().then((w) => { if (whereKnown) hello(w); });
   let latest = null, lastSent = 0, timer = null;
   const room = () => {
     relay.maxBuffered = Math.max(relay.maxBuffered, client.bufferedAmount);
@@ -154,7 +164,10 @@ wss.on('connection', (client, req) => {
 });
 
 http.createServer(async (req, res) => {
-  if (req.url.startsWith('/where')) {
+  if (req.url.startsWith('/where?quick=1')) {
+    // For slot "auto" (PR #58): only where it runs, no Binance ping.
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: await where() }));
+  } else if (req.url.startsWith('/where')) {
     // For /slots: where this container runs and how far Binance is.
     const [loc, clk] = await Promise.all([where(), clock()]);
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay }));
