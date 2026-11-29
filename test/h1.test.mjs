@@ -57,6 +57,10 @@ await t('/feed shows the book behind the fair price and the trade count', () => 
   assert.match(text, /Book: 1 bids \(\$58k\) best 58384\.6 · 2 asks \(\$59k\) best 58484\.2/);
   assert.match(text, /Average price for \$25k: selling 58384\.60 · buying 586\d\d\.\d\d/);
   assert.match(text, /Paradex trades: 1, last 2 s ago/);
+  assert.doesNotMatch(text, /Paradex's best/, 'no line until Paradex sends its own best prices');
+  f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
+  assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
+    /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {

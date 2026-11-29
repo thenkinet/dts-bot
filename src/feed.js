@@ -45,6 +45,7 @@ export class Feed {
       if (this.bbo.bid > 0 && this.bbo.ask > 0) this.series.paradexBbo.push(at, (this.bbo.bid + this.bbo.ask) / 2);
     } else if (family === 'order_book') {
       this.lob.apply(d, at);
+      if (d.best_interactive || d.best_api) this.bookBest = { interactive: d.best_interactive, api: d.best_api };
       this.age.book.add(at - this.lob.updatedAt);
       const f = this.fair();
       if (f) this.series.paradexFair.push(at, f.fair);
@@ -102,7 +103,7 @@ export class Feed {
       return { levels: lv.length, usd: lv.reduce((a, [p, q]) => a + p * q, 0), best: lv[0]?.[0] ?? null };
     };
     const v = this.lob.vamp({ depthUsd: this.depthUsd, own });
-    return { bid: side('BUY'), ask: side('SELL'), bidVwap: v?.bidVwap ?? null, askVwap: v?.askVwap ?? null };
+    return { bid: side('BUY'), ask: side('SELL'), bidVwap: v?.bidVwap ?? null, askVwap: v?.askVwap ?? null, paradexBest: this.bookBest || null };
   }
 
   status(now) {

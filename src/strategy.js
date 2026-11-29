@@ -126,6 +126,10 @@ export function describeFeed(st, lags) {
     ...(st.book ? [
       `Book: ${st.book.bid.levels} bids ($${k(st.book.bid.usd)}) best ${n(st.book.bid.best)} · ${st.book.ask.levels} asks ($${k(st.book.ask.usd)}) best ${n(st.book.ask.best)}`,
       `Average price for $${k(st.depthUsd)}: selling ${n(st.book.bidVwap, 2)} · buying ${n(st.book.askVwap, 2)}`,
+      // Paradex's own best prices: the Retail ("interactive") book can include RPI orders the app shows
+      // but Pro orders cannot hit; the API book is what we can trade against.
+      ...(st.book.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
+        + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
     ] : []),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
