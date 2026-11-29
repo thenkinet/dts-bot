@@ -80,7 +80,7 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   assert.deepEqual(rest, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15', 'https://api.prod.paradex.trade/v1/trades?market=BTC-USD-PERP&page_size=100']);
   const urls = calls.map((c) => c.url).filter((u) => !rest.includes(u) && !pings.includes(u));
   assert.ok(urls.includes('https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1'));
-  assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1(\?sbeSchemaId=1&sbeSchemaVersion=1)?$|data-stream\.binance\.vision\/ws\//.test(u)), urls.join(' '));
+  assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1(\?sbeSchemaId=1&sbeSchemaVersion=1)?$|data-stream\.binance\.vision\/ws\/|^https:\/\/www\.cloudflare\.com\/cdn-cgi\/trace$/.test(u)), urls.join(' '));
   // Every socket really reached fetch, then was refused (503) and is waiting to retry: no Illegal invocation.
   await new Promise((r) => setImmediate(r));
   for (const s of j.sockets) assert.ok(!/Illegal invocation/.test(s.lastError || ''), `${s.name}: ${s.lastError}`);
@@ -89,6 +89,24 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   assert.match(text, /Fair \(VAMP, \$25k a side\)/, 'the depth is shown even before any data');
   e._h1.stop();
   assert.deepEqual(illegal, []);
+});
+
+await t('Engine /feed: times 5 reads of the pause flag and shows where both objects live; never sets or clears it', async () => {
+  calls.length = 0;
+  const paths = [];
+  const CONTROL = { idFromName: () => 'a', get: () => ({ fetch: async (u) => { const p = new URL(u).pathname; paths.push(p);
+    return Response.json(p === '/where' ? { where: 'colo=FRA loc=DE' } : { halted: { at: 1 } }); } }) };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = strict('fetch', async (url, init) => (String(url) === 'https://www.cloudflare.com/cdn-cgi/trace'
+    ? new Response('fl=1\ncolo=ICN\nloc=KR\n') : realFetch(url, init)));
+  try {
+    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', CONTROL }));
+    const text = await (await e.fetch(new Request('https://engine/feed'))).text();
+    assert.deepEqual(paths, ['/', '/', '/', '/', '/', '/where'], 'only reads: never /halt or /resume');
+    assert.match(text, /pause-flag check \(Control\)\s+\d+  best \d+, 5 tries; before each new order, not a cancel/);
+    assert.match(text, /Where: engine ICN \(KR\), pause flag FRA \(DE\), Paradex AWS Tokyo/);
+    e._h1.stop();
+  } finally { globalThis.fetch = realFetch; }
 });
 
 await t('Worker /feed needs the admin token', async () => {

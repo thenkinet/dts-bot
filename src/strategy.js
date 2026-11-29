@@ -201,7 +201,14 @@ export const COMPUTE_US_PER_BOOK = 15;   // Node 22, 15 levels a side, 2026-11-2
 // have a cancel acknowledged, against the 300 ms delay on Retail orders. ping: pingParadex() (REST round
 // trips to /system/time and Paradex's clock minus ours). One way Paradex -> us = age on arrival + clock
 // offset, since the age is measured with Paradex's stamp against our clock. Read-only.
-export function describeLatency(st, ping) {
+// "colo=ICN loc=KR" (from Cloudflare's trace page) -> "ICN (KR)": the data centre's airport code and country.
+export function placeLabel(s) {
+  const colo = /colo=([A-Z]{3})/.exec(String(s || ''))?.[1], loc = /loc=([A-Z]{2})/.exec(String(s || ''))?.[1];
+  return colo ? `${colo}${loc ? ` (${loc})` : ''}` : null;
+}
+
+// ctrl: Engine.controlPing() (reads of the pause flag, and where the engine and the Control object live).
+export function describeLatency(st, ping, ctrl) {
   if (!ping) return [];
   const ms = (x) => (x == null || !Number.isFinite(x) ? '?' : `${Math.round(x)}`);
   const off = ping.clockOffset;
@@ -219,6 +226,10 @@ export function describeLatency(st, ping) {
     row('us -> Paradex -> us (REST)', ms(rtt), ping.n ? `best ${ms(ping.rttMin)}, ${ping.n} tries` : 'no answer'),
     row('= cancel answered after a move', ms(total), 'if a cancel takes one round trip'),
     row('Retail orders are delayed by', '300'),
+    ...(ctrl ? [
+      row('pause-flag check (Control)', ms(ctrl.n ? ctrl.median : null), ctrl.n ? `best ${ms(ctrl.min)}, ${ctrl.n} tries; before each new order, not a cancel` : 'no answer'),
+      `Where: engine ${ctrl.engineWhere || '?'}, pause flag ${ctrl.controlWhere || '?'}, Paradex AWS Tokyo (Cloudflare airport codes; NRT/KIX = Japan).`,
+    ] : []),
     `Placing a new order adds our signing, ~${SIGN_MS_OFFLINE} ms (measured offline); a cancel needs none.`,
     'Real order and cancel times: /latencytest.',
   ];
@@ -236,7 +247,7 @@ export function bookLines(label, b, depthUsd) {
 }
 
 // The /feed answer in plain words. rest: the REST check ({ api, retail }: book summaries or { error }).
-export function describeFeed(st, lags, rest, ping) {
+export function describeFeed(st, lags, rest, ping, ctrl) {
   if (!st) return 'H1 feed is off (H1_FEED is not "on" in wrangler.toml).';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
@@ -297,7 +308,7 @@ export function describeFeed(st, lags, rest, ping) {
       describeFollow('Binance', 'Retail mid', lags.hour.followRetail),
       describeFollow('Binance', 'fair', lags.hour.followFair)] : []),
     '',
-    ...describeLatency(st, ping),
+    ...describeLatency(st, ping, ctrl),
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
   ].join('\n');
