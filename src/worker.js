@@ -48,9 +48,14 @@ const MAX_ALERT_AGE_MS = 30_000;
 // ---------- Durable Objects ----------
 // One Control object per account: the persistent HALT flag. Any engine must read
 // it before EVERY order, and a halted engine places nothing until /resume.
+// It lives next to the engine (same ENGINE_REGION hint), so that read is short. A new Control object
+// starts HALTED: moving to a new region never lets the bot trade without a /resume.
 export class Control extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
+    if (!(await this.ctx.storage.get('createdAt'))) {
+      await this.ctx.storage.put({ createdAt: Date.now(), halted: { at: Date.now(), by: 'new pause flag (starts paused)' } });
+    }
     // Read-only: which Cloudflare data centre this object lives in (it never moves), for /feed.
     if (url.pathname === '/where') return Response.json({ where: await whereAmI() });
     if (url.pathname === '/halt' && !(await this.ctx.storage.get('halted'))) {
@@ -259,10 +264,25 @@ export class Engine extends DurableObject {
   async alarm() {
     // A retired engine (ENGINE_REGION changed) stops its minute loop and forgets its state, so two
     // engines never manage the same account. Its disaster stops are left to the new engine.
+    // Its saved H1 rows stay readable (/h1/export?region=<old>) for H1_KEEP_DAYS, then everything goes.
     if (this.ctx.id.toString() !== engineId(this.env).toString()) {
-      console.log(JSON.stringify({ event: 'engine.retired', id: this.ctx.id.toString() }));
-      await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.deleteAll();
+      const st = this.ctx.storage, keepMs = h1Config(this.env).keepMs;
+      this._h1?.stop(); this._h1 = null;
+      const retiredAt = await st.get('retiredAt');
+      if (retiredAt && Date.now() >= retiredAt + keepMs) {
+        console.log(JSON.stringify({ event: 'engine.retired.cleared', id: this.ctx.id.toString() }));
+        await st.deleteAlarm();
+        await st.deleteAll();
+        return;
+      }
+      if (!retiredAt) {
+        console.log(JSON.stringify({ event: 'engine.retired', id: this.ctx.id.toString() }));
+        const keep = (k) => k.startsWith(H1_SNAP_PREFIX) || k.startsWith(H1_TRADE_PREFIX);
+        const drop = [...(await st.list()).keys()].filter((k) => !keep(k));
+        for (let i = 0; i < drop.length; i += 128) await st.delete(drop.slice(i, i + 128));
+        await st.put('retiredAt', Date.now());
+      }
+      await st.setAlarm((retiredAt || Date.now()) + keepMs + 60_000);
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
@@ -557,7 +577,10 @@ const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION 
 const engineId = (env) => env.ENGINE.idFromName(engineName(env));
 const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 
-const control = (env) => env.CONTROL.get(env.CONTROL.idFromName('account'));
+// The pause flag sits in the engine's region: one per account and region, created there by the hint.
+// The first one (before PR #40) was named "account", with no hint, and sat in London.
+const controlName = (env) => `account${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}`;
+const control = (env) => env.CONTROL.get(env.CONTROL.idFromName(controlName(env)), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 const controlCall = async (env, path) => (await control(env).fetch(`https://control${path}`)).json();
 
 // ---------- versions ----------
@@ -867,7 +890,10 @@ export default {
 
     if (url.pathname === '/h1/export') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
-      return engine(env).fetch(`https://engine/h1/export${url.search}`);
+      // ?region=apac reads a retired engine's saved rows (kept H1_KEEP_DAYS after a region change).
+      const region = url.searchParams.get('region');
+      const target = region && /^[a-z-]{2,12}$/.test(region) ? env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_REGION: region }))) : engine(env);
+      return target.fetch(`https://engine/h1/export${url.search}`);
     }
 
     if (url.pathname === '/engine') {

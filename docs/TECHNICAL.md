@@ -117,6 +117,12 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      `FLATTEN_CAP_BPS` (default 1%) beyond the touch, then re-reads the positions and reports what is left.
      Never a market order. Test it on the testnet before relying on it.
    - `/resume` clears the HALT flag. The Engine reads the flag before **every** order.
+   - Where they run: the engine and the HALT flag (the Control object) both use the `ENGINE_REGION` location
+     hint (`apac-ne`, Northeast Asia, near Paradex in AWS Tokyo), so the check before each order is short.
+     `/feed` shows where each one runs and how long the check takes. Changing `ENGINE_REGION` creates a new
+     engine and a new HALT flag; the new flag **starts paused**, so nothing trades until `/resume`. The old
+     engine drops its trading state, keeps its saved H1 rows for `H1_KEEP_DAYS` (read them with
+     `/h1/export?region=<old region>`), then clears itself. Change it only when flat.
    - `/latencytest` explains the real-order latency test; `/latencytest go [n]` runs it (5 cycles by default, at
      most 10). Each cycle: one post-only BUY at the minimum size, 10% below the best bid so it cannot fill; timed
      from sending to Paradex's REST answer, to our orders feed seeing it, to it resting (OPEN); then cancelled and
