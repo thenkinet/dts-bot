@@ -105,7 +105,7 @@ export async function slots(env, names = SLOTS) {
 export function describeSlots(rows) {
   const L = ['Relay container slots (each runs somewhere in Asia-Pacific). Pick one in Tokyo (colo=NRT) for PERP_RELAY_SLOT:'];
   for (const [slot, r] of Object.entries(rows)) {
-    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}`}`);
+    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}`}`);
   }
   return L.join('\n');
 }
