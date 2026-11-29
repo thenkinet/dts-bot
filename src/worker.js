@@ -4,6 +4,7 @@
 //   GET  /binance    can Cloudflare receive Binance's live streams (WebSocket), from the engine and near the caller? Read-only, no key
 //   GET  /setup      one-time page: links Telegram to this bot (asks for the admin token)
 //   GET  /check      the Paradex check: tiny orders far from the price, cancelled (header x-admin-token required)
+//   (POST /alert, /tick and /signal answer 503 unless WEBHOOKS = "on")
 //   POST /alert      relays a TradingView/MMT test alert to Telegram (secret + fresh ts in the body)
 //   POST /tick       a charting tool's 1-minute bar-close alert {src?, bar, ts?, price}: delays per tool, for /latency. Never trades.
 //   POST /signal     Track A: a directional signal {id, side: long|short|flat, price?, size?} for the Engine
@@ -822,6 +823,12 @@ export default {
         await runCheck(paradex(env), env.MARKET, (...a) => lines.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')));
       } catch { /* the failing step is already in lines */ }
       return new Response(lines.join('\n'), { headers: { 'content-type': 'text/plain' } });
+    }
+
+    // All incoming webhooks (TradingView/MMT/OpenMarket alerts: /alert, /tick, /signal) are refused unless
+    // WEBHOOKS = "on" in wrangler.toml. Nothing is read, stored or forwarded to the engine while off.
+    if (['/alert', '/tick', '/signal'].includes(url.pathname) && request.method === 'POST' && env.WEBHOOKS !== 'on') {
+      return new Response('webhooks are off (WEBHOOKS in wrangler.toml)', { status: 503 });
     }
 
     if (url.pathname === '/alert' && request.method === 'POST') {
