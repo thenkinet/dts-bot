@@ -32,6 +32,9 @@ PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, 
 H1_KEEP_DAYS = "7"               # saved 100 ms rows and trades are kept this many days (about 100 MB a day, 0.7 GB for 7 days)
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
 
+# Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
+LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses
+
 # Risk limits: the bot refuses to trade if either is missing
 MAX_POSITION = "0.0004"          # hard cap on |position| (~$25), checked before every order
 MAX_DAILY_LOSS = "10"            # USD drop in account value since 00:00 UTC that halts the bot

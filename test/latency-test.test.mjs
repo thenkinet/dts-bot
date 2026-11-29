@@ -1,0 +1,188 @@
+// The latency test with real orders (src/latency-test.js) against a fake Paradex: timings per leg,
+// refusals, clean-up of anything left open, and the Engine's and Telegram's safety refusals.
+// Nothing here reaches Paradex.
+import assert from 'node:assert/strict';
+import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from '../src/latency-test.js';
+import { Feed } from '../src/feed.js';
+const { default: worker, Engine } = await import('../src/worker.js');
+
+let fails = 0;
+const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
+
+// A fake clock: every call to the fake exchange moves time on; feed updates arrive at set delays.
+function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, goneMs = 25, feed = true, cancelLost = 0, minNotional = '10' } = {}) {
+  let clock = 1_000_000;
+  const listeners = new Set();
+  const orders = new Map();
+  const log = [];
+  const timers = [];
+  const emit = (o, at) => { for (const fn of [...listeners]) fn(o, at); };
+  const later = (ms, fn) => timers.push({ at: clock + ms, fn });
+  const run = () => { timers.sort((a, b) => a.at - b.at); while (timers.length) { const x = timers.shift(); x.fn(); } };
+  let n = 0, lost = cancelLost;
+  const px = {
+    market: async () => ({ price_tick_size: '0.1', order_size_increment: '0.00001', min_notional: minNotional }),
+    bestPrices: async () => ({ bid: '90000', ask: '90001' }),
+    placeOrder: async (o) => {
+      log.push(['place', o]);
+      const id = `o${++n}`, t0 = clock;
+      orders.set(id, { id, client_id: o.clientId, status: 'NEW' });
+      if (feed) {
+        later(seenMs, () => emit({ id, client_id: o.clientId, status: 'NEW' }, t0 + seenMs));
+        later(restMs, () => { orders.get(id).status = 'OPEN'; emit({ id, client_id: o.clientId, status: 'OPEN' }, t0 + restMs); });
+      }
+      clock += ackMs; queueMicrotask(run);
+      return { id };
+    },
+    cancelOrder: async (id) => {
+      log.push(['cancel', id]);
+      const t0 = clock; clock += cancelAckMs;
+      if (lost > 0) { lost--; queueMicrotask(run); return {}; }                 // Paradex answered, but the order stays open
+      const o = orders.get(id); o.status = 'CLOSED';
+      if (feed) { later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED' }, t0 + goneMs)); queueMicrotask(run); }
+      return {};
+    },
+    ensureLogin: async () => { log.push(['login']); },
+    getOrder: async (id) => { log.push(['get', id]); return orders.get(id); },
+  };
+  const listen = feed ? (fn) => { listeners.add(fn); return () => listeners.delete(fn); } : null;
+  return { px, listen, log, orders, listeners, now: () => clock, sleep: async () => {}, setTimer: (f, ms) => later(ms, f) };
+}
+
+await t('Latency test: each cycle places a post-only BUY 10% below, times every leg, cancels it before the next', async () => {
+  const v = fakeVenue();
+  const r = await runLatencyTest({ px: v.px, market: 'BTC-USD-PERP', cycles: 3, listen: v.listen, maxSize: '0.0004', now: v.now, sleep: v.sleep, setTimer: v.setTimer });
+  assert.equal(r.cycles, 3);
+  assert.equal(r.price, '81000');
+  assert.ok(Number(r.size) * 81000 >= 10, 'at least the minimum order');
+  assert.deepEqual(r.stats.placeAck, { n: 3, p50: 20, p99: 20, max: 20 });
+  assert.deepEqual(r.stats.placeSeen, { n: 3, p50: 30, p99: 30, max: 30 });
+  assert.deepEqual(r.stats.placeResting, { n: 3, p50: 35, p99: 35, max: 35 });
+  assert.deepEqual(r.stats.cancelAck, { n: 3, p50: 15, p99: 15, max: 15 });
+  assert.deepEqual(r.stats.cancelGone, { n: 3, p50: 25, p99: 25, max: 25 });
+  assert.deepEqual(r.leftOpen, []);
+  const places = v.log.filter(([k]) => k === 'place').map(([, o]) => o);
+  for (const o of places) assert.deepEqual({ side: o.side, type: o.type, instruction: o.instruction, price: o.price }, { side: 'BUY', type: 'LIMIT', instruction: 'POST_ONLY', price: '81000' });
+  assert.deepEqual(v.log.map(([k]) => k), ['login', 'place', 'cancel', 'place', 'cancel', 'place', 'cancel'], 'one order at a time');
+  assert.equal(v.listeners.size, 0, 'no listener left behind');
+  const text = describeLatencyTest(r);
+  assert.match(text, /place -> resting\s+35\s+35\s+35/);
+  assert.match(text, /All test orders are cancelled and confirmed closed/);
+  assert.match(text, /Not included: our order signing, ~\d+ ms per order/);
+});
+
+await t('Latency test: at most 10 cycles; refuses an empty book and a size above MAX_POSITION', async () => {
+  const v = fakeVenue();
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 50, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer });
+  assert.equal(r.cycles, LATENCY_TEST_MAX_CYCLES);
+  const big = fakeVenue({ minNotional: '100' });
+  const r2 = await runLatencyTest({ px: big.px, market: 'M', listen: big.listen, maxSize: '0.0004', now: big.now, sleep: big.sleep, setTimer: big.setTimer });
+  assert.match(r2.refused, /above MAX_POSITION 0.0004/);
+  assert.equal(big.log.length, 0, 'nothing placed');
+  const empty = fakeVenue(); empty.px.bestPrices = async () => ({});
+  assert.match((await runLatencyTest({ px: empty.px, market: 'M', listen: empty.listen })).refused, /empty/);
+});
+
+await t('Latency test: an order never seen closed is cancelled again and read back at the end', async () => {
+  const v = fakeVenue({ cancelLost: 1 });
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 2, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer, timeoutMs: 100 });
+  assert.equal(r.stats.cancelGone.n, 1, 'the first cancel was lost');
+  assert.deepEqual(r.leftOpen, [], 'clean-up closed it');
+  assert.ok(v.log.some(([k, id]) => k === 'get' && id === 'o1'));
+  assert.equal(v.orders.get('o1').status, 'CLOSED');
+});
+
+await t('Latency test: an order still open after clean-up is reported, with /killall', async () => {
+  const v = fakeVenue({ cancelLost: 9 });
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 1, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer, timeoutMs: 100 });
+  assert.deepEqual(r.leftOpen, ['o1']);
+  assert.match(describeLatencyTest(r), /STILL OPEN: o1\. Run \/killall/);
+});
+
+await t('Latency test: a halt between cycles stops it; a failed order stops it; no feed = REST legs only', async () => {
+  const v = fakeVenue();
+  let calls = 0;
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 5, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer, stop: async () => (++calls > 2 ? 'the bot was halted' : null) });
+  assert.equal(r.cycles, 2);
+  assert.match(r.errors[0], /stopped before cycle 3: the bot was halted/);
+  const bad = fakeVenue(); bad.px.placeOrder = async () => { throw new Error('rejected'); };
+  const r2 = await runLatencyTest({ px: bad.px, market: 'M', cycles: 3, listen: bad.listen, now: bad.now, sleep: bad.sleep, setTimer: bad.setTimer });
+  assert.equal(r2.cycles, 0); assert.match(r2.errors[0], /place 1: rejected/);
+  const off = fakeVenue({ feed: false });
+  const r3 = await runLatencyTest({ px: off.px, market: 'M', cycles: 2, listen: null, now: off.now, sleep: off.sleep, setTimer: off.setTimer });
+  assert.equal(r3.stats.placeAck.n, 2); assert.equal(r3.stats.placeSeen.n, 0);
+  assert.deepEqual(r3.leftOpen, [], 'confirmed closed by reading it back');
+  assert.match(describeLatencyTest(r3), /only the REST legs are timed/);
+});
+
+await t('Signing an order takes milliseconds in JavaScript; the figure shown is in the right range', async () => {
+  const { bench } = await import('./bench-sign.mjs');
+  const { SIGN_MS_OFFLINE } = await import('../src/latency-test.js');
+  const ms = bench({ n: 5 }).perOrderMs;
+  assert.ok(ms > 0 && ms < 500, `${ms} ms`);
+  assert.ok(SIGN_MS_OFFLINE > 0);
+});
+
+await t('Feed: our order updates reach a listener after our own order list; a broken listener is ignored', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  const got = [];
+  const off = f.listenOrders((o, at) => got.push([o.id, at]));
+  f.listenOrders(() => { throw new Error('boom'); });
+  f.onParadex('orders', { id: 'x', market: 'BTC-USD-PERP', status: 'OPEN', side: 'BUY', price: '1', size: '1', remaining_size: '1' }, 5);
+  assert.deepEqual(got, [['x', 5]]);
+  off();
+  assert.equal(f.orderListeners.size, 1);
+});
+
+// ---------- the Engine and Telegram refuse unless everything is safe ----------
+function fakeStorage(init = {}) {
+  const m = new Map(Object.entries(init));
+  return { get: async (k) => m.get(k), put: async (k, v) => { m.set(k, v); }, delete: async (k) => { m.delete(k); }, list: async () => new Map(), getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {} };
+}
+const control = (halted) => ({ idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted }) }) });
+const keys = { PARADEX_ACCOUNT: '0xabc', PARADEX_PRIVATE_KEY: '0xdef' };
+const engineEnv = (extra) => ({ PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.0004', CONTROL: control(null), ...keys, ...extra });
+const post = (e, body = {}) => e.fetch(new Request('https://engine/latencytest', { method: 'POST', body: JSON.stringify(body) })).then((r) => r.json());
+const engineWith = (env, storage = fakeStorage()) => new Engine({ storage, id: { toString: () => 'x' }, waitUntil: () => {} }, env);
+
+await t('Engine /latencytest refuses: off by default, no keys, halted, a signal in flight, already running', async () => {
+  assert.match((await post(engineWith(engineEnv({})))).refused, /LATENCY_TEST is not "on"/);
+  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', PARADEX_ACCOUNT: 'later' })))).refused, /no Paradex keys/);
+  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', CONTROL: control({ at: 1 }) })))).refused, /halted/);
+  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ inflight: { id: 1 } })))).refused, /signal is being executed/);
+  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ queue: [{}] })))).refused, /signal is being executed/);
+  const e = engineWith(engineEnv({ LATENCY_TEST: 'on' }));
+  e._latencyTest = Promise.resolve();
+  assert.match((await post(e)).refused, /already running/);
+});
+
+// Telegram: "/latencytest" only explains; "/latencytest go" asks the engine.
+const sent = [];
+const engineCalls = [];
+globalThis.fetch = async (url, init = {}) => { sent.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return Response.json({ ok: true, result: true }); };
+const secretFor = async (admin) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };
+const linked = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.0004', MAX_DAILY_LOSS: '10', TELEGRAM_BOT_TOKEN: 'bot1', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20),
+  TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222', ...keys,
+  ENGINE: { idFromName: () => 'e', get: () => ({ fetch: async (u, init) => { engineCalls.push({ url: String(u), body: init?.body ? JSON.parse(init.body) : null }); return Response.json(String(u).endsWith('/latencytest') ? { started: true, cycles: 7, feed: true } : {}); } }) } };
+const lt = () => engineCalls.filter((c) => c.url.endsWith('/latencytest'));
+const tg = async (text, from = 222) => worker.fetch(new Request('https://dts-bot.example.workers.dev/telegram', { method: 'POST',
+  headers: { 'X-Telegram-Bot-Api-Secret-Token': await secretFor(linked.ADMIN_TOKEN) },
+  body: JSON.stringify({ message: { text, chat: { id: 111 }, from: { id: from } } }) }), linked);
+
+await t('Telegram /latencytest explains and runs nothing; "/latencytest go 7" starts it; a stranger is ignored', async () => {
+  sent.length = 0; engineCalls.length = 0;
+  await tg('/latencytest');
+  assert.deepEqual(lt(), [], 'no order without "go"');
+  assert.match(sent.find((c) => c.url.endsWith('/sendMessage')).body.text, /REAL orders.*\/latencytest go/s);
+  sent.length = 0;
+  await tg('/latencytest go 7');
+  assert.equal(lt().length, 1);
+  assert.deepEqual(lt()[0].body, { cycles: 7 });
+  assert.match(sent.find((c) => c.url.endsWith('/sendMessage')).body.text, /Latency test started: 7 cycles/);
+  engineCalls.length = 0;
+  await tg('/latencytest go', 999);
+  assert.equal(lt().length, 0, 'only the allowed users');
+});
+
+console.log(fails ? `\n${fails} FAILED` : '\nall latency-test tests passed');
+process.exit(fails ? 1 : 0);

@@ -11,7 +11,8 @@
 //   GET  /version    which code is live: the Worker's and the engine's (they differ for up to 5 min after a deploy). No key
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
-//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
+//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
+//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -24,6 +25,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
+import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -157,6 +159,26 @@ export class Engine extends DurableObject {
       const minutes = [...got.values()];
       const csv = prefix === H1_TRADE_PREFIX ? tradesCsv(minutes) : snapshotsCsv(minutes);
       return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'x-minutes': String(minutes.length) } });
+    }
+    // The latency test with real orders (latency-test.js). Started ONLY by Thierry's Telegram command
+    // "/latencytest go"; never by Claude. It runs in the background and posts its result to Telegram.
+    if (url.pathname === '/latencytest' && request.method === 'POST') {
+      const env = this.env;
+      if (env.LATENCY_TEST !== 'on') return Response.json({ refused: 'LATENCY_TEST is not "on" in wrangler.toml' });
+      if (!looksSet(env.PARADEX_ACCOUNT) || !looksSet(env.PARADEX_PRIVATE_KEY)) return Response.json({ refused: 'no Paradex keys' });
+      if (this._latencyTest) return Response.json({ refused: 'a latency test is already running' });
+      if ((await controlCall(env, '')).halted) return Response.json({ refused: 'the bot is halted (/resume first)' });
+      if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
+      const { cycles } = await request.json().catch(() => ({}));
+      const h = this.ensureFeed();
+      const listen = h?.status().sockets?.[0]?.private ? (fn) => h.feed.listenOrders(fn) : null;
+      this._latencyTest = runLatencyTest({ px: this.px(), market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION,
+        stop: async () => ((await controlCall(env, '')).halted ? 'the bot was halted' : null) })
+        .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return telegram(env, `<pre>${esc(describeLatencyTest(r))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'); })
+        .catch((e) => telegram(env, `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
+        .finally(() => { this._latencyTest = null; });
+      this.ctx.waitUntil(this._latencyTest);
+      return Response.json({ started: true, cycles: Math.min(LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
     }
     if (url.pathname === '/feed') {
       const h = this.ensureFeed();
@@ -588,6 +610,7 @@ const COMMANDS = [
   { command: 'killall', description: 'Halt and cancel every order' },
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
+  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -853,7 +876,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -907,6 +930,17 @@ export default {
               + (r.orders.some((o) => o.skipped) ? `\n${r.orders.filter((o) => o.skipped).map((o) => `${o.market}: ${o.skipped}`).join('\n')}` : ''));
         }
         if (cmd === '/resume') { await controlCall(env, '/resume'); await telegram(env, 'Resumed: halt flag cleared.'); }
+        if (cmd === '/latencytest') {
+          // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
+          const args = (msg.text || '').trim().toLowerCase().split(/\s+/).slice(1);
+          if (args[0] !== 'go') {
+            await telegram(env, `Latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill; timed from sending to Paradex's answer, to our feed seeing it rest, then cancelled and timed until our feed sees it gone. One order at a time; anything left open is cancelled at the end.\n`
+              + `Send "/latencytest go" for 5 cycles, or "/latencytest go 10" (at most ${LATENCY_TEST_MAX_CYCLES}). Results in about 3 s per cycle.`);
+          } else {
+            const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cycles: Number(args[1]) || 5 }) })).json();
+            await telegram(env, r.refused ? `Latency test refused: ${r.refused}` : `Latency test started: ${r.cycles} cycles${r.feed ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * 3} s.`);
+          }
+        }
       } catch (e) {
         await telegram(env, `${cmd} FAILED: ${String(e.message || e).slice(0, 300)}`);
       }

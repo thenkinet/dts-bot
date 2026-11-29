@@ -8,6 +8,7 @@
 //   4. On demand (/feed), measure who leads, Binance spot or Paradex, and by how many ms.
 //
 // H1 NEVER TRADES. Nothing here can place, change or cancel an order.
+import { SIGN_MS_OFFLINE } from './latency-test.js';
 import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets } from './binance-ws.js';
@@ -218,7 +219,8 @@ export function describeLatency(st, ping) {
     row('us -> Paradex -> us (REST)', ms(rtt), ping.n ? `best ${ms(ping.rttMin)}, ${ping.n} tries` : 'no answer'),
     row('= cancel answered after a move', ms(total), 'if a cancel takes one round trip'),
     row('Retail orders are delayed by', '300'),
-    'Not measured yet: a real cancel (needs a test order).',
+    `Placing a new order adds our signing, ~${SIGN_MS_OFFLINE} ms (measured offline); a cancel needs none.`,
+    'Real order and cancel times: /latencytest.',
   ];
 }
 
