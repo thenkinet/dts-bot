@@ -148,7 +148,7 @@ const engineWith = (env, storage = fakeStorage()) => new Engine({ storage, id: {
 await t('Engine /latencytest refuses: off by default, no keys, halted, a signal in flight, already running', async () => {
   assert.match((await post(engineWith(engineEnv({})))).refused, /LATENCY_TEST is not "on"/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', PARADEX_ACCOUNT: 'later' })))).refused, /no Paradex keys/);
-  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', CONTROL: control({ at: 1 }) })))).refused, /halted/);
+  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', CONTROL: control({ at: 1 }) })))).refused, /^the bot is paused \(halted\), so no test orders are placed$/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ inflight: { id: 1 } })))).refused, /signal is being executed/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ queue: [{}] })))).refused, /signal is being executed/);
   const e = engineWith(engineEnv({ LATENCY_TEST: 'on' }));
