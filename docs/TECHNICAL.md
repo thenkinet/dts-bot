@@ -28,6 +28,16 @@ src/paradex-client.js   REST client: config, login, markets, best prices, orders
 src/check.js            the testnet check, shared by the script and the Worker
 src/executor.js         Track A: one signal -> orders (taker or maker method), flips split into reduce-only + open
 src/worker.js           staging Worker: /health, /probe, /hello, /check, /alert, /signal, /engine, /telegram
+src/strategy.js         H1: the read-only live feed, the one file to read (wires the modules below; never trades)
+src/paradex-ws.js       Paradex WebSocket (JSON-RPC): best bid/ask, book, trades, market summary; own orders and fills with a login
+src/binance-ws.js       Binance spot WebSocket (public): BTCUSDT best bid/ask and trades, USDCUSDT for the USD conversion
+src/socket.js           one outbound WebSocket that reconnects by itself; every message stamped to the ms on arrival
+src/feed.js             the market in memory: book, best prices, mark, Binance, our orders; fair price; price series
+src/lob.js              order book and the fair price (VAMP), our own orders left out
+src/trades.js           Paradex trades, every one, saved per minute
+src/oms.js              our orders and fills as Paradex reports them (read-only: no order method at all)
+src/leadlag.js          who leads, by cross-correlation on a 5 ms grid
+test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
 test/executor.test.mjs  executor tests against a simulated exchange with Retail's 300 ms delay (test/fake-paradex.mjs)
 test/client.test.mjs    client tests with a mocked network (order recovery by client id)
 scripts/testnet-check.mjs   the check from your machine
@@ -183,6 +193,26 @@ Telegram summarises them.
 
 **The testnet book is thin.** On 3 Nov 2026, BTC-USD-PERP showed no sellers at all. Taker tests may simply
 not fill, which the executor reports rather than chasing. Pick a market with both sides present for stage A1.
+
+## H1: the read-only live feed (`/feed`)
+
+With `H1_FEED = "on"` the engine keeps WebSockets open to Paradex and Binance spot (it never trades).
+
+| Data | Resolution | Where |
+|---|---|---|
+| Every message | stamped to the ms on arrival | memory, about 10 minutes |
+| Snapshot: best bid/ask, fair, mark, Binance USD, last trade | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, 24 h |
+| Paradex trades | every trade | storage, `h1t:<minute>`, 24 h |
+
+Fair price = VAMP: the volume-weighted price of the first `VAMP_DEPTH_USD` ($25,000) on each side,
+averaged, after taking our own resting orders out of the book. Lead-lag correlates price changes on a
+5 ms grid over the last 10 minutes; both feeds use the engine's clock, so no clock difference enters it.
+`/feed` in Telegram, or `GET /feed` (header `x-admin-token`, `?json=1` for numbers). Each `/tick` also
+records the fair price and Binance spot at that moment (`h1` field), next to the tool's Binance close.
+
+Limits: Paradex's book channel is sent at most every 50 ms, so the fair price moves on a 50 ms grid; the
+best bid/ask channel is sent on every change and is the one used for timing. Public channels are asked
+for as JSON (Paradex also offers a binary format, SBE, a later speed-up).
 
 ## 7. Acceptance tests on the testnet (Quant 2)
 

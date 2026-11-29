@@ -1,0 +1,130 @@
+// strategy.js: H1, the read-only observer. The one file to read to see what the engine does in H1.
+//
+//   1. Listen to Paradex (book, best bid/ask, trades, mark; our own orders and fills when logged in)
+//      and to Binance spot. Every message is stamped to the ms on arrival and kept in memory.
+//   2. Compute the fair price (VAMP, our own orders left out) on every book update.
+//   3. Every SNAPSHOT_MS (100 ms by default), take one snapshot row. Once a minute, save that
+//      minute's rows and every Paradex trade of the minute.
+//   4. On demand (/feed), measure who leads, Binance spot or Paradex, and by how many ms.
+//
+// H1 NEVER TRADES. Nothing here can place, change or cancel an order.
+import { Feed, SNAPSHOT_COLS } from './feed.js';
+import { paradexSocket } from './paradex-ws.js';
+import { binanceSockets } from './binance-ws.js';
+import { leadLag, describeLag } from './leadlag.js';
+
+export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
+export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
+export const H1_KEEP_MS = 24 * 3_600_000;
+export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
+
+export function h1Config(env) {
+  return {
+    on: env.H1_FEED === 'on',
+    env: env.PARADEX_ENV || 'prod',
+    market: env.MARKET || 'BTC-USD-PERP',
+    binanceSymbol: env.BINANCE_SYMBOL || `${String(env.MARKET || 'BTC').split('-')[0]}USDT`,
+    snapshotMs: Math.max(10, Number(env.SNAPSHOT_MS || 100)),
+    depthUsd: Number(env.VAMP_DEPTH_USD || 25_000),
+    book: env.PARADEX_BOOK_FEED || 'snapshot@15@50ms',
+  };
+}
+
+export class Observer {
+  // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
+  constructor(cfg, { save, getJwt, fetchFn, now = Date.now, setTimer = setTimeout, every = setInterval, stopEvery = clearInterval } = {}) {
+    Object.assign(this, { cfg, save, now, every, stopEvery });
+    this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
+    this.rows = [];
+    this.minute = null;
+    this.startedAt = now();
+    this.sockets = [
+      paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
+        onData: (fam, data, at) => this.feed.onParadex(fam, data, at) }),
+      ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
+    ];
+  }
+
+  start() {
+    for (const s of this.sockets) s.start();
+    this.timer = this.every(() => this.tick(), this.cfg.snapshotMs);
+    return this;
+  }
+
+  // Every snapshotMs: one row. When the minute changes, the finished minute is saved.
+  tick(t = this.now()) {
+    const t0 = t - (t % this.cfg.snapshotMs);
+    const m = t0 - (t0 % 60_000);
+    if (this.minute != null && m !== this.minute) this.flush();
+    this.minute = m;
+    if (this.feed.bbo || this.feed.binance) this.rows.push(this.feed.snapshot(t0));
+  }
+
+  flush() {
+    const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute;
+    this.rows = [];
+    if (!this.save || m == null || (!rows.length && !trades.length)) return null;
+    const out = {};
+    if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
+    if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: ['t', 'at', 'price', 'size', 'side'], rows: trades };
+    return Promise.resolve()
+      .then(() => this.save(out))
+      .catch((e) => console.log(JSON.stringify({ event: 'h1.save_failed', error: String(e.message || e) })));
+  }
+
+  running() { return this.sockets.some((s) => s.state !== 'stopped'); }
+
+  stop() { this.stopEvery(this.timer); for (const s of this.sockets) s.stop(); }
+
+  // Who leads, over the last windowMs of recorded prices (default 10 minutes).
+  leadLag({ windowMs = 10 * 60_000, stepMs = 5, maxLagMs = 300 } = {}) {
+    const to = this.now(), from = to - windowMs, s = this.feed.series;
+    return {
+      binanceVsBbo: leadLag(s.binance, s.paradexBbo, { from, to, stepMs, maxLagMs }),
+      binanceVsFair: leadLag(s.binance, s.paradexFair, { from, to, stepMs, maxLagMs }),
+      bboVsFair: leadLag(s.paradexBbo, s.paradexFair, { from, to, stepMs, maxLagMs }),
+    };
+  }
+
+  status() {
+    const now = this.now();
+    return {
+      upMs: now - this.startedAt, snapshotMs: this.cfg.snapshotMs, rowsThisMinute: this.rows.length,
+      sockets: this.sockets.map((s) => ({ name: s.name, state: s.state, ...s.stats })),
+      ...this.feed.status(now),
+    };
+  }
+}
+
+// The /feed answer in plain words.
+export function describeFeed(st, lags) {
+  if (!st) return 'H1 feed is off (H1_FEED is not "on" in wrangler.toml).';
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
+  const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
+  const ms = (x) => (x == null ? '?' : `${Math.round(x)} ms`);
+  const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
+    + (s.binary ? ` (${s.binary} binary, not read)` : '')
+    + (s.state !== 'open' && s.lastError ? `, ${s.lastError}` : '')
+    + (s.errors?.length ? `, refused: ${s.errors.join('; ')}` : ''));
+  const p = st.sockets[0] || {};
+  const own = p.private ? `on (${st.ownOrders} resting, ${st.fills.length} recent fills)` : `off${p.authError ? ` (${p.authError})` : ' (no login)'}`;
+  return [
+    `H1 live feed (read-only), up ${Math.round(st.upMs / 60_000)} min, snapshot every ${st.snapshotMs} ms`,
+    ...sock,
+    `Own orders/fills: ${own}`,
+    '',
+    `Paradex best ${n(st.bbo?.bid)} / ${n(st.bbo?.ask)}`,
+    `Fair (VAMP, $${Math.round((st.fair?.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
+    `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
+    `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
+    '',
+    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}`,
+    '',
+    'Who leads (last 10 min, 5 ms steps):',
+    describeLag('Binance spot', 'Paradex best', lags?.binanceVsBbo),
+    describeLag('Binance spot', 'Paradex fair', lags?.binanceVsFair),
+    describeLag('Paradex best', 'Paradex fair', lags?.bboVsFair),
+    '',
+    'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
+  ].join('\n');
+}
