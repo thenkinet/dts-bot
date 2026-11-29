@@ -966,7 +966,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
