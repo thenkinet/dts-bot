@@ -47,10 +47,36 @@ function listen(url, ms = 3000) {
   });
 }
 
+// Where the container runs (Cloudflare's trace from inside it: colo = nearest Cloudflare site).
+async function where() {
+  try {
+    const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(5000) })).text();
+    return t.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' ');
+  } catch (e) { return `? (${short(e.message)})`; }
+}
+
+// Our clock vs Binance's: 5 pings to the perp time endpoint, the one with the shortest round trip
+// wins. offset = Binance time - our time at the middle of the round trip (+ = Binance is ahead).
+async function clock() {
+  let best = null;
+  for (let i = 0; i < 5; i++) {
+    const t0 = Date.now();
+    try {
+      const j = await (await fetch('https://fapi.binance.com/fapi/v1/time', { signal: AbortSignal.timeout(3000) })).json();
+      const t1 = Date.now(), rtt = t1 - t0;
+      if (j.serverTime && (!best || rtt < best.rttMs)) best = { rttMs: rtt, offsetMs: Math.round(j.serverTime - (t0 + t1) / 2), errMs: Math.ceil(rtt / 2) };
+    } catch { /* next ping */ }
+  }
+  return best;
+}
+
 async function probe() {
   const pick = async (obj) => Object.fromEntries(await Promise.all(Object.entries(obj).map(async ([k, u]) => [k, await get(u)])));
+  const [loc, clk] = await Promise.all([where(), clock()]);
   const [ip, binance, perpWs] = await Promise.all([pick(IP_ECHO), pick(BINANCE), listen(PERP_WS)]);
-  return { ip, binance, perpWs };
+  // Age on arrival measured with our clock; the fixed age removes the clock gap found above.
+  if (clk && perpWs.ageMs != null) perpWs.ageFixedMs = perpWs.ageMs + clk.offsetMs;
+  return { where: loc, clock: clk, ip, binance, perpWs };
 }
 
 http.createServer(async (req, res) => {

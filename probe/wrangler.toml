@@ -12,6 +12,11 @@ image = "./container/Dockerfile"
 max_instances = 1
 instance_type = "lite"
 
+# PR #51: keep the container in Asia-Pacific, near Binance's perp (AWS Tokyo). The first run landed
+# in Europe (address NL, CloudFront FRA/AMS) and the data arrived ~300 ms old.
+[containers.constraints]
+regions = ["APAC"]
+
 [[durable_objects.bindings]]
 name = "BOX"
 class_name = "ProbeBox"
