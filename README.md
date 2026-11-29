@@ -31,6 +31,7 @@ Your TradingView alerts, executed on Paradex by a bot that runs in **your own Cl
 
 - Secrets are compared in constant time; alerts older than 30 seconds are refused; a repeated alert does nothing.
 - The engine checks the halt switch, the daily loss and the maximum position before **every** order, and refuses to trade without these limits.
+- `/latencytest` times a real tiny order's place, rest and cancel (post-only, 10% below the market, asks for "go" first).
 - `/killall` halts and cancels every order; `/flatten` closes positions with capped reduce-only orders, never market orders.
 - `/health` shows which secrets are set, by name only, never their values.
 - `PARADEX_KILL_PRIVATE_KEY` (a second trade-only subkey for the kill switch) is required before real money.

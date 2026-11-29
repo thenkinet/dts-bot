@@ -26,6 +26,7 @@ Durable Object, a Telegram kill switch and an alert relay.
 src/paradex-sign.js     signing: login and order hashes, signatures in Paradex's format
 src/paradex-client.js   REST client: config, login, markets, best prices, orders, cancels
 src/check.js            the testnet check, shared by the script and the Worker
+src/latency-test.js     /latencytest: place, rest, cancel with real tiny orders, every leg timed (run only by Thierry)
 src/executor.js         Track A: one signal -> orders (taker or maker method), flips split into reduce-only + open
 src/worker.js           staging Worker: /health, /probe, /hello, /check, /alert, /signal, /engine, /telegram
 src/strategy.js         H1: the read-only live feed, the one file to read (wires the modules below; never trades)
@@ -116,6 +117,13 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      `FLATTEN_CAP_BPS` (default 1%) beyond the touch, then re-reads the positions and reports what is left.
      Never a market order. Test it on the testnet before relying on it.
    - `/resume` clears the HALT flag. The Engine reads the flag before **every** order.
+   - `/latencytest` explains the real-order latency test; `/latencytest go [n]` runs it (5 cycles by default, at
+     most 10). Each cycle: one post-only BUY at the minimum size, 10% below the best bid so it cannot fill; timed
+     from sending to Paradex's REST answer, to our orders feed seeing it, to it resting (OPEN); then cancelled and
+     timed to the REST answer and to our feed seeing it CLOSED. One order at a time; anything not seen closed is
+     cancelled again and read back at the end; the result is posted in Telegram. Refused unless
+     `LATENCY_TEST = "on"`, the keys are set, the bot is not halted, no signal is running and no test is running;
+     a halt during the test stops it before the next order. Only the owner runs it; Claude never does.
    - `PARADEX_KILL_PRIVATE_KEY`: a second trade-only subkey used only by the kill switch, so it still works if
      the engine's key is revoked. **Required on prod**: the Engine refuses to trade there without it.
 5. Commands are accepted only from `TELEGRAM_CHAT_ID` **and** from a sender listed in `TELEGRAM_USER_IDS`

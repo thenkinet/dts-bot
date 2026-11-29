@@ -77,6 +77,7 @@ export class Feed {
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
     this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
     this.counts = {};       // messages per feed
+    this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
     this.spreads = new SpreadLog();
     this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age() };
     // Price series for lead-lag: one point per change, our arrival time.
@@ -84,6 +85,9 @@ export class Feed {
   }
 
   count(k) { this.counts[k] = (this.counts[k] || 0) + 1; }
+
+  // Listen to our own order updates; returns the function that stops listening.
+  listenOrders(fn) { this.orderListeners.add(fn); return () => this.orderListeners.delete(fn); }
 
   // One Paradex message (family = bbo, order_book, trades, markets_summary, orders, fills).
   onParadex(family, d, at) {
@@ -113,6 +117,7 @@ export class Feed {
       this.summary = { mark: Number(d.mark_price), index: Number(d.underlying_price), last: Number(d.last_traded_price), funding: Number(d.funding_rate), t: Number(d.created_at) || null, at };
     } else if (family === 'orders') {
       this.oms.onOrder(d, at);
+      for (const fn of this.orderListeners) { try { fn(d, at); } catch { /* a listener never breaks the feed */ } }
     } else if (family === 'fills') {
       this.oms.onFill(d, at);
     }
