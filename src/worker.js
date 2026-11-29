@@ -24,7 +24,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
-import { Observer, h1Config, describeFeed, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
+import { Observer, h1Config, describeFeed, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
 
 // ---------- small helpers ----------
@@ -51,6 +51,8 @@ const MAX_ALERT_AGE_MS = 30_000;
 export class Control extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
+    // Read-only: which Cloudflare data centre this object lives in (it never moves), for /feed.
+    if (url.pathname === '/where') return Response.json({ where: await whereAmI() });
     if (url.pathname === '/halt' && !(await this.ctx.storage.get('halted'))) {
       await this.ctx.storage.put('halted', { at: Date.now(), by: url.searchParams.get('by') || 'telegram' });
     }
@@ -94,6 +96,20 @@ export class Engine extends DurableObject {
   bornAt = Date.now();
 
   // One Paradex client per Engine instance, so its login token is reused (review D8).
+  // How long reading the pause flag takes from here, and where both objects live. Read-only: the
+  // Control object only answers its state; nothing is set or cleared.
+  async controlPing(n = 5) {
+    const env = this.env, ms = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = Date.now();
+      try { await controlCall(env, ''); ms.push(Date.now() - t0); } catch { /* counted as missing */ }
+    }
+    if (!this._where) this._where = placeLabel(await whereAmI());
+    if (!this._controlWhere) this._controlWhere = placeLabel((await controlCall(env, '/where').catch(() => null))?.where);
+    const s = [...ms].sort((a, b) => a - b);
+    return { n: ms.length, median: s.length ? s[Math.floor(s.length / 2)] : null, min: s.length ? s[0] : null, engineWhere: this._where, controlWhere: this._controlWhere };
+  }
+
   px() {
     if (!this._px) this._px = paradex(this.env);
     return this._px;
@@ -192,12 +208,15 @@ export class Engine extends DurableObject {
       // Both books over REST at the same moment, to check the live binary feed against.
       const cfg = h1Config(this.env);
       const base = BASES[cfg.env] || BASES.prod;
-      // The REST check, and 5 round trips to Paradex with its clock vs ours, for the latency budget.
+      // The REST check, 5 round trips to Paradex with its clock vs ours, and 5 reads of the pause flag
+      // (the Control object, read before every new order), for the latency budget.
+      let ctrl = null;
       const [rest, ping] = await Promise.all([
         restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null),
         pingParadex(base, { fetchFn: (u, i) => fetch(u, i) }).catch(() => null),
-      ]);
-      return new Response(describeFeed(h.status(), lags, rest, ping), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+        this.controlPing().catch(() => null),
+      ]).then(([a, b, c]) => { ctrl = c; return [a, b]; });
+      return new Response(describeFeed(h.status(), lags, rest, ping, ctrl), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());

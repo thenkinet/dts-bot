@@ -8,7 +8,7 @@ import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
-import { Observer, h1Config, describeFeed, describeLatency, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { Observer, h1Config, describeFeed, describeLatency, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
 
 let fails = 0;
@@ -192,6 +192,11 @@ await t('Latency budget: one way = age + Paradex clock offset; plus our work and
   assert.match(text, /Placing a new order adds our signing, ~\d+ ms .*a cancel needs none/);
   assert.match(text, /Retail orders are delayed by\s+300/);
   assert.deepEqual(describeLatency(st, null), []);
+  assert.doesNotMatch(text, /pause-flag/, 'no Control line unless it was measured');
+  const withCtrl = describeLatency(st, { n: 5, rttMedian: 28, rttMin: 25, clockOffset: -16 }, { n: 0, engineWhere: null, controlWhere: null }).join('\n');
+  assert.match(withCtrl, /pause-flag check \(Control\)\s+\?  no answer/);
+  assert.match(withCtrl, /Where: engine \?, pause flag \?/);
+  assert.equal(placeLabel('colo=ICN loc=KR'), 'ICN (KR)'); assert.equal(placeLabel('oops'), null);
   assert.match(describeLatency(st, { n: 0, rttMedian: null, rttMin: null, clockOffset: null }).join('\n'), /no answer/);
   const { bench } = await import('./bench-feed.mjs');
   assert.ok(bench({ n: 2000 }).perMsgUs < 1000, 'our work per book message stays well under 1 ms');
