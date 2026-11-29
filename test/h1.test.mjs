@@ -192,6 +192,9 @@ await t('Latency budget: one way = age + Paradex clock offset; plus our work and
   assert.match(text, /Placing a new order adds our signing, ~\d+ ms .*a cancel needs none/);
   assert.match(text, /Retail orders are delayed by\s+300/);
   assert.deepEqual(describeLatency(st, null), []);
+  const err = describeLatency(st, { n: 7, rttMedian: 40, rttMin: 38, clockOffset: 12, clockOffsetErr: 19, clockOffsetRange: [5, 70] }).join('\n');
+  assert.match(err, /Paradex clock \+12 ±19/);
+  assert.match(err, /Paradex clock vs ours: 12 ms from the fastest try \(±19\); all tries 5 to 70/);
   assert.doesNotMatch(text, /pause-flag/, 'no Control line unless it was measured');
   const withCtrl = describeLatency(st, { n: 5, rttMedian: 28, rttMin: 25, clockOffset: -16 }, { n: 0, engineWhere: null, controlWhere: null }).join('\n');
   assert.match(withCtrl, /pause-flag check \(Control\)\s+\?  no answer/);
