@@ -52,8 +52,8 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   // The REST check: two public order book reads, shown (here refused) in /feed.
   assert.match(text, /REST check/); assert.match(text, /API book: HTTP 503/); assert.match(text, /Retail book: HTTP 503/);
   // Otherwise only WebSocket upgrades to Paradex's and Binance's public hosts: no order route was called.
-  const rest = calls.map((c) => c.url).filter((u) => u.startsWith('https://api.prod.paradex.trade/v1/orderbook/'));
-  assert.deepEqual(rest, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15']);
+  const rest = calls.map((c) => c.url).filter((u) => /^https:\/\/api\.prod\.paradex\.trade\/v1\/(orderbook|trades)/.test(u));
+  assert.deepEqual(rest, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15', 'https://api.prod.paradex.trade/v1/trades?market=BTC-USD-PERP&page_size=100']);
   const urls = calls.map((c) => c.url).filter((u) => !rest.includes(u));
   assert.ok(urls.includes('https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1'));
   assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1(\?sbeSchemaId=1&sbeSchemaVersion=1)?$|data-stream\.binance\.vision\/ws\//.test(u)), urls.join(' '));

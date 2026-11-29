@@ -46,7 +46,9 @@ export class Observer {
         onData: (fam, data, at) => this.feed.onParadex(fam, data, at) }),
       // Public data only (no login): the Retail book, kept apart from the API one.
       ...(cfg.retailBook ? [paradexSocket({ env: cfg.env, market: cfg.market, fetchFn, now, setTimer, name: 'paradex retail book',
-        only: [`order_book.${cfg.market}.${cfg.retailBook}`],
+        // trades here too: on the main connection Paradex accepts the subscription but sent none
+        // (2026-11-29, 5 min). Duplicates are dropped by id.
+        only: [`order_book.${cfg.market}.${cfg.retailBook}`, `trades.${cfg.market}`],
         onData: (fam, data, at) => this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at) })] : []),
       ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
     ];
@@ -89,6 +91,7 @@ export class Observer {
     return {
       binanceVsBbo: leadLag(s.binance, s.paradexBbo, { from, to, stepMs, maxLagMs }),
       binanceVsFair: leadLag(s.binance, s.paradexFair, { from, to, stepMs, maxLagMs }),
+      binanceVsRetail: leadLag(s.binance, s.paradexRetail, { from, to, stepMs, maxLagMs }),
       bboVsFair: leadLag(s.paradexBbo, s.paradexFair, { from, to, stepMs, maxLagMs }),
     };
   }
@@ -130,17 +133,25 @@ export function describeSpreads(sp) {
 // /interactive view for Retail), so the live binary feed can be compared with an independent source.
 // base: Paradex's REST address, e.g. https://api.prod.paradex.trade/v1. Each side: a summary or { error }.
 export async function restBooks({ base, market, depthUsd, fetchFn = (u, i) => fetch(u, i), timeoutMs = 3000 }) {
-  const one = async (path) => {
+  const one = async (path, read = (j) => bookSummary(lobFromRest(market, j), depthUsd)) => {
     try {
       const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
       const res = await fetchFn(`${base}${path}`, { signal: ctl.signal, headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } }).finally(() => clearTimeout(timer));
       const body = await res.text();
       if (!res.ok) return { error: `HTTP ${res.status}: ${body.slice(0, 80)}` };
-      return bookSummary(lobFromRest(market, JSON.parse(body)), depthUsd);
+      return read(JSON.parse(body));
     } catch (e) { return { error: String(e.message || e).slice(0, 80) }; }
   };
-  const [api, retail] = await Promise.all([one(`/orderbook/${market}?depth=15`), one(`/orderbook/${market}/interactive?depth=15`)]);
-  return { api, retail };
+  const [api, retail, trades] = await Promise.all([one(`/orderbook/${market}?depth=15`), one(`/orderbook/${market}/interactive?depth=15`),
+    one(`/trades?market=${market}&page_size=100`, restTrades)]);
+  return { api, retail, trades };
+}
+
+// The last trades over REST (GET /trades, newest first): how many, over how long, the last one how long ago.
+export function restTrades(j, now = Date.now()) {
+  const t = (j?.results || []).map((x) => Number(x.created_at)).filter((x) => x > 0);
+  if (!t.length) return { n: 0, spanMs: 0, lastAgoMs: null, error: 'none returned' };
+  return { n: t.length, spanMs: now - Math.min(...t), lastAgoMs: now - Math.max(...t) };
 }
 
 // Two lines for one book: levels, dollars and best price per side; the average price for depthUsd.
@@ -187,13 +198,11 @@ export function describeFeed(st, lags, rest) {
     // API = what our Pro orders can trade. Retail = the app's book, which can include RPI orders.
     ...bookLines('API book', st.book, st.depthUsd),
     ...bookLines('Retail book', st.bookRetail, st.depthUsd),
-    // Paradex's own best prices, when its book message carries them (blank on the plain snapshot feed).
-    ...(st.book?.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
-      + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
     // The same books read over REST, independent of the binary decoder.
     ...(rest ? ['', 'REST check (same moment, not the live feed):',
       ...(rest.api?.error ? [`API book: ${rest.api.error}`] : bookLines('API book', rest.api, st.depthUsd)),
-      ...(rest.retail?.error ? [`Retail book: ${rest.retail.error}`] : bookLines('Retail book', rest.retail, st.depthUsd))] : []),
+      ...(rest.retail?.error ? [`Retail book: ${rest.retail.error}`] : bookLines('Retail book', rest.retail, st.depthUsd)),
+      ...(rest.trades ? [rest.trades.error ? `Trades: ${rest.trades.error}` : `Trades: ${rest.trades.n} in the last ${Math.round(rest.trades.spanMs / 1000)} s, last ${Math.round(rest.trades.lastAgoMs / 1000)} s ago`] : [])] : []),
     ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
@@ -202,6 +211,7 @@ export function describeFeed(st, lags, rest) {
     'Who leads (last 10 min, 5 ms steps):',
     describeLag('Binance spot', 'Paradex best', lags?.binanceVsBbo),
     describeLag('Binance spot', 'Paradex fair', lags?.binanceVsFair),
+    describeLag('Binance spot', 'Paradex Retail mid', lags?.binanceVsRetail),
     describeLag('Paradex best', 'Paradex fair', lags?.bboVsFair),
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',

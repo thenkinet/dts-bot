@@ -80,7 +80,7 @@ export class Feed {
     this.spreads = new SpreadLog();
     this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age() };
     // Price series for lead-lag: one point per change, our arrival time.
-    this.series = { binance: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap) };
+    this.series = { binance: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap) };
   }
 
   count(k) { this.counts[k] = (this.counts[k] || 0) + 1; }
@@ -103,10 +103,12 @@ export class Feed {
     } else if (family === 'order_book_retail') {
       this.lobRetail.apply(d, at);
       this.keepBest(d, at);
+      const rb = this.lobRetail.best();
+      if (rb.bid > 0 && rb.ask > 0) this.series.paradexRetail.push(at, (rb.bid + rb.ask) / 2);
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
     } else if (family === 'trades') {
       const tr = this.trades.onTrade(d, at);
-      if (tr) this.age.trades.add(at - tr.t);
+      if (tr) { this.tradesKept = (this.tradesKept || 0) + 1; this.age.trades.add(at - tr.t); }
     } else if (family === 'markets_summary') {
       this.summary = { mark: Number(d.mark_price), index: Number(d.underlying_price), last: Number(d.last_traded_price), funding: Number(d.funding_rate), t: Number(d.created_at) || null, at };
     } else if (family === 'orders') {
@@ -189,7 +191,7 @@ export class Feed {
         now: this.lob.receivedAt != null || this.lobRetail.receivedAt != null ? this.spreadsNow(now) : null,
         hour: this.spreads.stats(now, 3_600_000), day: this.spreads.stats(now, 24 * 3_600_000),
       },
-      trades: { count: this.counts.trades || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },
+      trades: { count: this.tradesKept || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },
       points: Object.fromEntries(Object.entries(this.series).map(([k, s]) => [k, s.length])),
     };
   }
