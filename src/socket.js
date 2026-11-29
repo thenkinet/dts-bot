@@ -9,14 +9,20 @@
 // url can be a list: when the server refuses the handshake (HTTP 4xx), the next address is tried.
 // What each address answered (status and the first words of its reply) is kept in stats.tried,
 // so /feed can show why a connection is refused.
+//
+// PR #59 (robustness): watch(now), called often (every 100 ms by strategy.js), drops a connection
+// that has gone silent for silentMs (open, but no message: a half-dead link the server never closes),
+// and gives up on a handshake still unanswered after connectTimeoutMs. Both then reconnect as after
+// any drop. Events from an old connection are ignored once it has been replaced.
 const USER_AGENT = 'dts-bot (Cloudflare Workers)';
 
 export class Socket {
-  constructor({ name, url, headers = {}, onOpen, onText, onBinary, fetchFn = (u, i) => fetch(u, i), now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), maxBackoffMs = 30_000 }) {
-    Object.assign(this, { name, urls: [].concat(url), headers, onOpen, onText, onBinary, fetchFn, now, setTimer, maxBackoffMs });
+  constructor({ name, url, headers = {}, onOpen, onText, onBinary, fetchFn = (u, i) => fetch(u, i), now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), maxBackoffMs = 30_000, silentMs = null, connectTimeoutMs = 15_000 }) {
+    Object.assign(this, { name, urls: [].concat(url), headers, onOpen, onText, onBinary, fetchFn, now, setTimer, maxBackoffMs, silentMs, connectTimeoutMs });
     this.urlIdx = 0;
     this.ws = null; this.state = 'idle'; this.stopped = false;
-    this.stats = { connects: 0, messages: 0, binary: 0, lastAt: null, lastError: null, connectedAt: null, connectMs: null, url: this.urls[0], tried: {} };
+    this.attempt = 0; this.startedAt = null;   // which connection attempt is current, and when it began
+    this.stats = { connects: 0, drops: 0, messages: 0, binary: 0, lastAt: null, lastError: null, connectedAt: null, connectMs: null, url: this.urls[0], tried: {} };
     this.backoff = 1000;
   }
 
@@ -25,15 +31,22 @@ export class Socket {
   async start() {
     if (this.stopped || this.state === 'connecting' || this.state === 'open') return;
     this.state = 'connecting';
-    const t0 = this.now(), url = this.url;
+    const t0 = this.now(), url = this.url, attempt = ++this.attempt;
+    this.startedAt = t0;
     this.stats.url = url;
     let resp;
     try { resp = await this.fetchFn(url, { headers: { 'User-Agent': USER_AGENT, ...this.headers, Upgrade: 'websocket' } }); }
-    catch (e) { return this.fail(String(e.message || e).slice(0, 120)); }
+    catch (e) { return attempt === this.attempt ? this.fail(String(e.message || e).slice(0, 120)) : undefined; }
     const ws = resp.webSocket;
+    // This attempt was given up (connect timeout) or the socket stopped while waiting: drop the late answer.
+    if (attempt !== this.attempt || this.state !== 'connecting') {
+      if (ws) { try { ws.accept(); ws.close(1000, 'late'); } catch { /* already closed */ } }
+      return;
+    }
     if (!ws) {
       let body = '';
       try { body = (await resp.text()).replace(/\s+/g, ' ').trim().slice(0, 100); } catch { /* the status is enough */ }
+      if (attempt !== this.attempt) return;   // given up while reading the refusal
       const why = `HTTP ${resp.status}${body ? `: ${body}` : ''}`;
       this.stats.tried[url] = why;
       // A refusal of this address (4xx): next time, try the next one in the list, if there is one.
@@ -42,24 +55,44 @@ export class Socket {
     }
     ws.accept();
     this.stats.tried[url] = 'connected';
-    this.ws = ws; this.state = 'open'; this.backoff = 1000;
+    this.ws = ws; this.state = 'open'; this.heard = false;
     Object.assign(this.stats, { connects: this.stats.connects + 1, connectedAt: this.now(), connectMs: this.now() - t0, lastError: null });
     ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;   // an old connection, already replaced
       const at = this.now();
+      // The pause between retries goes back to 1 s only once data flows, so a server that accepts and
+      // then closes at once is not hammered every second.
+      if (!this.heard) { this.heard = true; this.backoff = 1000; }
       this.stats.messages++; this.stats.lastAt = at;
       if (typeof ev.data === 'string') this.onText?.(ev.data, at);
       else { this.stats.binary++; this.onBinary?.(ev.data, at); }
     });
-    ws.addEventListener('close', (ev) => this.fail(`closed ${ev.code || ''}`.trim()));
-    ws.addEventListener('error', () => this.fail('error'));
+    ws.addEventListener('close', (ev) => { if (this.ws === ws) this.fail(`closed ${ev.code || ''}`.trim()); });
+    ws.addEventListener('error', () => { if (this.ws === ws) this.fail('error'); });
     try { await this.onOpen?.(this); } catch (e) { this.fail(`on open: ${String(e.message || e).slice(0, 100)}`); }
   }
 
   send(obj) { if (this.state === 'open') this.ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj)); }
 
+  // Called often: drops a silent connection, or a handshake that never answers, so it reconnects.
+  // Returns the reason when it acted, else null.
+  watch(now = this.now()) {
+    if (this.state === 'open' && this.silentMs) {
+      const last = Math.max(this.stats.lastAt ?? 0, this.stats.connectedAt ?? 0);
+      if (now - last > this.silentMs) { const why = `silent ${Math.round((now - last) / 1000)} s`; this.fail(why); return why; }
+    }
+    if (this.state === 'connecting' && this.connectTimeoutMs && this.startedAt != null && now - this.startedAt > this.connectTimeoutMs) {
+      this.attempt++;   // the late answer, if any, is closed when it comes
+      const why = `no handshake answer in ${Math.round(this.connectTimeoutMs / 1000)} s`;
+      this.fail(why); return why;
+    }
+    return null;
+  }
+
   // Any failure: note it, drop the socket, try again after a growing pause (1 s, 2 s, 4 s ... 30 s).
   fail(why) {
     if (this.state === 'retrying' || this.state === 'stopped') return;
+    if (this.state === 'open') { this.stats.drops++; this.stats.lastDrop = why; }
     this.stats.lastError = why;
     try { this.ws?.close(1000, 'reconnect'); } catch { /* already closed */ }
     this.ws = null;

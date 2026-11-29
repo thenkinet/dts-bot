@@ -1,0 +1,110 @@
+// health.js: is every feed alive? (PR #59, robustness before quoting.)
+//
+// A feed is STALE when nothing has arrived from it for longer than its limit below. Three things follow:
+//   1. The quote gate (gate()): quoting is allowed only with a fresh Paradex book AND a fresh Binance
+//      reference (perp, or spot when the perp is down). Step 2's quoting must ask the gate before every
+//      quote and pull its quotes when it closes. The gate can only stop or reduce, never add risk.
+//   2. The reference price falls back from the Binance perp to Binance spot (Feed.reference), and back.
+//   3. One Telegram message when a feed has been stale ALERT_AFTER_MS, one when it is back for
+//      RECOVER_AFTER_MS. Nothing in between, so a flapping feed does not spam.
+// Read-only: it never places, changes or cancels an order.
+
+// What each feed is, how long it may stay silent, and what it is for.
+// quotes = quoting stops without it; reference = one of the Binance prices quoting is checked against;
+// info = alert only.
+export const FEEDS = {
+  paradex: { label: 'Paradex best/book', staleMs: 2_000, role: 'quotes' },          // book every 50 ms, bbo on every change
+  perp:    { label: 'Binance perp (relay)', staleMs: 2_000, role: 'reference' },     // ~200 messages/s
+  spot:    { label: 'Binance spot', staleMs: 2_000, role: 'reference' },             // bookTicker, many/s
+  retail:  { label: 'Paradex Retail book', staleMs: 5_000, role: 'info' },           // every 100 ms
+  usdc:    { label: 'Binance USDC/USDT', staleMs: 60_000, role: 'info' },            // only converts USDT to USD
+};
+export const ALERT_AFTER_MS = 10_000;        // stale this long before Telegram is told (short blips stay quiet)
+export const RECOVER_AFTER_MS = 30_000;      // fresh this long before "back" is sent
+export const COOLDOWN_MS = 10 * 60_000;      // within 10 min of a "back" for the same feed...
+export const REALERT_AFTER_MS = 60_000;      // ...a new alert waits 60 s instead of 10 s
+export const START_GRACE_MS = 30_000;        // after a (re)start, feeds get 30 s to connect before any alert
+
+const dur = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s` : `${(ms / 3_600_000).toFixed(1)} h`);
+
+export class FeedHealth {
+  // keys: which feeds this engine runs. lastAt(key): our clock (ms) at that feed's last message, or null.
+  // reference(now): { src, price, basisBps } or null. onAlert(text): sends one Telegram message.
+  constructor({ keys, lastAt, reference = () => null, onAlert = null, startedAt = Date.now(), limits = FEEDS }) {
+    Object.assign(this, { keys: keys.filter((k) => limits[k]), lastAt, reference, onAlert, startedAt, limits });
+    this.state = Object.fromEntries(this.keys.map((k) => [k, { stale: false, since: null, alerted: false, freshSince: null, backAt: null, episodes: 0 }]));
+  }
+
+  // Each feed now: fresh or not, and ms since its last message (null = never heard from).
+  check(now) {
+    const out = {};
+    for (const k of this.keys) {
+      const at = this.lastAt(k);
+      const sinceMs = at == null ? null : now - at;
+      out[k] = { fresh: sinceMs != null && sinceMs <= this.limits[k].staleMs, sinceMs, limitMs: this.limits[k].staleMs };
+    }
+    return out;
+  }
+
+  // May the engine quote right now? { ok, reasons: [...], reference }. Checked on the spot, so it is
+  // never late: a feed is out of the gate the moment it passes its limit, not when Telegram is told.
+  gate(now) {
+    const c = this.check(now), reasons = [];
+    for (const k of this.keys) if (this.limits[k].role === 'quotes' && !c[k].fresh) reasons.push(`${this.limits[k].label} stale`);
+    const ref = this.reference(now);
+    if (!ref) reasons.push('no fresh Binance price (perp and spot both stale)');
+    return { ok: reasons.length === 0, reasons, reference: ref };
+  }
+
+  // Called every 100 ms: follows each feed and sends at most one Telegram message per call.
+  evaluate(now) {
+    const c = this.check(now), down = [], back = [];
+    const warm = now - this.startedAt >= START_GRACE_MS;
+    for (const k of this.keys) {
+      const s = this.state[k], fresh = c[k].fresh;
+      if (!fresh) {
+        if (!s.stale) { s.stale = true; s.since = c[k].sinceMs == null ? this.startedAt : now - c[k].sinceMs + this.limits[k].staleMs; }
+        s.freshSince = null;
+        const wait = s.backAt != null && now - s.backAt < COOLDOWN_MS ? REALERT_AFTER_MS : ALERT_AFTER_MS;
+        if (!s.alerted && warm && now - s.since >= wait) { s.alerted = true; s.episodes++; down.push(k); }
+      } else {
+        if (s.freshSince == null) s.freshSince = now;
+        if (s.stale && !s.alerted) { s.stale = false; s.since = null; }              // a short blip: nothing said
+        else if (s.alerted && now - s.freshSince >= RECOVER_AFTER_MS) {
+          back.push([k, s.freshSince - s.since]);
+          Object.assign(s, { stale: false, alerted: false, since: null, backAt: now });
+        }
+      }
+    }
+    if (!down.length && !back.length) return null;
+    const g = this.gate(now), lines = [];
+    for (const k of down) lines.push(`⚠️ FEED STALE: ${this.limits[k].label}, nothing for ${c[k].sinceMs == null ? 'ever (never connected)' : dur(c[k].sinceMs)} (limit ${dur(this.limits[k].staleMs)}).`);
+    for (const [k, ms] of back) lines.push(`✅ FEED BACK: ${this.limits[k].label} is live again (was down about ${dur(Math.max(0, ms))}).`);
+    lines.push(describeGate(g));
+    const text = lines.join('\n');
+    if (this.onAlert) Promise.resolve().then(() => this.onAlert(text)).catch(() => {});
+    return text;
+  }
+
+  status(now) {
+    const c = this.check(now);
+    return { feeds: Object.fromEntries(this.keys.map((k) => [k, { ...c[k], alerted: this.state[k].alerted, episodes: this.state[k].episodes }])), gate: this.gate(now) };
+  }
+}
+
+const REF = { perp: 'Binance perp', spot: 'Binance spot + last perp gap', 'spot-raw': 'Binance spot (no perp gap known yet)' };
+export function describeGate(g) {
+  const ref = g.reference ? `reference ${REF[g.reference.src] || g.reference.src}` : 'no reference';
+  return g.ok ? `Quoting: allowed, ${ref}.` : `Quoting: BLOCKED (${g.reasons.join('; ')}); resting quotes are pulled until it recovers.`;
+}
+
+// The /feed lines: each feed's last message and the gate.
+export function describeHealth(h) {
+  if (!h) return [];
+  const lines = ['Feed health (stale = silent past its limit):'];
+  for (const [k, f] of Object.entries(h.feeds)) {
+    lines.push(`${f.fresh ? '✅' : '❌'} ${FEEDS[k]?.label || k}: ${f.sinceMs == null ? 'never heard' : `${Math.round(f.sinceMs)} ms ago`} (limit ${dur(f.limitMs)})${f.episodes ? `, ${f.episodes} alert${f.episodes > 1 ? 's' : ''} since start` : ''}`);
+  }
+  lines.push(describeGate(h.gate));
+  return lines;
+}

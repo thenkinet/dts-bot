@@ -10,8 +10,10 @@ export const SPOT_HOST = 'https://data-stream.binance.vision/ws/';
 // onEvent({ kind: 'bbo'|'trade', symbol, bid, ask, price, size, exchTs, at })
 export function binanceSockets({ symbol = 'BTCUSDT', usdc = 'USDCUSDT', onEvent, fetchFn, now, setTimer }) {
   const s = symbol.toLowerCase(), u = usdc.toLowerCase();
-  const make = (stream, parse) => new Socket({
-    name: `binance ${stream}`, url: `${SPOT_HOST}${stream}`, fetchFn, now, setTimer,
+  // silentMs (PR #59): an open stream silent this long is dropped and reopened. BTCUSDT moves many
+  // times a second; USDCUSDT can be quiet longer, so it gets a minute.
+  const make = (stream, parse, silentMs) => new Socket({
+    name: `binance ${stream}`, url: `${SPOT_HOST}${stream}`, fetchFn, now, setTimer, silentMs,
     onText(text, at) { let m; try { m = JSON.parse(text); } catch { return; } const e = parse(m, at); if (e) onEvent(e); },
   });
   // bookTicker: best bid/ask on every change. Spot's bookTicker carries no time, so only our arrival stamp.
@@ -22,7 +24,7 @@ export function binanceSockets({ symbol = 'BTCUSDT', usdc = 'USDCUSDT', onEvent,
   const trade = (m, at) => (Number(m.p) > 0
     ? { kind: 'trade', symbol: String(m.s || '').toUpperCase(), price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: Number(m.E ?? m.T) || null, at }
     : null);
-  return [make(`${s}@bookTicker`, book), make(`${s}@aggTrade`, trade), make(`${u}@bookTicker`, book)];
+  return [make(`${s}@bookTicker`, book, 15_000), make(`${s}@aggTrade`, trade, 30_000), make(`${u}@bookTicker`, book, 60_000)];
 }
 
 // Binance PERP (USDT-M), through the relay (PR #52). Binance refuses a Worker's own fetch (403), but
@@ -35,7 +37,9 @@ export const PERP_RELAY_URL = 'https://dts-probe/perp';
 export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEvent, now, setTimer }) {
   const url = `${PERP_RELAY_URL}?slot=${encodeURIComponent(slot)}&symbol=${symbol.toLowerCase()}`;
   return new Socket({
-    name: `binance perp (relay ${slot})`, url, fetchFn: relayFetch, now, setTimer,
+    // silentMs (PR #59): the relay sends ~200 messages a second, so 10 s of silence means the container
+    // or its Binance link is stuck: drop and reconnect (a restarted container is picked again by "auto").
+    name: `binance perp (relay ${slot})`, url, fetchFn: relayFetch, now, setTimer, silentMs: 10_000,
     onText(text, at) {
       let m; try { m = JSON.parse(text); } catch { return; }
       const sym = String(m.s || '').toUpperCase(), ts = Number(m.E ?? m.T) || null;

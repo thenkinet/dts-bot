@@ -13,6 +13,7 @@ import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
+import { FeedHealth, describeHealth } from './health.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -39,7 +40,8 @@ export function h1Config(env) {
 export class Observer {
   // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
-  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
+  // onAlert(text): one Telegram message when a feed goes stale or comes back (health.js, PR #59).
+  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     this.rows = [];
@@ -58,7 +60,17 @@ export class Observer {
       // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
       ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer, onEvent: (e) => this.feed.onBinance(e) })] : []),
     ];
+    // PR #59: which feeds run, so health.js watches exactly those.
+    const hasPerp = Boolean(relayFetch && cfg.perpSlot);
+    this.health = new FeedHealth({
+      keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : []), 'usdc'],
+      lastAt: (k) => this.feed.lastAt(k), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
+    });
   }
+
+  // May the engine quote right now? (health.js) Step 2 asks this before every quote and pulls its quotes
+  // when it says no. It can only stop quoting, never start a trade.
+  quoteGate(t = this.now()) { return this.health.gate(t); }
 
   start() {
     for (const s of this.sockets) s.start();
@@ -68,6 +80,9 @@ export class Observer {
 
   // Every snapshotMs: one row. When the minute changes, the finished minute is saved.
   tick(t = this.now()) {
+    // PR #59: drop any silent connection so it reconnects, then follow each feed's health.
+    for (const s of this.sockets) { try { s.watch?.(t); } catch { /* a check never breaks the tick */ } }
+    try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
     const m = t0 - (t0 % 60_000);
     if (this.minute != null && m !== this.minute) this.flush();
@@ -132,6 +147,7 @@ export class Observer {
       upMs: now - this.startedAt, snapshotMs: this.cfg.snapshotMs, depthUsd: this.cfg.depthUsd, rowsThisMinute: this.rows.length,
       sockets: this.sockets.map((s) => ({ name: s.name, state: s.state, ...s.stats })),
       ...this.feed.status(now),
+      health: this.health.status(now),
     };
   }
 }
@@ -284,6 +300,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
   const ms = (x) => (x == null ? '?' : `${Math.round(x)} ms`);
   const k = (x) => (x == null || !Number.isFinite(x) ? '?' : x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : `${Math.round(x / 1000)}k`);
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
+    + (s.drops ? `, reconnected ${s.drops}× (last: ${s.lastDrop || '?'})` : '')
     + (s.binary ? ` (${s.binary} binary: ${s.sbeDecoded || 0} read${s.sbeVersion != null ? `, format 1:${s.sbeVersion}` : ''}${s.sbeSkipped ? `, ${s.sbeSkipped} skipped` : ''}${s.sbeErrors ? `, ${s.sbeErrors} unreadable: ${s.sbeLastError}` : ''})` : '')
     // Frames per channel, so a channel that sends nothing shows as 0.
     + (s.subs ? `\n   · ${Object.keys(s.subs).map((ch) => `${ch.split('.')[0]} ${s.frames?.[ch.split('.')[0]] || 0}`).join(', ')}` : '')
@@ -299,6 +316,9 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     `H1 live feed (read-only), up ${Math.round(st.upMs / 60_000)} min, snapshot every ${st.snapshotMs} ms`,
     ...sock,
     `Own orders/fills: ${own}`,
+    '',
+    ...describeHealth(st.health),
+    ...(st.reference ? [`Reference price ${n(st.reference.price)} USD from ${st.reference.src === 'perp' ? 'Binance perp' : `Binance spot${st.reference.basisBps != null ? ` ${bp(st.reference.basisBps)} (last perp gap)` : ''}`}`] : []),
     '',
     `Paradex best ${n(st.bbo?.bid)} / ${n(st.bbo?.ask)}`,
     `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,

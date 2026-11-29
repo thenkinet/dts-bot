@@ -142,6 +142,8 @@ export class Engine extends DurableObject {
     this._h1 = new Observer(cfg, {
       // Binance perp through the dts-probe relay (a private service binding), when it is set up.
       relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
+      // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
+      onAlert: (text) => telegram(env, text).catch((e) => console.log(JSON.stringify({ event: 'h1.alert_failed', error: String(e.message || e) }))),
       // Our own orders and fills need the login token; without keys, public data only.
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
