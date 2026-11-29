@@ -191,8 +191,13 @@ export class Engine extends DurableObject {
       }
       // Both books over REST at the same moment, to check the live binary feed against.
       const cfg = h1Config(this.env);
-      const rest = await restBooks({ base: BASES[cfg.env] || BASES.prod, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null);
-      return new Response(describeFeed(h.status(), lags, rest), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const base = BASES[cfg.env] || BASES.prod;
+      // The REST check, and 5 round trips to Paradex with its clock vs ours, for the latency budget.
+      const [rest, ping] = await Promise.all([
+        restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null),
+        pingParadex(base, { fetchFn: (u, i) => fetch(u, i) }).catch(() => null),
+      ]);
+      return new Response(describeFeed(h.status(), lags, rest, ping), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());
