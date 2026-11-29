@@ -47,9 +47,14 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   assert.match(text, /Own orders\/fills: off \(no login\)/);
   const j = await (await e.fetch(new Request('https://engine/feed?json=1'))).json();
   assert.equal(j.snapshotMs, 100);
-  assert.equal(j.sockets.length, 4);
-  // Only WebSocket upgrades to Paradex's and Binance's public hosts: no order route was called.
-  const urls = calls.map((c) => c.url);
+  assert.equal(j.sockets.length, 5, 'Paradex, the Paradex Retail book, 3 Binance');
+  assert.deepEqual(j.sockets.map((s) => s.name).slice(0, 2), ['paradex', 'paradex retail book']);
+  // The REST check: two public order book reads, shown (here refused) in /feed.
+  assert.match(text, /REST check/); assert.match(text, /API book: HTTP 503/); assert.match(text, /Retail book: HTTP 503/);
+  // Otherwise only WebSocket upgrades to Paradex's and Binance's public hosts: no order route was called.
+  const rest = calls.map((c) => c.url).filter((u) => u.startsWith('https://api.prod.paradex.trade/v1/orderbook/'));
+  assert.deepEqual(rest, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15']);
+  const urls = calls.map((c) => c.url).filter((u) => !rest.includes(u));
   assert.ok(urls.includes('https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1'));
   assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1(\?sbeSchemaId=1&sbeSchemaVersion=1)?$|data-stream\.binance\.vision\/ws\//.test(u)), urls.join(' '));
   // Every socket really reached fetch, then was refused (503) and is waiting to retry: no Illegal invocation.

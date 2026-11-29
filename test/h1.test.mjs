@@ -8,7 +8,7 @@ import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
-import { Observer, h1Config, describeFeed, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { Observer, h1Config, describeFeed, restBooks, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
 
 let fails = 0;
@@ -54,8 +54,9 @@ await t('/feed shows the book behind the fair price and the trade count', () => 
   f.onParadex('trades', { id: 1, price: '58400', size: '0.01', side: 'BUY', created_at: 1 }, 1000);
   const st = { ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 };
   const text = describeFeed(st, {});
-  assert.match(text, /Book: 1 bids \(\$58k\) best 58384\.6 · 2 asks \(\$59k\) best 58484\.2/);
-  assert.match(text, /Average price for \$25k: selling 58384\.60 · buying 586\d\d\.\d\d/);
+  assert.match(text, /API book: 1 bids \(\$58k\) best 58384\.6 · 2 asks \(\$59k\) best 58484\.2/);
+  assert.match(text, /  average price for \$25k: selling 58384\.60 · buying 586\d\d\.\d\d/);
+  assert.doesNotMatch(text, /Retail book/, 'no Retail line before the Retail book arrives');
   assert.match(text, /Paradex trades: 1, last 2 s ago/);
   assert.doesNotMatch(text, /Paradex's best/, 'no line until Paradex sends its own best prices');
   f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
@@ -63,14 +64,15 @@ await t('/feed shows the book behind the fair price and the trade count', () => 
     /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
 });
 
-await t('Spreads: API (Pro) and Retail in bp, now and p50/p99/max over the last hour, saved in each snapshot row', () => {
+await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last hour, saved in each snapshot row', () => {
   const f = new Feed({ market: 'BTC-USD-PERP', depthUsd: 25_000 });
   const H = 3_600_000, t0 = 10 * H;
-  // 100 one-second samples: API 17 bp most of the time with one wide moment, Retail about 0.1 bp
+  // 100 one-second samples: the API book 17 bp wide with one wider moment; the Retail book about 0.1 bp
   for (let i = 0; i < 100; i++) {
-    const apiAsk = i === 50 ? 58700 : 58484.2;
-    f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: apiAsk }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, t0 + i * 1000);
-    f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: apiAsk }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, t0 + i * 1000 + 50);   // same second: not sampled twice
+    const at = t0 + i * 1000, apiAsk = i === 50 ? 58700 : 58484.2;
+    f.onParadex('order_book', book([[58384.6, 1]], [[apiAsk, 1]]), at);
+    f.onParadex('order_book_retail', book([[58430.1, 3], [58384.6, 1]], [[58430.8, 3], [apiAsk, 1]]), at + 20);
+    f.onParadex('order_book', book([[58384.6, 1]], [[apiAsk, 1]]), at + 50);   // same second: not sampled twice
   }
   const now = t0 + 99_500, st = f.status(now);
   assert.equal(f.spreads.t.length, 100);
@@ -78,18 +80,25 @@ await t('Spreads: API (Pro) and Retail in bp, now and p50/p99/max over the last 
   assert.equal(st.spreads.now.retail.toFixed(2), '0.12');
   assert.equal(st.spreads.hour.api.p50.toFixed(1), '17.0');
   assert.equal(st.spreads.hour.api.max.toFixed(1), '53.9');
+  assert.equal(st.spreads.hour.retail.p50.toFixed(2), '0.12');
   assert.equal(st.spreads.hour.retailTighterPct, 100);
+  assert.equal(st.bookRetail.bid.best, 58430.1);
+  assert.equal(st.fair.fair, (58384.6 + 58484.2) / 2, 'the fair price uses the API book only');
   const text = describeFeed({ ...st, sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {});
+  assert.match(text, /Retail book: 2 bids \(\$234k\) best 58430\.1 · 2 asks \(\$234k\) best 58430\.8/);
   assert.match(text, /Spread bp   now   p50   p99   max/);
   assert.match(text, /API 1 h    17\.0  17\.0  53\.9  53\.9/);
   assert.match(text, /Ret 1 h     0\.1   0\.1   0\.1   0\.1/);
   assert.doesNotMatch(text, /API 24 h/, 'less than an hour of data: the 24 h rows would repeat the 1 h ones');
   assert.match(text, /Data: last 2 min, 1 sample\/s/);
   assert.match(text, /Retail tighter than API 100% of the time/);
+  assert.doesNotMatch(text, /Paradex's best/, 'Paradex leaves its own best prices blank on these feeds: no line');
   const row = f.snapshot(now);
   assert.deepEqual(SNAPSHOT_COLS.slice(-2), ['apiSpreadBps', 'retailSpreadBps']);
   assert.deepEqual(row.slice(-2), [17.04, 0.12]);
   assert.equal(row.length, SNAPSHOT_COLS.length);
+  // a Retail book silent for over 5 s counts as missing
+  assert.equal(f.spreadsNow(now + 6000).retail, null);
   // older than 24 h: dropped; samples 2 h old count in the 24 h table only
   f.spreads.add(t0 + 2 * H, 20, 1);
   assert.equal(f.status(t0 + 2 * H).spreads.hour.api.n, 1);
@@ -99,12 +108,48 @@ await t('Spreads: API (Pro) and Retail in bp, now and p50/p99/max over the last 
   assert.deepEqual(f.spreads.t, [t0 + 2 * H, t0 + 25 * H], 'the first 100 samples are now over 24 h old');
 });
 
-await t('Spreads: nothing shown before Paradex sends its own best prices; a missing side is "-"', () => {
+await t('Spreads: no table before any book; a missing Retail book is "-"; no "Data: last 1 min" without samples', () => {
   const f = new Feed({ market: 'BTC-USD-PERP' });
-  f.onParadex('order_book', book([[100, 1]], [[101, 1]]), 1);
   assert.doesNotMatch(describeFeed({ ...f.status(2), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Spread bp/);
-  f.onParadex('order_book', { ...book([[100, 1]], [[101, 1]]), best_api: { bid: 100, ask: 101 }, best_interactive: { bid: null, ask: null } }, 2000);
-  assert.match(describeFeed({ ...f.status(2500), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Ret 1 h       -     -     -     -/);
+  f.onParadex('order_book', book([[100, 1]], [[101, 1]]), 2000);
+  const text = describeFeed({ ...f.status(2500), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {});
+  assert.match(text, /Ret 1 h       -     -     -     -/);
+  assert.match(text, /Data: last 1 min/);
+  const g = new Feed({ market: 'BTC-USD-PERP' });
+  g.onParadex('order_book', book([], []), 1);
+  assert.doesNotMatch(describeFeed({ ...g.status(2), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Data: last/);
+});
+
+await t('Paradex\'s own best prices, when its book message carries them, are shown and used for Retail', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
+  assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
+    /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
+  assert.equal(f.spreadsNow(3000).retail.toFixed(2), '0.12');
+  // all blank (the plain snapshot feed): nothing kept
+  const g = new Feed({ market: 'BTC-USD-PERP' });
+  g.onParadex('order_book', { ...book([[1, 1]], [[2, 1]]), best_api: { bid: null, ask: null }, best_interactive: { bid: null, ask: null } }, 2);
+  assert.equal(g.bookBest, undefined);
+});
+
+await t('REST check: both books read over REST, shown next to the live ones; a refusal is shown, not fatal', async () => {
+  const calls = [];
+  const fetchFn = async (u) => {
+    calls.push(u);
+    if (u.endsWith('/interactive?depth=15')) return { ok: false, status: 401, text: async () => '{"error":"NOT_AUTHENTICATED"}' };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ bids: [['58384.6', '0.5'], ['58300', '1']], asks: [['58484.2', '2']] }) };
+  };
+  const rest = await restBooks({ base: 'https://api.prod.paradex.trade/v1', market: 'BTC-USD-PERP', depthUsd: 25_000, fetchFn });
+  assert.deepEqual(calls, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15']);
+  assert.equal(rest.api.bid.best, 58384.6); assert.equal(rest.api.bid.levels, 2);
+  assert.match(rest.retail.error, /HTTP 401/);
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  const text = describeFeed({ ...f.status(1), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}, rest);
+  assert.match(text, /REST check/);
+  assert.match(text, /API book: 2 bids \(\$87k\) best 58384\.6 · 1 asks \(\$117k\) best 58484\.2/);
+  assert.match(text, /Retail book: HTTP 401/);
+  const down = await restBooks({ base: 'x', market: 'M', depthUsd: 1, fetchFn: async () => { throw new Error('network down'); } });
+  assert.deepEqual(down, { api: { error: 'network down' }, retail: { error: 'network down' } });
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {
@@ -268,8 +313,12 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   assert.equal(cfg.snapshotMs, 100);
   const obs = new Observer(cfg, { fetchFn: f, now: () => clock, save: (e) => saved.push(e), every: () => 1, stopEvery: () => {}, setTimer: () => {} }).start();
   await flushAsync();
-  const px = f.find('paradex');
+  const px = f.findFirst('paradex');
+  const retail = f.find('paradex');
+  assert.notEqual(px, retail, 'the Retail book has its own connection');
+  assert.deepEqual(retail.sent.map((m) => m.params.channel), ['order_book.BTC-USD-PERP.interactive@15@100ms']);
   px.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.snapshot@15@50ms', data: book([[100, 1000]], [[101, 1000]]) } });
+  retail.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.interactive@15@100ms', data: book([[100.4, 5]], [[100.6, 5]]) } });
   px.emit({ method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '100', ask: '101', bid_size: '1', ask_size: '1', last_updated_at: 58_990 } } });
   px.emit({ method: 'subscription', params: { channel: 'trades.BTC-USD-PERP', data: { id: 't', price: '100.5', size: '0.01', side: 'BUY', created_at: 58_995 } } });
   for (; clock < 60_250; clock += 100) obs.tick(clock);   // what the 100 ms timer does
@@ -285,6 +334,9 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   assert.equal(obs.rows.length, 3, 'the new minute has started');
   const text = describeFeed(obs.status(), obs.leadLag());
   assert.match(text, /read-only/); assert.match(text, /Fair \(VAMP, \$25k a side\) 100\.50/);
+  assert.match(text, /Retail book: 1 bids .* best 100\.4/);
+  assert.equal(obs.feed.lob.best().bid, 100, 'the Retail book does not touch the API one');
+  assert.equal(h1Config({ H1_FEED: 'on', PARADEX_RETAIL_BOOK_FEED: 'off' }).retailBook, null);
   obs.stop(); assert.ok(!obs.running());
 });
 

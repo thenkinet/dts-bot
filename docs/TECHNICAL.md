@@ -203,7 +203,9 @@ With `H1_FEED = "on"` the engine keeps WebSockets open to Paradex and Binance sp
 |---|---|---|
 | Every message | stamped to the ms on arrival | memory, about 10 minutes |
 | Snapshot: best bid/ask, fair, mark, Binance USD, last trade, API and Retail spreads (bp) | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, 24 h |
-| API (Pro) and Retail spreads in bp, from Paradex's own best prices in each book message | 1 sample/s | memory, 24 h: p50/p99/max over 1 h and 24 h in `/feed` |
+| Retail book (`order_book.{market}.interactive@15@100ms`, with RPI orders), on a second connection: Paradex allows one book feed per market per connection, and leaves its own best-price fields blank on the plain snapshot feed | every 100 ms | memory; shown in `/feed`, never used for the fair price |
+| API (Pro) and Retail spreads in bp, from the top of each book | 1 sample/s | memory, 24 h: p50/p99/max over 1 h and 24 h in `/feed` |
+| REST check: both books read once over REST (`/orderbook/{market}` and `/interactive`) when `/feed` is asked | on demand | not saved |
 | Paradex trades | every trade | storage, `h1t:<minute>`, 24 h |
 
 Fair price = VAMP: the volume-weighted price of the first `VAMP_DEPTH_USD` ($25,000) on each side,

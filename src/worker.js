@@ -23,7 +23,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
-import { Observer, h1Config, describeFeed, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_KEEP_MS, h1Key } from './strategy.js';
+import { Observer, h1Config, describeFeed, restBooks, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_KEEP_MS, h1Key } from './strategy.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -155,7 +155,10 @@ export class Engine extends DurableObject {
         const slim = Object.fromEntries(Object.entries(lags).map(([k, v]) => [k, v && { ...v, curve: undefined }]));
         return Response.json({ ...h.status(), leadLag: slim });
       }
-      return new Response(describeFeed(h.status(), lags), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      // Both books over REST at the same moment, to check the live binary feed against.
+      const cfg = h1Config(this.env);
+      const rest = await restBooks({ base: BASES[cfg.env] || BASES.prod, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null);
+      return new Response(describeFeed(h.status(), lags, rest), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());

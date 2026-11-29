@@ -29,6 +29,7 @@ H1_FEED = "on"                   # "on" = the engine listens to Paradex and Bina
 SNAPSHOT_MS = "100"              # one saved row (best bid/ask, fair price, mark, Binance) every 100 ms; raw events stay to the ms in memory
 VAMP_DEPTH_USD = "25000"         # fair price = depth-weighted mid over the first $25,000 of each side, our own orders left out
 PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, every 50 ms (its fastest)
+PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
 
 # Risk limits: the bot refuses to trade if either is missing
 MAX_POSITION = "0.0004"          # hard cap on |position| (~$25), checked before every order

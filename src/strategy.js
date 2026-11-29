@@ -8,8 +8,8 @@
 //   4. On demand (/feed), measure who leads, Binance spot or Paradex, and by how many ms.
 //
 // H1 NEVER TRADES. Nothing here can place, change or cancel an order.
-import { Feed, SNAPSHOT_COLS } from './feed.js';
-import { paradexSocket } from './paradex-ws.js';
+import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
+import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets } from './binance-ws.js';
 import { leadLag, describeLag } from './leadlag.js';
 
@@ -27,6 +27,8 @@ export function h1Config(env) {
     snapshotMs: Math.max(10, Number(env.SNAPSHOT_MS || 100)),
     depthUsd: Number(env.VAMP_DEPTH_USD || 25_000),
     book: env.PARADEX_BOOK_FEED || 'snapshot@15@50ms',
+    // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
+    retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
   };
 }
 
@@ -42,6 +44,10 @@ export class Observer {
     this.sockets = [
       paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
         onData: (fam, data, at) => this.feed.onParadex(fam, data, at) }),
+      // Public data only (no login): the Retail book, kept apart from the API one.
+      ...(cfg.retailBook ? [paradexSocket({ env: cfg.env, market: cfg.market, fetchFn, now, setTimer, name: 'paradex retail book',
+        only: [`order_book.${cfg.market}.${cfg.retailBook}`],
+        onData: (fam, data, at) => this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at) })] : []),
       ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
     ];
   }
@@ -112,7 +118,7 @@ export function describeSpreads(sp) {
     lines.push(row(`Ret ${label}`, label === '1 h' ? f(sp.now?.retail) : '', f(w.retail?.p50), f(w.retail?.p99), f(w.retail?.max)));
   }
   const h = sp.hour;
-  if (h?.coveredMs != null) {
+  if (h?.coveredMs > 0) {
     lines.push(`Data: last ${span(h.coveredMs)}${sp.day && sp.day.coveredMs > h.coveredMs + 60_000 ? ` (24 h table: ${span(sp.day.coveredMs)})` : ''}, 1 sample/s`);
   }
   if (h?.retailTighterPct != null) lines.push(`Retail tighter than API ${Math.round(h.retailTighterPct)}% of the time (1 h)`);
@@ -120,8 +126,36 @@ export function describeSpreads(sp) {
   return lines;
 }
 
-// The /feed answer in plain words.
-export function describeFeed(st, lags) {
+// The REST check for /feed: both books read once over REST (GET /orderbook/{market}, and its
+// /interactive view for Retail), so the live binary feed can be compared with an independent source.
+// base: Paradex's REST address, e.g. https://api.prod.paradex.trade/v1. Each side: a summary or { error }.
+export async function restBooks({ base, market, depthUsd, fetchFn = (u, i) => fetch(u, i), timeoutMs = 3000 }) {
+  const one = async (path) => {
+    try {
+      const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeoutMs);
+      const res = await fetchFn(`${base}${path}`, { signal: ctl.signal, headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } }).finally(() => clearTimeout(timer));
+      const body = await res.text();
+      if (!res.ok) return { error: `HTTP ${res.status}: ${body.slice(0, 80)}` };
+      return bookSummary(lobFromRest(market, JSON.parse(body)), depthUsd);
+    } catch (e) { return { error: String(e.message || e).slice(0, 80) }; }
+  };
+  const [api, retail] = await Promise.all([one(`/orderbook/${market}?depth=15`), one(`/orderbook/${market}/interactive?depth=15`)]);
+  return { api, retail };
+}
+
+// Two lines for one book: levels, dollars and best price per side; the average price for depthUsd.
+export function bookLines(label, b, depthUsd) {
+  if (!b) return [];
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
+  const k = (x) => (x == null || !Number.isFinite(x) ? '?' : x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : `${Math.round(x / 1000)}k`);
+  return [
+    `${label}: ${b.bid.levels} bids ($${k(b.bid.usd)}) best ${n(b.bid.best)} · ${b.ask.levels} asks ($${k(b.ask.usd)}) best ${n(b.ask.best)}`,
+    `  average price for $${k(depthUsd)}: selling ${n(b.bidVwap, 2)} · buying ${n(b.askVwap, 2)}`,
+  ];
+}
+
+// The /feed answer in plain words. rest: the REST check ({ api, retail }: book summaries or { error }).
+export function describeFeed(st, lags, rest) {
   if (!st) return 'H1 feed is off (H1_FEED is not "on" in wrangler.toml).';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
@@ -129,6 +163,9 @@ export function describeFeed(st, lags) {
   const k = (x) => (x == null || !Number.isFinite(x) ? '?' : x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : `${Math.round(x / 1000)}k`);
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
     + (s.binary ? ` (${s.binary} binary: ${s.sbeDecoded || 0} read${s.sbeVersion != null ? `, format 1:${s.sbeVersion}` : ''}${s.sbeSkipped ? `, ${s.sbeSkipped} skipped` : ''}${s.sbeErrors ? `, ${s.sbeErrors} unreadable: ${s.sbeLastError}` : ''})` : '')
+    // Frames per channel, so a channel that sends nothing shows as 0.
+    + (s.subs ? `\n   · ${Object.keys(s.subs).map((ch) => `${ch.split('.')[0]} ${s.frames?.[ch.split('.')[0]] || 0}`).join(', ')}` : '')
+    + Object.entries(s.subs || {}).filter(([, r]) => r !== 'ok').map(([ch, r]) => `\n   · ${ch}: ${r}`).join('')
     + (s.state !== 'open' && s.lastError ? `, ${s.lastError}` : '')
     + (s.errors?.length ? `, refused: ${s.errors.join('; ')}` : '')
     // Every address tried and its answer, when there was more than one or it was refused.
@@ -146,14 +183,17 @@ export function describeFeed(st, lags) {
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
     // The book behind the fair price, so a wide spread or a fair price outside it can be checked by eye.
-    ...(st.book ? [
-      `Book: ${st.book.bid.levels} bids ($${k(st.book.bid.usd)}) best ${n(st.book.bid.best)} · ${st.book.ask.levels} asks ($${k(st.book.ask.usd)}) best ${n(st.book.ask.best)}`,
-      `Average price for $${k(st.depthUsd)}: selling ${n(st.book.bidVwap, 2)} · buying ${n(st.book.askVwap, 2)}`,
-      // Paradex's own best prices: the Retail ("interactive") book can include RPI orders the app shows
-      // but Pro orders cannot hit; the API book is what we can trade against.
-      ...(st.book.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
-        + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
-    ] : []),
+    // Each book behind the prices, so a wide spread or a fair price outside it can be checked by eye.
+    // API = what our Pro orders can trade. Retail = the app's book, which can include RPI orders.
+    ...bookLines('API book', st.book, st.depthUsd),
+    ...bookLines('Retail book', st.bookRetail, st.depthUsd),
+    // Paradex's own best prices, when its book message carries them (blank on the plain snapshot feed).
+    ...(st.book?.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
+      + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
+    // The same books read over REST, independent of the binary decoder.
+    ...(rest ? ['', 'REST check (same moment, not the live feed):',
+      ...(rest.api?.error ? [`API book: ${rest.api.error}`] : bookLines('API book', rest.api, st.depthUsd)),
+      ...(rest.retail?.error ? [`Retail book: ${rest.retail.error}`] : bookLines('Retail book', rest.retail, st.depthUsd))] : []),
     ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
