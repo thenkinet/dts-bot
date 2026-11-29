@@ -137,12 +137,37 @@ await t('Paradex socket with a login: auth first, then our orders and fills too'
   assert.ok(ws.sent.every((m) => ['auth', 'subscribe'].includes(m.method)), 'only auth and subscribe are ever sent');
 });
 
+await t('Paradex 400 at the handshake: the reply is kept, the next address is tried, a User-Agent is sent', async () => {
+  const f = fakeFetch({ refuse: { 'ws.api.prod.paradex.trade/v1': 400 } });   // the docs' address, with or without SBE
+  const retries = [];
+  const s = paradexSocket({ market: 'BTC-USD-PERP', fetchFn: f, onData: () => {}, setTimer: (fn) => retries.push(fn) });
+  await s.start();
+  assert.equal(s.state, 'retrying');
+  assert.equal(s.stats.tried['https://ws.api.prod.paradex.trade/v1'], 'HTTP 400: refused');
+  assert.equal(f.inits[0].headers['User-Agent'], 'dts-bot (Cloudflare Workers)');
+  assert.equal(f.inits[0].headers.Upgrade, 'websocket');
+  retries.shift()(); await flushAsync();
+  assert.equal(s.state, 'open', 'the second address (ws-public) answered');
+  assert.equal(s.stats.url, 'https://ws-public.api.prod.paradex.trade/v1');
+  const text = describeFeed({ sockets: [{ name: 'paradex', state: s.state, ...s.stats }], bbo: null, fair: null, gapBps: {}, ageMs: {}, fills: [], depthUsd: 25000, upMs: 0, snapshotMs: 100 }, {});
+  assert.match(text, /· ws\.api\.prod\.paradex\.trade\/v1 → HTTP 400: refused/);
+  assert.match(text, /· ws-public\.api\.prod\.paradex\.trade\/v1 → connected/);
+});
+
+await t('A 5xx (server trouble) keeps the same address; only a refusal (4xx) moves on', async () => {
+  const g = async () => new Response('busy', { status: 503 });
+  const s = new Socket({ name: 'x', url: ['https://a/ws', 'https://b/ws'], fetchFn: g, setTimer: () => {} });
+  await s.start();
+  assert.equal(s.url, 'https://a/ws');
+  assert.equal(s.stats.lastError, 'HTTP 503: busy');
+});
+
 await t('Socket: a refusal or a drop is retried with a growing pause', async () => {
   const timers = [];
   const f = fakeFetch({ refuse: { nope: 403 } });
   const s = new Socket({ name: 'x', url: 'https://nope/ws', fetchFn: f, setTimer: (fn, ms) => timers.push(ms) });
   await s.start();
-  assert.equal(s.state, 'retrying'); assert.equal(s.stats.lastError, 'HTTP 403');
+  assert.equal(s.state, 'retrying'); assert.equal(s.stats.lastError, 'HTTP 403: refused');
   const ok = new Socket({ name: 'y', url: 'https://fine/ws', fetchFn: f, setTimer: (fn, ms) => { timers.push(ms); fn(); } });
   await ok.start();
   assert.equal(ok.state, 'open');

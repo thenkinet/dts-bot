@@ -8,10 +8,17 @@
 // also be sent in a binary format (SBE) when asked for in the URL; we ask for JSON (no parameter).
 import { Socket } from './socket.js';
 
-export const WS_URLS = {
-  prod: 'https://ws.api.prod.paradex.trade/v1',
-  testnet: 'https://ws.api.testnet.paradex.trade/v1',
-};
+// The addresses tried in turn when one refuses the handshake. PR #24's plain address got HTTP 400
+// from Cloudflare (cause unknown: the docs don't document it). So, in order: the docs' address (now
+// with a User-Agent, as Paradex's own Python SDK sends), the SDK's default public host, then the docs'
+// address with the binary-format (SBE) parameters. With SBE, public data arrives binary: counted in
+// /feed as "binary, not read" until a decoder is added, but it shows whether the connection works.
+const hosts = (env) => [
+  `https://ws.api.${env}.paradex.trade/v1`,
+  `https://ws-public.api.${env}.paradex.trade/v1`,
+  `https://ws.api.${env}.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1`,
+];
+export const WS_URLS = { prod: hosts('prod'), testnet: hosts('testnet') };
 
 // The channels for one market. book: "snapshot@15@50ms" = the top 15 levels, sent at most every 50 ms
 // (Paradex's fastest). BBO is sent on every change, so it is the one used for timing.

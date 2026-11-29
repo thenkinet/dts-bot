@@ -11,14 +11,16 @@ export class FakeWs {
 
 // fetchFn that opens a FakeWs for every URL and remembers them; refuse: { urlPart: status }.
 export function fakeFetch({ refuse = {} } = {}) {
-  const sockets = [];
-  const fn = async (url) => {
+  const sockets = [], inits = [];
+  const fn = async (url, init) => {
+    inits.push({ url: String(url), headers: init?.headers || {} });
     for (const [part, status] of Object.entries(refuse)) if (String(url).includes(part)) return new Response('refused', { status });
     const ws = new FakeWs(String(url));
     sockets.push(ws);
     return { status: 101, webSocket: ws };
   };
   fn.sockets = sockets;
+  fn.inits = inits;
   fn.find = (part) => sockets.findLast((s) => s.url.includes(part));
   return fn;
 }
