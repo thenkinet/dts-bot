@@ -94,6 +94,17 @@ export class Feed {
     return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px)];
   }
 
+  // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
+  bookStats() {
+    const own = this.oms.resting(this.market);
+    const side = (k) => {
+      const lv = this.lob.levels(k, own);
+      return { levels: lv.length, usd: lv.reduce((a, [p, q]) => a + p * q, 0), best: lv[0]?.[0] ?? null };
+    };
+    const v = this.lob.vamp({ depthUsd: this.depthUsd, own });
+    return { bid: side('BUY'), ask: side('SELL'), bidVwap: v?.bidVwap ?? null, askVwap: v?.askVwap ?? null };
+  }
+
   status(now) {
     const f = this.fair(), bn = this.binanceUsd(), mark = this.summary?.mark;
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
@@ -103,6 +114,8 @@ export class Feed {
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
       sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null },
       counts: this.counts, ownOrders: this.oms.resting(this.market).length, fills: this.oms.fills.slice(-5),
+      book: this.bookStats(),
+      trades: { count: this.counts.trades || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },
       points: Object.fromEntries(Object.entries(this.series).map(([k, s]) => [k, s.length])),
     };
   }
