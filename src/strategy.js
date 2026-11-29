@@ -192,6 +192,36 @@ export function tradesCsv(minutes) {
   return out.join('\n') + '\n';
 }
 
+// Our own work per book message (decode, book, fair price, spreads), measured offline with
+// test/bench-feed.mjs: a Worker's clock does not move during pure computation, so it can't be timed live.
+export const COMPUTE_US_PER_BOOK = 15;   // Node 22, 15 levels a side, 2026-11-29
+
+// The latency budget for the market-making loop: how soon after a big player's move on Paradex we could
+// have a cancel acknowledged, against the 300 ms delay on Retail orders. ping: pingParadex() (REST round
+// trips to /system/time and Paradex's clock minus ours). One way Paradex -> us = age on arrival + clock
+// offset, since the age is measured with Paradex's stamp against our clock. Read-only.
+export function describeLatency(st, ping) {
+  if (!ping) return [];
+  const ms = (x) => (x == null || !Number.isFinite(x) ? '?' : `${Math.round(x)}`);
+  const off = ping.clockOffset;
+  const oneWay = (age) => (age != null && off != null ? Math.max(0, age + off) : null);
+  const book = oneWay(st.ageMs?.book), bbo = oneWay(st.ageMs?.bbo);
+  const rtt = ping.n ? ping.rttMedian : null;
+  const row = (label, v, note = '') => `${label.padEnd(30)}${String(v).padStart(5)}${note ? `  ${note}` : ''}`;
+  const total = book != null && rtt != null ? book + COMPUTE_US_PER_BOOK / 1000 + rtt : null;
+  return [
+    '',
+    'Latency budget, ms (a cancel after a big player moves):',
+    row('Paradex -> us, book (one way)', ms(book), `age ${ms(st.ageMs?.book)}, Paradex clock ${off >= 0 ? '+' : ''}${ms(off)}`),
+    row('Paradex -> us, best bid/ask', ms(bbo)),
+    row('our work per book update', (COMPUTE_US_PER_BOOK / 1000).toFixed(2), 'measured offline'),
+    row('us -> Paradex -> us (REST)', ms(rtt), ping.n ? `best ${ms(ping.rttMin)}, ${ping.n} tries` : 'no answer'),
+    row('= cancel answered after a move', ms(total), 'if a cancel takes one round trip'),
+    row('Retail orders are delayed by', '300'),
+    'Not measured yet: a real cancel (needs a test order).',
+  ];
+}
+
 // Two lines for one book: levels, dollars and best price per side; the average price for depthUsd.
 export function bookLines(label, b, depthUsd) {
   if (!b) return [];
@@ -204,7 +234,7 @@ export function bookLines(label, b, depthUsd) {
 }
 
 // The /feed answer in plain words. rest: the REST check ({ api, retail }: book summaries or { error }).
-export function describeFeed(st, lags, rest) {
+export function describeFeed(st, lags, rest, ping) {
   if (!st) return 'H1 feed is off (H1_FEED is not "on" in wrangler.toml).';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
@@ -264,6 +294,8 @@ export function describeFeed(st, lags, rest) {
       describeLag('Binance spot', 'Paradex Retail mid', lags.hour.binanceVsRetail),
       describeFollow('Binance', 'Retail mid', lags.hour.followRetail),
       describeFollow('Binance', 'fair', lags.hour.followFair)] : []),
+    '',
+    ...describeLatency(st, ping),
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
   ].join('\n');
