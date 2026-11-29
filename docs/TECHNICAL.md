@@ -209,8 +209,12 @@ With `H1_FEED = "on"` the engine keeps WebSockets open to Paradex and Binance sp
 | Paradex trades | every trade | storage, `h1t:<minute>`, 24 h |
 
 Fair price = VAMP: the volume-weighted price of the first `VAMP_DEPTH_USD` ($25,000) on each side,
-averaged, after taking our own resting orders out of the book. Lead-lag correlates price changes on a
-5 ms grid over the last 10 minutes; both feeds use the engine's clock, so no clock difference enters it.
+averaged, after taking our own resting orders out of the book. It is computed on the **Retail** book
+(`FAIR_BOOK = "retail"`, from PR #34): on 2026-11-29 that book was deep (~$650k a side, ~1.4 bp) and
+followed Binance, while the API book (thin, gappy, the one Pro orders trade) moved against it. The
+API-book VAMP is still shown and saved (`fairApi`); `FAIR_BOOK = "api"` switches back. Lead-lag correlates
+price changes on a 5 ms grid (±300 ms) and a 100 ms grid (±3 s) over the last 10 minutes, plus the share of
+each Binance move Paradex makes within 0/1/2/5 s; all on the engine's clock, so no clock difference enters it.
 `/feed` in Telegram, or `GET /feed` (header `x-admin-token`, `?json=1` for numbers). Each `/tick` also
 records the fair price and Binance spot at that moment (`h1` field), next to the tool's Binance close.
 

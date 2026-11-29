@@ -66,8 +66,10 @@ class Age {
 }
 
 export class Feed {
-  constructor({ market, binanceSymbol = 'BTCUSDT', depthUsd = 25_000, seriesCap = 200_000 }) {
-    Object.assign(this, { market, binanceSymbol, depthUsd });
+  // fairBook: which book the fair price is computed on. 'retail' (default): the Retail book, deep and
+  // tight, which follows Binance (live, 2026-11-29). 'api': the book our Pro orders trade, thin and gappy.
+  constructor({ market, binanceSymbol = 'BTCUSDT', depthUsd = 25_000, seriesCap = 200_000, fairBook = 'retail' }) {
+    Object.assign(this, { market, binanceSymbol, depthUsd, fairBook });
     this.lob = new Lob(market);           // the API book: what our Pro orders can trade against
     this.lobRetail = new Lob(market);     // the Retail (interactive) book: the app's, with RPI orders
     this.trades = new Trades();
@@ -97,14 +99,14 @@ export class Feed {
       this.lob.apply(d, at);
       this.keepBest(d, at);
       this.age.book.add(at - this.lob.updatedAt);
-      const f = this.fair();
-      if (f) this.series.paradexFair.push(at, f.fair);
+      this.pushFair(at);
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
     } else if (family === 'order_book_retail') {
       this.lobRetail.apply(d, at);
       this.keepBest(d, at);
       const rb = this.lobRetail.best();
       if (rb.bid > 0 && rb.ask > 0) this.series.paradexRetail.push(at, (rb.bid + rb.ask) / 2);
+      this.pushFair(at);
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
     } else if (family === 'trades') {
       const tr = this.trades.onTrade(d, at);
@@ -155,10 +157,24 @@ export class Feed {
     return this.usdc?.mid > 0 ? mid / this.usdc.mid : mid;
   }
 
-  // Fair price: VAMP over depthUsd per side, our resting orders taken out of the book.
+  // VAMP over depthUsd per side on one book, our resting orders taken out of it.
+  vampOn(lob, book) {
+    if (lob.receivedAt == null) return null;
+    const v = lob.vamp({ depthUsd: this.depthUsd, own: this.oms.resting(this.market) });
+    return v ? { ...v, depthUsd: this.depthUsd, book } : null;
+  }
+
+  // The API-book VAMP: computed on the book our Pro orders can trade, kept for comparison.
+  fairApi() { return this.vampOn(this.lob, 'api'); }
+
+  // Fair price: VAMP on the book chosen by fairBook. Without a Retail book yet, the API one.
   fair() {
-    const v = this.lob.vamp({ depthUsd: this.depthUsd, own: this.oms.resting(this.market) });
-    return v ? { ...v, depthUsd: this.depthUsd } : null;
+    return (this.fairBook === 'retail' && this.vampOn(this.lobRetail, 'retail')) || this.fairApi();
+  }
+
+  pushFair(at) {
+    const f = this.fair();
+    if (f) this.series.paradexFair.push(at, f.fair);
   }
 
   // One row of the 100 ms record (columns in SNAPSHOT_COLS).
@@ -166,7 +182,7 @@ export class Feed {
     const f = this.fair(), b = this.bbo, s = this.summary, tr = this.trades.last();
     const r = (x, d = 2) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d);
     const sp = this.spreadsNow(t);
-    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail)];
+    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail), r(this.fairApi()?.fair)];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -180,7 +196,7 @@ export class Feed {
     const f = this.fair(), bn = this.binanceUsd(), mark = this.summary?.mark;
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
-      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, usdc: this.usdc?.mid ?? null,
+      bbo: this.bbo, fair: f, fairApi: this.fairApi(), mark, index: this.summary?.index, binanceUsd: bn, usdc: this.usdc?.mid ?? null,
       gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null },
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
       sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null },
@@ -197,4 +213,4 @@ export class Feed {
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'fairApi'];

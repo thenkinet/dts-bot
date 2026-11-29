@@ -27,6 +27,7 @@ export function h1Config(env) {
     snapshotMs: Math.max(10, Number(env.SNAPSHOT_MS || 100)),
     depthUsd: Number(env.VAMP_DEPTH_USD || 25_000),
     book: env.PARADEX_BOOK_FEED || 'snapshot@15@50ms',
+    fairBook: env.FAIR_BOOK === 'api' ? 'api' : 'retail',   // the book the fair price is computed on
     // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
   };
@@ -37,7 +38,7 @@ export class Observer {
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
   constructor(cfg, { save, getJwt, fetchFn, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
-    this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
+    this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd, fairBook: cfg.fairBook });
     this.rows = [];
     this.minute = null;
     this.startedAt = now();
@@ -200,7 +201,8 @@ export function describeFeed(st, lags, rest) {
     `Own orders/fills: ${own}`,
     '',
     `Paradex best ${n(st.bbo?.bid)} / ${n(st.bbo?.ask)}`,
-    `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
+    `Fair (VAMP on the ${st.fair?.book === 'api' ? 'API' : 'Retail'} book, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
+    ...(st.fair?.book === 'retail' ? [`  same on the API book: ${n(st.fairApi?.fair, 2)}`] : []),
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
     // The book behind the fair price, so a wide spread or a fair price outside it can be checked by eye.

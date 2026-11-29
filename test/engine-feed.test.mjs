@@ -62,7 +62,7 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   for (const s of j.sockets) assert.ok(!/Illegal invocation/.test(s.lastError || ''), `${s.name}: ${s.lastError}`);
   const now = (await (await e.fetch(new Request('https://engine/feed?json=1'))).json()).sockets;
   for (const s of now) assert.match(s.lastError, /^HTTP 503/, `${s.name}: ${s.lastError}`);
-  assert.match(text, /Fair \(VAMP, \$25k a side\)/, 'the depth is shown even before any data');
+  assert.match(text, /Fair \(VAMP on the Retail book, \$25k a side\)/, 'the depth is shown even before any data');
   e._h1.stop();
   assert.deepEqual(illegal, []);
 });

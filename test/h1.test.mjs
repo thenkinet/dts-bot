@@ -83,7 +83,15 @@ await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last 
   assert.equal(st.spreads.hour.retail.p50.toFixed(2), '0.12');
   assert.equal(st.spreads.hour.retailTighterPct, 100);
   assert.equal(st.bookRetail.bid.best, 58430.1);
-  assert.equal(st.fair.fair, (58384.6 + 58484.2) / 2, 'the fair price uses the API book only');
+  assert.equal(st.fair.fair, (58430.1 + 58430.8) / 2, 'the fair price is on the Retail book (its first $25k sits at the best prices)');
+  assert.equal(st.fair.book, 'retail');
+  assert.equal(st.fairApi.fair, (58384.6 + 58484.2) / 2, 'the API-book VAMP is kept for comparison');
+  const api = new Feed({ market: 'BTC-USD-PERP', fairBook: 'api' });
+  api.onParadex('order_book', book([[100, 1000]], [[102, 1000]]), 1); api.onParadex('order_book_retail', book([[100.9, 1000]], [[101.1, 1000]]), 1);
+  assert.equal(api.fair().fair, 101, 'FAIR_BOOK = "api": the API book');
+  const early = new Feed({ market: 'BTC-USD-PERP' });
+  early.onParadex('order_book', book([[100, 1000]], [[102, 1000]]), 1);
+  assert.equal(early.fair().book, 'api', 'no Retail book yet: the API one, rather than nothing');
   const text = describeFeed({ ...st, sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {});
   assert.match(text, /Retail book: 2 bids \(\$234k\) best 58430\.1 · 2 asks \(\$234k\) best 58430\.8/);
   assert.match(text, /Spread bp   now   p50   p99   max/);
@@ -94,8 +102,9 @@ await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last 
   assert.match(text, /Retail tighter than API 100% of the time/);
   assert.doesNotMatch(text, /Paradex's best/, 'Paradex leaves its own best prices blank on these feeds: no line');
   const row = f.snapshot(now);
-  assert.deepEqual(SNAPSHOT_COLS.slice(-2), ['apiSpreadBps', 'retailSpreadBps']);
-  assert.deepEqual(row.slice(-2), [17.04, 0.12]);
+  assert.deepEqual(SNAPSHOT_COLS.slice(-3), ['apiSpreadBps', 'retailSpreadBps', 'fairApi']);
+  assert.deepEqual(row.slice(-3), [17.04, 0.12, 58434.4]);
+  assert.match(text, /Fair \(VAMP on the Retail book, \$25k a side\) 58430\.45\n  same on the API book: 58434\.40/);
   assert.equal(row.length, SNAPSHOT_COLS.length);
   // a Retail book silent for over 5 s counts as missing
   assert.equal(f.spreadsNow(now + 6000).retail, null);
@@ -373,7 +382,8 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   const text = describeFeed(obs.status(), obs.leadLag());
   assert.match(text, /Who leads \(last 10 min, 100 ms steps, up to 3 s\)/);
   assert.match(text, /Retail mid after Binance: not enough data yet/);
-  assert.match(text, /read-only/); assert.match(text, /Fair \(VAMP, \$25k a side\) 100\.50/);
+  assert.match(text, /read-only/); assert.match(text, /Fair \(VAMP on the Retail book, \$25k a side\) 100\.50/);
+  assert.equal(h1Config({ FAIR_BOOK: 'api' }).fairBook, 'api'); assert.equal(h1Config({}).fairBook, 'retail');
   assert.match(text, /Retail book: 1 bids .* best 100\.4/);
   assert.equal(obs.feed.lob.best().bid, 100, 'the Retail book does not touch the API one');
   assert.equal(h1Config({ H1_FEED: 'on', PARADEX_RETAIL_BOOK_FEED: 'off' }).retailBook, null);
