@@ -137,5 +137,29 @@ await t('Telegram /placeprobe asks 2 hints x 4 slots of each kind, with the name
   } finally { globalThis.fetch = realFetch; }
 });
 
+await t('Guard (PR #57): pause flag and account value read at the same time; a pause wins; a failed read stops the order', async () => {
+  const mk = (ctl, acct) => {
+    const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: ctl }) };
+    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'g' } }, { PARADEX_ENV: 'prod', MAX_DAILY_LOSS: '50', CONTROL });
+    e._px = { accountInfo: acct };
+    return e;
+  };
+  const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+  // Both reads take 40 ms: done together, the guard takes ~40 ms, not ~80.
+  let e = mk(async () => wait(40, Response.json({ halted: null })), async () => wait(40, { account_value: '1000' }));
+  const t0 = Date.now();
+  assert.equal(await e.guard(), null);
+  assert.ok(Date.now() - t0 < 70, `took ${Date.now() - t0} ms`);
+  // Paused: HALTED, even if the account read fails.
+  e = mk(async () => Response.json({ halted: { by: 'telegram' } }), async () => { throw new Error('account down'); });
+  assert.equal(await e.guard(), 'HALTED');
+  // Pause flag unreadable: the order stops (throws), whatever the account says.
+  e = mk(async () => { throw new Error('control down'); }, async () => ({ account_value: '1000' }));
+  await assert.rejects(() => e.guard(), /control down/);
+  // Not paused but the account read fails: the order stops.
+  e = mk(async () => Response.json({ halted: null }), async () => { throw new Error('account down'); });
+  await assert.rejects(() => e.guard(), /account down/);
+});
+
 console.log(fails ? `\n${fails} FAILED` : '\nall region tests passed');
 process.exit(fails ? 1 : 0);
