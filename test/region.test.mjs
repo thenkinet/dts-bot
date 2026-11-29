@@ -76,5 +76,22 @@ await t('/h1/export?region=apac reads the old engine; without it, the current on
   assert.deepEqual(names, ['BTC-USD-PERP@apac-ne'], 'a bad region name falls back to the current engine');
 });
 
+await t('WEBHOOKS off: /alert, /tick and /signal are refused (503) and never reach the engine, whatever the secret', async () => {
+  let reached = 0;
+  const env = { MARKET: 'BTC-USD-PERP', SIGNAL_SECRET: 's'.repeat(20), TICK_SECRET: 't'.repeat(20), ENGINE: { idFromName: (n) => n, get: () => ({ fetch: async () => { reached++; return Response.json({}); } }) } };
+  const ts = new Date().toISOString();
+  const bodies = { '/alert': { secret: env.SIGNAL_SECRET, ts }, '/tick': { secret: env.SIGNAL_SECRET, bar: ts, price: 1 }, '/signal': { secret: env.SIGNAL_SECRET, ts, id: 'a1', side: 'long' } };
+  for (const w of [undefined, 'off', 'ON']) {
+    for (const [path, body] of Object.entries(bodies)) {
+      const r = await worker.fetch(new Request(`https://x.workers.dev${path}?key=${env.TICK_SECRET}`, { method: 'POST', body: JSON.stringify(body) }), { ...env, WEBHOOKS: w });
+      assert.equal(r.status, 503, `${path} with WEBHOOKS=${w}`);
+      assert.match(await r.text(), /webhooks are off/);
+    }
+  }
+  assert.equal(reached, 0);
+  const on = await worker.fetch(new Request('https://x.workers.dev/tick', { method: 'POST', body: JSON.stringify({ secret: 'wrong' }) }), { ...env, WEBHOOKS: 'on' });
+  assert.equal(on.status, 403, 'on: the usual checks apply');
+});
+
 console.log(fails ? `\n${fails} FAILED` : '\nall region tests passed');
 process.exit(fails ? 1 : 0);

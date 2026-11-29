@@ -137,6 +137,10 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
 
 ## 5. A TradingView or MMT test alert
 
+All incoming alerts (`/alert`, `/tick`, `/signal`) are refused with HTTP 503 unless `WEBHOOKS = "on"` in
+`wrangler.toml`. It is `"off"` since 2026-11-29: turn it on only after setting a new `SIGNAL_SECRET` (and
+`TICK_SECRET`) and recreating the alerts with it.
+
 Webhook URL: `https://<worker>.workers.dev/alert`. Message:
 
 ```json

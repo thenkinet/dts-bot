@@ -10,7 +10,7 @@ globalThis.fetch = async (url, init = {}) => {
   calls.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null });
   return new Response(JSON.stringify({ ok: true, result: true }), { headers: { 'content-type': 'application/json' } });
 };
-const base = { PARADEX_ENV: 'testnet', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', MAX_DAILY_LOSS: '50',
+const base = { WEBHOOKS: 'on', PARADEX_ENV: 'testnet', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', MAX_DAILY_LOSS: '50',
   PARADEX_ACCOUNT: 'later', PARADEX_PRIVATE_KEY: 'later', TELEGRAM_BOT_TOKEN: 'bot123', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20) };
 const req = (path, init) => new Request(`https://dts-bot.example.workers.dev${path}`, init);
 const secretFor = async (admin) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };

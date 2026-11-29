@@ -14,6 +14,11 @@ ENGINE_REGION = "apac-ne"        # engine AND pause flag in Northeast Asia, near
 # secrets, from the numbers /start gives you. They are never written here, so this public
 # repository never carries anyone's Telegram ids, and every deploy keeps them.
 
+# Incoming alerts (TradingView, MMT, OpenMarket -> /alert, /tick, /signal). "off" (or anything but "on")
+# = every one is refused with HTTP 503 and nothing reaches the engine. Off since 2026-11-29: restart from
+# scratch with a new SIGNAL_SECRET (and TICK_SECRET) before turning it back on.
+WEBHOOKS = "off"
+
 # Track A executor
 EXEC_MODE = "taker"              # "taker" first; "maker" = post-only at the touch + IOC fallback
 ORDER_SIZE = "0.0002"            # position size per signal (~$12; Paradex minimum order is $10)
