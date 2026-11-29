@@ -433,18 +433,27 @@ export function describeSummary(label, m) {
 
 // Round trips to Paradex from where the engine runs, and Paradex's clock vs ours.
 export async function pingParadex(base, { n = 5, fetchFn = fetch } = {}) {
-  const rtt = [], offset = [];
+  const tries = [];
   for (let i = 0; i < n; i++) {
     const t0 = Date.now();
     try {
       const r = await fetchFn(`${base}/system/time`);
       const j = await r.json();
       const t1 = Date.now();
-      rtt.push(t1 - t0);
-      if (Number(j.server_time) > 0) offset.push(Number(j.server_time) - (t0 + t1) / 2);
+      tries.push({ rtt: t1 - t0, offset: Number(j.server_time) > 0 ? Number(j.server_time) - (t0 + t1) / 2 : null });
     } catch { /* counted as missing */ }
   }
-  return { n: rtt.length, rttMedian: median(rtt), rttMin: rtt.length ? Math.min(...rtt) : null, clockOffset: median(offset) };
+  const rtt = tries.map((x) => x.rtt);
+  // Paradex's clock minus ours, NTP-style: from the try with the shortest round trip (the least waiting,
+  // so the best guess); it can be off by at most half that round trip either way.
+  const withOff = tries.filter((x) => x.offset != null);
+  const best = withOff.length ? withOff.reduce((a, b) => (b.rtt < a.rtt ? b : a)) : null;
+  const offs = withOff.map((x) => x.offset);
+  return {
+    n: rtt.length, rttMedian: median(rtt), rttMin: rtt.length ? Math.min(...rtt) : null,
+    clockOffset: best ? best.offset : null, clockOffsetErr: best ? best.rtt / 2 : null,
+    clockOffsetMedian: median(offs), clockOffsetRange: offs.length ? [Math.min(...offs), Math.max(...offs)] : null,
+  };
 }
 
 // Wraps the Paradex client for one signal and notes the moments that matter. Read-only wrapper.

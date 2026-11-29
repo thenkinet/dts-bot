@@ -75,7 +75,7 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   // Otherwise only WebSocket upgrades to Paradex's and Binance's public hosts: no order route was called.
   const rest = calls.map((c) => c.url).filter((u) => /^https:\/\/api\.prod\.paradex\.trade\/v1\/(orderbook|trades)/.test(u));
   const pings = calls.map((c) => c.url).filter((u) => u === 'https://api.prod.paradex.trade/v1/system/time');
-  assert.equal(pings.length, 5, '5 round trips for the latency budget');
+  assert.equal(pings.length, 7, '7 round trips for the latency budget');
   assert.match(text, /Latency budget, ms/);
   assert.deepEqual(rest, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15', 'https://api.prod.paradex.trade/v1/trades?market=BTC-USD-PERP&page_size=100']);
   const urls = calls.map((c) => c.url).filter((u) => !rest.includes(u) && !pings.includes(u));
