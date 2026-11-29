@@ -8,7 +8,7 @@ workers_dev = true
 PARADEX_ENV = "prod"             # real Paradex (the testnet could not fund new accounts in Nov 2026); tiny limits below
 MARKET = "BTC-USD-PERP"
 PARADEX_INTERACTIVE = "false"    # Pro (normal API) orders: no 300 ms speed bump, 800 orders/s; Pro fees (maker 0.5 bp, taker 4.5 bp). "true" = Retail: zero fees, RPI, 300 ms bump, 1,000 orders/day
-ENGINE_REGION = "apac"           # run the engine in Asia-Pacific, near Paradex. Change only when flat.
+ENGINE_REGION = "apac-ne"        # engine AND pause flag in Northeast Asia, near Paradex (AWS Tokyo). Change only when flat; a new pause flag starts paused.
 
 # Telegram: TELEGRAM_CHAT_ID and TELEGRAM_USER_IDS (comma-separated) are set as Cloudflare
 # secrets, from the numbers /start gives you. They are never written here, so this public
