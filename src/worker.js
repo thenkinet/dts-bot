@@ -223,11 +223,13 @@ export class Engine extends DurableObject {
       // The REST check, 5 round trips to Paradex with its clock vs ours, and 5 reads of the pause flag
       // (the Control object, read before every new order), for the latency budget.
       let ctrl = null;
-      const [rest, ping] = await Promise.all([
+      const [rest] = await Promise.all([
         restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null),
-        pingParadex(base, { fetchFn: (u, i) => fetch(u, i) }).catch(() => null),
-        this.controlPing().catch(() => null),
-      ]).then(([a, b, c]) => { ctrl = c; return [a, b]; });
+        this.controlPing().then((c) => { ctrl = c; }).catch(() => null),
+      ]);
+      // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
+      // (a Worker's clock only moves when a request finishes).
+      const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
       return new Response(describeFeed(h.status(), lags, rest, ping, ctrl), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());

@@ -87,6 +87,18 @@ await t('Now line and Paradex ping', async () => {
   assert.equal(p.n, 3); assert.equal(n, 3); assert.ok(Math.abs(p.clockOffset) < 50);
 });
 
+await t('Paradex clock offset comes from the fastest try; a slow try (waiting on the way back) does not skew it', async () => {
+  // Paradex is 1000 ms ahead. Try 1 waits 120 ms after Paradex stamps (on the way back), so its midpoint
+  // guess is ~60 ms off; try 2 answers at once.
+  let i = 0;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fetchFn = async () => { const stamp = Date.now() + 1000; if (i++ === 0) await wait(120); return json({ server_time: String(stamp) }); };
+  const p = await pingParadex('https://x', { n: 2, fetchFn });
+  assert.ok(Math.abs(p.clockOffset - 1000) < 15, `best-try offset ${p.clockOffset}`);
+  assert.ok(p.clockOffsetErr < 15);
+  assert.ok(p.clockOffsetRange[0] < 960 && p.clockOffsetRange[1] > 985, JSON.stringify(p.clockOffsetRange));
+});
+
 await t('Tick delays: bar close -> TradingView -> Cloudflare -> engine', () => {
   const barOpen = Date.parse('2026-11-24T12:00:00Z');
   const d = tickDelays({ barOpen, interval: '1', tvAt: barOpen + 61_000, edgeAt: barOpen + 61_700, engineAt: barOpen + 61_850 });

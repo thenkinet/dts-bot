@@ -238,12 +238,13 @@ export function describeLatency(st, ping, ctrl) {
   return [
     '',
     'Latency budget, ms (a cancel after a big player moves):',
-    row('Paradex -> us, book (one way)', ms(book), `age ${ms(st.ageMs?.book)}, Paradex clock ${off >= 0 ? '+' : ''}${ms(off)}`),
+    row('Paradex -> us, book (one way)', ms(book), `age ${ms(st.ageMs?.book)}, Paradex clock ${off >= 0 ? '+' : ''}${ms(off)}${ping.clockOffsetErr != null ? ` ±${ms(ping.clockOffsetErr)}` : ''}`),
     row('Paradex -> us, best bid/ask', ms(bbo)),
     row('our work per book update', (COMPUTE_US_PER_BOOK / 1000).toFixed(2), 'measured offline'),
     row('us -> Paradex -> us (REST)', ms(rtt), ping.n ? `best ${ms(ping.rttMin)}, ${ping.n} tries` : 'no answer'),
     row('= cancel answered after a move', ms(total), 'if a cancel takes one round trip'),
     row('Retail orders are delayed by', '300'),
+    ...(ping.clockOffsetRange ? [`Paradex clock vs ours: ${ms(off)} ms from the fastest try (±${ms(ping.clockOffsetErr)}); all tries ${ms(ping.clockOffsetRange[0])} to ${ms(ping.clockOffsetRange[1])}. One-way figures move with it.`] : []),
     ...(ctrl ? [
       row('pause-flag check (Control)', ms(ctrl.n ? ctrl.median : null), ctrl.n ? `best ${ms(ctrl.min)}, ${ctrl.n} tries; before each new order, not a cancel` : 'no answer'),
       `Where: engine ${ctrl.engineWhere || '?'}, pause flag ${ctrl.controlWhere || '?'}, Paradex AWS Tokyo (Cloudflare airport codes; NRT/KIX = Japan).`,
