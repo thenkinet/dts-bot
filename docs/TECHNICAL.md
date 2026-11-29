@@ -131,8 +131,9 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      from sending to Paradex's REST answer, to our orders feed seeing it, to it resting (OPEN); then cancelled and
      timed to the REST answer and to our feed seeing it CLOSED. One order at a time; anything not seen closed is
      cancelled again and read back at the end; the result is posted in Telegram. Refused unless
-     `LATENCY_TEST = "on"`, the keys are set, the bot is not halted, no signal is running and no test is running;
-     a halt during the test stops it before the next order. Only the owner runs it; Claude never does.
+     `LATENCY_TEST = "on"`, the keys are set, no signal is running and no test is running. It runs even while
+     the bot is paused: the pause still blocks signals and every other order. Any halt request sent after it
+     starts (`/killall`, the daily-loss stop) stops it before the next order. Only the owner runs it; Claude never does.
    - `PARADEX_KILL_PRIVATE_KEY`: a second trade-only subkey used only by the kill switch, so it still works if
      the engine's key is revoked. **Required on prod**: the Engine refuses to trade there without it.
 5. Commands are accepted only from `TELEGRAM_CHAT_ID` **and** from a sender listed in `TELEGRAM_USER_IDS`

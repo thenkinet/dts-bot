@@ -145,10 +145,9 @@ const engineEnv = (extra) => ({ PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX
 const post = (e, body = {}) => e.fetch(new Request('https://engine/latencytest', { method: 'POST', body: JSON.stringify(body) })).then((r) => r.json());
 const engineWith = (env, storage = fakeStorage()) => new Engine({ storage, id: { toString: () => 'x' }, waitUntil: () => {} }, env);
 
-await t('Engine /latencytest refuses: off by default, no keys, halted, a signal in flight, already running', async () => {
+await t('Engine /latencytest refuses: off by default, no keys, a signal in flight, already running', async () => {
   assert.match((await post(engineWith(engineEnv({})))).refused, /LATENCY_TEST is not "on"/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', PARADEX_ACCOUNT: 'later' })))).refused, /no Paradex keys/);
-  assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on', CONTROL: control({ at: 1 }) })))).refused, /^the bot is paused \(halted\), so no test orders are placed$/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ inflight: { id: 1 } })))).refused, /signal is being executed/);
   assert.match((await post(engineWith(engineEnv({ LATENCY_TEST: 'on' }), fakeStorage({ queue: [{}] })))).refused, /signal is being executed/);
   const e = engineWith(engineEnv({ LATENCY_TEST: 'on' }));
@@ -160,6 +159,52 @@ await t('Engine /latencytest refuses: off by default, no keys, halted, a signal 
 const sent = [];
 const engineCalls = [];
 globalThis.fetch = async (url, init = {}) => { sent.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return Response.json({ ok: true, result: true }); };
+
+// While paused: only the test's own orders go out; any halt request sent after it starts stops it.
+const ctlSeq = (answers) => { let i = 0; return { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json(answers(i++)) }) }; };
+const runOn = async (CONTROL, cycles) => {
+  const v = fakeVenue({ feed: false });
+  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', CONTROL }));
+  e.px = () => v.px;
+  const r = await post(e, { cycles });
+  await e._latencyTest;
+  return { r, v };
+};
+
+await t('Paused bot: the latency test still runs (its own test orders only) and says so', async () => {
+  sent.length = 0;
+  const { r, v } = await runOn(ctlSeq(() => ({ halted: { at: 1, by: 'new pause flag (starts paused)' }, lastHaltAt: 0 })), 2);
+  assert.equal(r.started, true); assert.equal(r.paused, true);
+  assert.deepEqual(v.log.map(([k]) => k).filter((k) => k === 'place' || k === 'cancel'), ['place', 'cancel', 'place', 'cancel']);
+  for (const [, o] of v.log.filter(([k]) => k === 'place')) assert.deepEqual([o.instruction, o.side], ['POST_ONLY', 'BUY']);
+  assert.match(sent.map((c) => c.body?.text || '').join('\n'), /Latency test: 2\/2 cycles/);
+});
+
+await t('Paused bot: a /killall sent during the test stops it before the next order', async () => {
+  sent.length = 0;
+  // read 0 = the start, read 1 = before cycle 1, then a halt request arrives (lastHaltAt moves on).
+  const { v } = await runOn(ctlSeq((i) => ({ halted: { at: 1 }, lastHaltAt: i >= 2 ? 999 : 5 })), 3);
+  assert.equal(v.log.filter(([k]) => k === 'place').length, 1, 'one test order, then stopped');
+  assert.match(sent.map((c) => c.body?.text || '').join('\n'), /stopped before cycle 2: a halt \(\/killall\) was sent/);
+  assert.match(sent.map((c) => c.body?.text || '').join('\n'), /All test orders are cancelled and confirmed closed/);
+});
+
+await t('Running bot: a halt during the test stops it too', async () => {
+  const { v } = await runOn(ctlSeq((i) => ({ halted: i >= 2 ? { at: 9 } : null, lastHaltAt: 0 })), 3);
+  assert.equal(v.log.filter(([k]) => k === 'place').length, 1);
+});
+
+await t('Pause flag: every halt request is counted, even when already paused; the pause itself is unchanged', async () => {
+  const { Control } = await import('../src/worker.js');
+  const m = new Map();
+  const c = new Control({ storage: { get: async (k) => m.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) m.set(a, b); else m.set(k, v); }, delete: async (k) => m.delete(k) } }, {});
+  const first = await (await c.fetch(new Request('https://control/'))).json();
+  assert.ok(first.halted); assert.equal(first.lastHaltAt, 0);
+  const h = await (await c.fetch(new Request('https://control/halt?by=telegram'))).json();
+  assert.ok(h.lastHaltAt > 0);
+  assert.equal(h.halted.at, first.halted.at, 'already paused: same pause');
+});
+
 const secretFor = async (admin) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };
 const linked = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.0004', MAX_DAILY_LOSS: '10', TELEGRAM_BOT_TOKEN: 'bot1', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20),
   TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222', ...keys,
