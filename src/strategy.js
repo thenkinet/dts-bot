@@ -104,7 +104,7 @@ export function describeFeed(st, lags) {
   const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
   const ms = (x) => (x == null ? '?' : `${Math.round(x)} ms`);
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
-    + (s.binary ? ` (${s.binary} binary, not read)` : '')
+    + (s.binary ? ` (${s.binary} binary: ${s.sbeDecoded || 0} read${s.sbeVersion != null ? `, format 1:${s.sbeVersion}` : ''}${s.sbeSkipped ? `, ${s.sbeSkipped} skipped` : ''}${s.sbeErrors ? `, ${s.sbeErrors} unreadable: ${s.sbeLastError}` : ''})` : '')
     + (s.state !== 'open' && s.lastError ? `, ${s.lastError}` : '')
     + (s.errors?.length ? `, refused: ${s.errors.join('; ')}` : '')
     // Every address tried and its answer, when there was more than one or it was refused.

@@ -4,19 +4,18 @@
 //
 // Paradex docs (read 2026-11-29): wss://ws.api.prod.paradex.trade/v1; auth = {"method":"auth",
 // "params":{"bearer":JWT}}; subscribe = {"method":"subscribe","params":{"channel":...}}; updates
-// arrive as {"method":"subscription","params":{"channel":...,"data":{...}}}. Public channels can
-// also be sent in a binary format (SBE) when asked for in the URL; we ask for JSON (no parameter).
+// arrive as {"method":"subscription","params":{"channel":...,"data":{...}}} for private channels.
+// Public channels come only in Paradex's binary format (SBE), decoded by sbe.js.
 import { Socket } from './socket.js';
+import { decodeSbe } from './sbe.js';
 
-// The addresses tried in turn when one refuses the handshake. PR #24's plain address got HTTP 400
-// from Cloudflare (cause unknown: the docs don't document it). So, in order: the docs' address (now
-// with a User-Agent, as Paradex's own Python SDK sends), the SDK's default public host, then the docs'
-// address with the binary-format (SBE) parameters. With SBE, public data arrives binary: counted in
-// /feed as "binary, not read" until a decoder is added, but it shows whether the connection works.
+// The addresses tried in turn when one refuses the handshake (HTTP 4xx). Live test, 2026-11-29: the
+// plain addresses answer 40301 "this endpoint requires SBE binary encoding", and the address with the
+// SBE parameters connects. So it comes first; the other two stay as fallbacks.
 const hosts = (env) => [
+  `https://ws.api.${env}.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1`,
   `https://ws.api.${env}.paradex.trade/v1`,
   `https://ws-public.api.${env}.paradex.trade/v1`,
-  `https://ws.api.${env}.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1`,
 ];
 export const WS_URLS = { prod: hosts('prod'), testnet: hosts('testnet') };
 
@@ -45,6 +44,23 @@ export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onRe
         pending.set(++id, ch);
         s.send({ jsonrpc: '2.0', method: 'subscribe', params: { channel: ch }, id });
       }
+    },
+    // Public channels arrive as binary (SBE) frames: decoded in sbe.js into the JSON channels' shape.
+    onBinary(data, at) {
+      const go = (bytes) => {
+        try {
+          const d = decodeSbe(bytes);
+          if (!d) { sock.stats.sbeSkipped = (sock.stats.sbeSkipped || 0) + 1; return; }
+          sock.stats.sbeDecoded = (sock.stats.sbeDecoded || 0) + 1;
+          sock.stats.sbeVersion = d.version;
+          onData(d.family, d.data, at, `${d.family}.${d.data.market || d.data.symbol || ''}`);
+        } catch (e) {
+          sock.stats.sbeErrors = (sock.stats.sbeErrors || 0) + 1;
+          sock.stats.sbeLastError = String(e.message || e).slice(0, 100);
+        }
+      };
+      if (typeof data?.arrayBuffer === 'function' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) data.arrayBuffer().then(go);   // a Blob
+      else go(data);
     },
     onText(text, at) {
       let m;

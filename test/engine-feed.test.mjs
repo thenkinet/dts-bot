@@ -50,8 +50,8 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   assert.equal(j.sockets.length, 4);
   // Only WebSocket upgrades to Paradex's and Binance's public hosts: no order route was called.
   const urls = calls.map((c) => c.url);
-  assert.ok(urls.includes('https://ws.api.prod.paradex.trade/v1'));
-  assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1$|data-stream\.binance\.vision\/ws\//.test(u)), urls.join(' '));
+  assert.ok(urls.includes('https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1'));
+  assert.ok(urls.every((u) => /ws\.api\.prod\.paradex\.trade\/v1(\?sbeSchemaId=1&sbeSchemaVersion=1)?$|data-stream\.binance\.vision\/ws\//.test(u)), urls.join(' '));
   // Every socket really reached fetch, then was refused (503) and is waiting to retry: no Illegal invocation.
   await new Promise((r) => setImmediate(r));
   for (const s of j.sockets) assert.ok(!/Illegal invocation/.test(s.lastError || ''), `${s.name}: ${s.lastError}`);

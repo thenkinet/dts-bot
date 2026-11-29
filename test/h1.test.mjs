@@ -116,7 +116,7 @@ await t('Paradex socket: subscribes to public channels only, no login, nothing e
   const s = paradexSocket({ market: 'BTC-USD-PERP', fetchFn: f, onData: (fam, d, at, ch) => got.push([fam, ch, at]), now: () => 42 });
   await s.start();
   const ws = f.find('paradex');
-  assert.equal(ws.url, 'https://ws.api.prod.paradex.trade/v1');
+  assert.equal(ws.url, 'https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1', 'the binary-format address first');
   assert.deepEqual(ws.sent.map((m) => m.method), ['subscribe', 'subscribe', 'subscribe', 'subscribe']);
   assert.deepEqual(ws.sent.map((m) => m.params.channel), channels('BTC-USD-PERP'));
   ws.emit({ jsonrpc: '2.0', method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '1', ask: '2' } } });
@@ -143,11 +143,13 @@ await t('Paradex 400 at the handshake: the reply is kept, the next address is tr
   const s = paradexSocket({ market: 'BTC-USD-PERP', fetchFn: f, onData: () => {}, setTimer: (fn) => retries.push(fn) });
   await s.start();
   assert.equal(s.state, 'retrying');
-  assert.equal(s.stats.tried['https://ws.api.prod.paradex.trade/v1'], 'HTTP 400: refused');
+  assert.equal(s.stats.tried['https://ws.api.prod.paradex.trade/v1?sbeSchemaId=1&sbeSchemaVersion=1'], 'HTTP 400: refused');
   assert.equal(f.inits[0].headers['User-Agent'], 'dts-bot (Cloudflare Workers)');
   assert.equal(f.inits[0].headers.Upgrade, 'websocket');
   retries.shift()(); await flushAsync();
-  assert.equal(s.state, 'open', 'the second address (ws-public) answered');
+  assert.equal(s.stats.tried['https://ws.api.prod.paradex.trade/v1'], 'HTTP 400: refused');
+  retries.shift()(); await flushAsync();
+  assert.equal(s.state, 'open', 'the third address (ws-public) answered');
   assert.equal(s.stats.url, 'https://ws-public.api.prod.paradex.trade/v1');
   const text = describeFeed({ sockets: [{ name: 'paradex', state: s.state, ...s.stats }], bbo: null, fair: null, gapBps: {}, ageMs: {}, fills: [], depthUsd: 25000, upMs: 0, snapshotMs: 100 }, {});
   assert.match(text, /· ws\.api\.prod\.paradex\.trade\/v1 → HTTP 400: refused/);
