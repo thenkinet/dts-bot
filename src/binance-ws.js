@@ -24,3 +24,26 @@ export function binanceSockets({ symbol = 'BTCUSDT', usdc = 'USDCUSDT', onEvent,
     : null);
   return [make(`${s}@bookTicker`, book), make(`${s}@aggTrade`, trade), make(`${u}@bookTicker`, book)];
 }
+
+// Binance PERP (USDT-M), through the relay (PR #52). Binance refuses a Worker's own fetch (403), but
+// answers a Cloudflare Container. The container (dts-probe, slot PERP_RELAY_SLOT, kept in Asia-Pacific)
+// holds the Binance perp streams and passes each message on, unchanged, over one WebSocket. relayFetch
+// is the private link to dts-probe (a service binding: Cloudflare-internal, not on the internet).
+// Futures messages carry E (event time), so the age on arrival here includes the relay hop.
+// onEvent({ kind: 'perpBbo'|'perpTrade', symbol, bid, ask, price, size, side, exchTs, at })
+export const PERP_RELAY_URL = 'https://dts-probe/perp';
+export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEvent, now, setTimer }) {
+  const url = `${PERP_RELAY_URL}?slot=${encodeURIComponent(slot)}&symbol=${symbol.toLowerCase()}`;
+  return new Socket({
+    name: `binance perp (relay ${slot})`, url, fetchFn: relayFetch, now, setTimer,
+    onText(text, at) {
+      let m; try { m = JSON.parse(text); } catch { return; }
+      const sym = String(m.s || '').toUpperCase(), ts = Number(m.E ?? m.T) || null;
+      if (m.e === 'bookTicker' && Number(m.b) > 0 && Number(m.a) > 0) {
+        onEvent({ kind: 'perpBbo', symbol: sym, bid: Number(m.b), ask: Number(m.a), bidSize: Number(m.B), askSize: Number(m.A), exchTs: ts, at });
+      } else if (m.e === 'aggTrade' && Number(m.p) > 0) {
+        onEvent({ kind: 'perpTrade', symbol: sym, price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: ts, at });
+      }
+    },
+  });
+}

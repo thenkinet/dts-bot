@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Read-only probe: can Binance perp be reached from Cloudflare by a route that is not a Worker fetch? Not the bot.",
   "scripts": {
-    "test": "node test.mjs",
+    "test": "node test.mjs && cd container && npm install --no-audit --no-fund -s && node relay.test.mjs",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

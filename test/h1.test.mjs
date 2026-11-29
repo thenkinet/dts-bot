@@ -6,7 +6,7 @@ import { Trades } from '../src/trades.js';
 import { Series, leadLag, describeLag, followThrough, describeFollow, priceAt } from '../src/leadlag.js';
 import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
-import { binanceSockets } from '../src/binance-ws.js';
+import { binanceSockets, binancePerpSocket } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
 import { Observer, h1Config, describeFeed, describeLatency, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
@@ -383,6 +383,40 @@ await t('Binance: three public spot streams, bid/ask and trades parsed, USD conv
   assert.ok(Math.abs(feed.binanceUsd() - 100001 / 1.0001) < 1e-6);
   f.sockets[1].emit({ e: 'aggTrade', E: 975, s: 'BTCUSDT', p: '100001', q: '0.01', T: 974, m: true });
   assert.equal(feed.status(1000).ageMs.binanceTrades, 25);
+});
+
+await t('Binance perp through the relay (PR #52): private link, bid/ask and age, USD, /feed lines', async () => {
+  const relay = fakeFetch(); const spot = fakeFetch(); let clock = 1000;
+  const feed = new Feed({ market: 'BTC-USD-PERP' });
+  const sock = binancePerpSocket({ relayFetch: relay, slot: 'relay-2', onEvent: (e) => feed.onBinance(e), now: () => clock });
+  await sock.start();
+  assert.equal(relay.sockets[0].url, 'https://dts-probe/perp?slot=relay-2&symbol=btcusdt');
+  assert.equal(sock.name, 'binance perp (relay relay-2)');
+  relay.sockets[0].emit({ e: 'bookTicker', u: 1, s: 'BTCUSDT', b: '100010', B: '2', a: '100012', A: '3', T: 985, E: 988 });
+  assert.equal(feed.binancePerpUsd(), 100011);
+  assert.equal(feed.status(1000).ageMs.binancePerp, 12);
+  relay.sockets[0].emit({ e: 'aggTrade', s: 'BTCUSDT', p: '100011', q: '0.1', T: 990, E: 991, m: false });   // read, not a bbo
+  assert.equal(feed.series.binancePerp.length, 1);
+  for (const s of binanceSockets({ fetchFn: spot, onEvent: (e) => feed.onBinance(e), now: () => clock })) await s.start();
+  spot.sockets[0].emit({ u: 1, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
+  const st = feed.status(1000);
+  assert.ok(Math.abs(st.gapBps.perpVsSpot - (10 / 100001) * 10_000) < 1e-9);
+  // Observer: the perp socket only with both the link and a slot; "off" turns it off.
+  const cfg = h1Config({ H1_FEED: 'on', MARKET: 'BTC-USD-PERP', PERP_RELAY_SLOT: 'relay-2' });
+  assert.equal(cfg.perpSlot, 'relay-2');
+  assert.equal(h1Config({ PERP_RELAY_SLOT: 'off' }).perpSlot, null);
+  assert.equal(h1Config({}).perpSlot, null);
+  const deps = { fetchFn: fakeFetch(), now: () => clock, every: () => 1, stopEvery: () => {}, setTimer: () => {} };
+  const withRelay = new Observer(cfg, { ...deps, relayFetch: fakeFetch() });
+  assert.ok(withRelay.sockets.some((s) => s.name === 'binance perp (relay relay-2)'));
+  assert.ok(!new Observer(cfg, deps).sockets.some((s) => /perp/.test(s.name)), 'no link, no perp socket');
+  const text = describeFeed(withRelay.status(), withRelay.leadLag());
+  assert.doesNotMatch(text, /Binance perp vs/, 'no perp lines before any perp price');
+  withRelay.feed.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 1, ask: 3, exchTs: 990, at: 1000 });
+  const text2 = describeFeed(withRelay.status(), withRelay.leadLag());
+  assert.match(text2, /Binance perp 2\.0 USD/);
+  assert.match(text2, /Binance perp best 10 ms \(via relay\)/);
+  assert.match(text2, /Binance perp vs Binance spot: not enough data yet/);
 });
 
 await t('Observer: a snapshot row every 100 ms, saved once a minute with the trades', async () => {

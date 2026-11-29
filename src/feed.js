@@ -75,13 +75,14 @@ export class Feed {
     this.bbo = null;        // Paradex best bid/ask, from the bbo channel
     this.summary = null;    // Paradex mark, index, funding
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
+    this.binancePerp = null;   // Binance perp (USDT-M) BTCUSDT best bid/ask, through the relay (PR #52)
     this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
     this.counts = {};       // messages per feed
     this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
     this.spreads = new SpreadLog();
-    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age() };
+    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age() };
     // Price series for lead-lag: one point per change, our arrival time.
-    this.series = { binance: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap) };
+    this.series = { binance: new Series(seriesCap), binancePerp: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap) };
   }
 
   count(k) { this.counts[k] = (this.counts[k] || 0) + 1; }
@@ -150,7 +151,19 @@ export class Feed {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
       this.age.binanceTrades.add(e.at - e.exchTs);
+    } else if (e.kind === 'perpBbo' && e.symbol === this.binanceSymbol) {
+      this.binancePerp = { bid: e.bid, ask: e.ask, at: e.at };
+      this.age.binancePerp.add(e.at - e.exchTs);
+      const usd = this.binancePerpUsd();
+      if (usd) this.series.binancePerp.push(e.at, usd);
     }
+  }
+
+  // Binance perp mid in USD, the same way as spot (USDT price / USDCUSDT).
+  binancePerpUsd() {
+    if (!this.binancePerp) return null;
+    const mid = (this.binancePerp.bid + this.binancePerp.ask) / 2;
+    return this.usdc?.mid > 0 ? mid / this.usdc.mid : mid;
   }
 
   // Binance spot mid in USD: BTCUSDT / USDCUSDT (USDC taken as 1 USD). Without USDC yet: the USDT price.
@@ -185,13 +198,14 @@ export class Feed {
   }
 
   status(now) {
-    const f = this.fair(), bn = this.binanceUsd(), mark = this.summary?.mark;
+    const f = this.fair(), bn = this.binanceUsd(), bp = this.binancePerpUsd(), mark = this.summary?.mark;
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
-      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, usdc: this.usdc?.mid ?? null,
-      gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null },
+      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, usdc: this.usdc?.mid ?? null,
+      gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null,
+        fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn) },
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
-      sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null },
+      sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null, binancePerp: this.binancePerp ? now - this.binancePerp.at : null },
       counts: this.counts, ownOrders: this.oms.resting(this.market).length, fills: this.oms.fills.slice(-5),
       book: this.bookStats() && { ...this.bookStats(), paradexBest: this.bookBest || null },
       bookRetail: this.bookStats(this.lobRetail),

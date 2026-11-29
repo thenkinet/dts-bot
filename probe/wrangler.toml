@@ -9,7 +9,7 @@ workers_dev = true
 [[containers]]
 class_name = "ProbeBox"
 image = "./container/Dockerfile"
-max_instances = 1
+max_instances = 6               # 5 relay slots (relay-0..4, see /slots) + the probe page's own
 instance_type = "lite"
 
 # PR #51: keep the container in Asia-Pacific, near Binance's perp (AWS Tokyo). The first run landed

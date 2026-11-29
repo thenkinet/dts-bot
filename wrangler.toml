@@ -38,6 +38,8 @@ VAMP_DEPTH_USD = "25000"         # fair price = depth-weighted mid over the firs
 PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, every 50 ms (its fastest)
 H1_KEEP_DAYS = "7"               # saved 100 ms rows and trades are kept this many days (about 100 MB a day, 0.7 GB for 7 days)
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
+PERP_RELAY_SLOT = "relay-0"       # Binance perp through the dts-probe container (PR #52). The slot is the container's name: pick the one
+                                 # that lands in Tokyo (dts-probe /slots). "off" = not read. Read-only, public data, no key.
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
 LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses
@@ -51,6 +53,12 @@ DISASTER_STOP_BPS = "500"        # every position carries a reduce-only stop 5% 
 # /egress (PR #46) also had a Gateway way out (Workers VPC binding EGRESS, network_id "cf1:network").
 # Cloudflare refused that deploy, so the binding is removed (PR #47); /egress reports the Gateway path
 # as "off" and still tests the normal path and the other perps.
+
+# Private link to the dts-probe Worker (PR #52), which runs the Binance perp relay container. A service binding
+# stays inside Cloudflare. If dts-probe is missing, only the perp feed is affected (it keeps retrying).
+[[services]]
+binding = "PERP_RELAY"
+service = "dts-probe"
 
 [[durable_objects.bindings]]
 name = "CONTROL"

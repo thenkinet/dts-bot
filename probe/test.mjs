@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s === '@cloudflare/containers') return { url: 'data:text/javascript,export class Container {}', shortCircuit: true }; return n(s, c); }`));
-const { runProbe, describe } = await import('./src/index.js');
+const { default: worker, runProbe, describe, slots, describeSlots } = await import('./src/index.js');
 
 const net = (blocked) => async (url, init) => {
   if (init?.method && init.method !== 'GET') throw new Error('only reads');
@@ -34,4 +34,19 @@ assert.match(text, /== gateway ==[\s\S]*bid 60000.1 ask 60000.2/);
 const off = describe(await runProbe({}, net(true)));
 assert.match(off, /== container ==\n  off \(no BOX binding\)/);
 assert.match(off, /== gateway ==\n  off \(no EGRESS binding\)/);
+// PR #52: the relay route and the slot list.
+const seen = [];
+const relayEnv = { BOX: { getByName: (n, o) => { seen.push([n, o]); return { fetch: async (req) => (typeof req === 'string' ? Response.json({ where: `colo=${n === 'relay-1' ? 'NRT' : 'HKG'} loc=X`, clock: { rttMs: n === 'relay-1' ? 4 : 58 }, relay: { clients: 0 } }) : new Response('upgraded', { status: 200, headers: { 'x-path': new URL(req.url).pathname + new URL(req.url).search } })) }; } } };
+const up = (u) => new Request(u, { headers: { Upgrade: 'websocket' } });
+let res = await worker.fetch(up('https://dts-probe/perp?slot=relay-1&symbol=btcusdt'), relayEnv);
+assert.equal(await res.text(), 'upgraded');
+assert.equal(res.headers.get('x-path'), '/perp?slot=relay-1&symbol=btcusdt');
+assert.deepEqual(seen.at(-1), ['relay-1', { locationHint: 'apac-ne' }]);
+assert.equal((await worker.fetch(up('https://dts-probe/perp?slot=evil'), relayEnv)).status, 400);
+assert.equal((await worker.fetch(new Request('https://dts-probe/perp?slot=relay-1'), relayEnv)).status, 426);
+const sl = describeSlots(await slots(relayEnv));
+assert.match(sl, /relay-1: colo=NRT loc=X, round trip to Binance 4 ms/);
+assert.match(sl, /relay-0: colo=HKG loc=X, round trip to Binance 58 ms/);
+assert.equal(sl.split('\n').length, 6);
+console.log(sl);
 console.log(text, '\n\nall probe tests passed');
