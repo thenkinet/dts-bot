@@ -6,12 +6,18 @@ export class Trades {
     this.keepMs = keepMs;
     this.recent = [];   // [{ t, px, sz, side, id, liq }] newest last, kept keepMs in memory
     this.unsaved = [];  // trades not written to storage yet
+    this.seen = new Set(); this.seenOrder = [];   // recent ids: the same trade can arrive on two connections
   }
 
   // One Paradex trade. t = Paradex's stamp (created_at, ms); at = our clock on arrival (ms).
   onTrade(d, at) {
     const tr = { t: Number(d.created_at) || at, at, px: Number(d.price), sz: Number(d.size), side: d.side, id: d.id, kind: d.trade_type };
     if (!(tr.px > 0 && tr.sz > 0)) return null;
+    if (tr.id != null) {
+      if (this.seen.has(String(tr.id))) return null;
+      this.seen.add(String(tr.id)); this.seenOrder.push(String(tr.id));
+      if (this.seenOrder.length > 5000) this.seen.delete(this.seenOrder.shift());
+    }
     this.recent.push(tr);
     this.unsaved.push(tr);
     const cut = at - this.keepMs;

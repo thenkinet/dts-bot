@@ -60,8 +60,8 @@ await t('/feed shows the book behind the fair price and the trade count', () => 
   assert.match(text, /Paradex trades: 1, last 2 s ago/);
   assert.doesNotMatch(text, /Paradex's best/, 'no line until Paradex sends its own best prices');
   f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
-  assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
-    /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
+  assert.doesNotMatch(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Paradex's best/,
+    'the line is gone: both books are shown in full instead');
 });
 
 await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last hour, saved in each snapshot row', () => {
@@ -120,11 +120,9 @@ await t('Spreads: no table before any book; a missing Retail book is "-"; no "Da
   assert.doesNotMatch(describeFeed({ ...g.status(2), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Data: last/);
 });
 
-await t('Paradex\'s own best prices, when its book message carries them, are shown and used for Retail', () => {
+await t('Paradex\'s own best prices, when its book message carries them, are used for Retail', () => {
   const f = new Feed({ market: 'BTC-USD-PERP' });
   f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
-  assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
-    /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
   assert.equal(f.spreadsNow(3000).retail.toFixed(2), '0.12');
   // all blank (the plain snapshot feed): nothing kept
   const g = new Feed({ market: 'BTC-USD-PERP' });
@@ -137,10 +135,13 @@ await t('REST check: both books read over REST, shown next to the live ones; a r
   const fetchFn = async (u) => {
     calls.push(u);
     if (u.endsWith('/interactive?depth=15')) return { ok: false, status: 401, text: async () => '{"error":"NOT_AUTHENTICATED"}' };
+    if (u.includes('/trades?')) return { ok: true, status: 200, text: async () => JSON.stringify({ results: [{ created_at: Date.now() - 3000 }, { created_at: Date.now() - 60_000 }] }) };
     return { ok: true, status: 200, text: async () => JSON.stringify({ bids: [['58384.6', '0.5'], ['58300', '1']], asks: [['58484.2', '2']] }) };
   };
   const rest = await restBooks({ base: 'https://api.prod.paradex.trade/v1', market: 'BTC-USD-PERP', depthUsd: 25_000, fetchFn });
-  assert.deepEqual(calls, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15']);
+  assert.deepEqual(calls, ['https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP?depth=15', 'https://api.prod.paradex.trade/v1/orderbook/BTC-USD-PERP/interactive?depth=15',
+    'https://api.prod.paradex.trade/v1/trades?market=BTC-USD-PERP&page_size=100']);
+  assert.equal(rest.trades.n, 2); assert.equal(Math.round(rest.trades.lastAgoMs / 1000), 3);
   assert.equal(rest.api.bid.best, 58384.6); assert.equal(rest.api.bid.levels, 2);
   assert.match(rest.retail.error, /HTTP 401/);
   const f = new Feed({ market: 'BTC-USD-PERP' });
@@ -148,8 +149,20 @@ await t('REST check: both books read over REST, shown next to the live ones; a r
   assert.match(text, /REST check/);
   assert.match(text, /API book: 2 bids \(\$87k\) best 58384\.6 · 1 asks \(\$117k\) best 58484\.2/);
   assert.match(text, /Retail book: HTTP 401/);
+  assert.match(text, /Trades: 2 in the last 60 s, last 3 s ago/);
   const down = await restBooks({ base: 'x', market: 'M', depthUsd: 1, fetchFn: async () => { throw new Error('network down'); } });
-  assert.deepEqual(down, { api: { error: 'network down' }, retail: { error: 'network down' } });
+  assert.deepEqual(down, { api: { error: 'network down' }, retail: { error: 'network down' }, trades: { error: 'network down' } });
+});
+
+await t('Trades arriving on both connections are counted once; the Retail mid is recorded for lead-lag', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  const tr = { id: 'abc', price: '58400', size: '0.01', side: 'BUY', created_at: 1 };
+  f.onParadex('trades', tr, 10); f.onParadex('trades', { ...tr }, 12); f.onParadex('trades', { ...tr, id: 'def' }, 13);
+  assert.equal(f.trades.recent.length, 2);
+  assert.equal(f.trades.drain().length, 2);
+  assert.equal(f.status(20).trades.count, 2, 'the count leaves out duplicates');
+  f.onParadex('order_book_retail', book([[100, 1]], [[101, 1]]), 5);
+  assert.deepEqual(f.series.paradexRetail.last(), [5, 100.5]);
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {
@@ -316,7 +329,7 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   const px = f.findFirst('paradex');
   const retail = f.find('paradex');
   assert.notEqual(px, retail, 'the Retail book has its own connection');
-  assert.deepEqual(retail.sent.map((m) => m.params.channel), ['order_book.BTC-USD-PERP.interactive@15@100ms']);
+  assert.deepEqual(retail.sent.map((m) => m.params.channel), ['order_book.BTC-USD-PERP.interactive@15@100ms', 'trades.BTC-USD-PERP']);
   px.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.snapshot@15@50ms', data: book([[100, 1000]], [[101, 1000]]) } });
   retail.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.interactive@15@100ms', data: book([[100.4, 5]], [[100.6, 5]]) } });
   px.emit({ method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '100', ask: '101', bid_size: '1', ask_size: '1', last_updated_at: 58_990 } } });
