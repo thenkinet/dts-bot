@@ -11,7 +11,7 @@
 import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets } from './binance-ws.js';
-import { leadLag, describeLag } from './leadlag.js';
+import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -92,6 +92,16 @@ export class Observer {
       binanceVsBbo: leadLag(s.binance, s.paradexBbo, { from, to, stepMs, maxLagMs }),
       binanceVsFair: leadLag(s.binance, s.paradexFair, { from, to, stepMs, maxLagMs }),
       binanceVsRetail: leadLag(s.binance, s.paradexRetail, { from, to, stepMs, maxLagMs }),
+      // Coarser: 100 ms steps within ±3 s, for a Paradex that reacts a second or two later.
+      slow: {
+        binanceVsRetail: leadLag(s.binance, s.paradexRetail, { from, to, stepMs: 100, maxLagMs: 3000 }),
+        binanceVsFair: leadLag(s.binance, s.paradexFair, { from, to, stepMs: 100, maxLagMs: 3000 }),
+      },
+      // How much of a Binance move Paradex makes at once, within 1, 2 and 5 s.
+      follow: {
+        retail: followThrough(s.binance, s.paradexRetail, { from, to }),
+        fair: followThrough(s.binance, s.paradexFair, { from, to }),
+      },
       bboVsFair: leadLag(s.paradexBbo, s.paradexFair, { from, to, stepMs, maxLagMs }),
     };
   }
@@ -213,6 +223,14 @@ export function describeFeed(st, lags, rest) {
     describeLag('Binance spot', 'Paradex fair', lags?.binanceVsFair),
     describeLag('Binance spot', 'Paradex Retail mid', lags?.binanceVsRetail),
     describeLag('Paradex best', 'Paradex fair', lags?.bboVsFair),
+    '',
+    'Who leads (last 10 min, 100 ms steps, up to 3 s):',
+    describeLag('Binance spot', 'Paradex Retail mid', lags?.slow?.binanceVsRetail),
+    describeLag('Binance spot', 'Paradex fair', lags?.slow?.binanceVsFair),
+    '',
+    'Does Paradex follow Binance? (share of each Binance move, 100 ms steps)',
+    describeFollow('Binance', 'Retail mid', lags?.follow?.retail),
+    describeFollow('Binance', 'fair', lags?.follow?.fair),
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
   ].join('\n');

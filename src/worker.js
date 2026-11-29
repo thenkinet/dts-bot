@@ -152,7 +152,8 @@ export class Engine extends DurableObject {
       if (!h) return new Response(describeFeed(null), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
       const lags = h.leadLag();
       if (url.searchParams.get('json')) {
-        const slim = Object.fromEntries(Object.entries(lags).map(([k, v]) => [k, v && { ...v, curve: undefined }]));
+        const drop = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'curve').map(([k, x]) => [k, drop(x)])) : v);
+        const slim = drop(lags);
         return Response.json({ ...h.status(), leadLag: slim });
       }
       // Both books over REST at the same moment, to check the live binary feed against.
