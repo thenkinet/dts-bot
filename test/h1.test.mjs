@@ -1,0 +1,204 @@
+// H1 read-only feed: order book and fair price, own orders, trades, sockets, lead-lag, snapshots.
+import assert from 'node:assert/strict';
+import { Lob } from '../src/lob.js';
+import { ReadOnlyOms } from '../src/oms.js';
+import { Trades } from '../src/trades.js';
+import { Series, leadLag, describeLag } from '../src/leadlag.js';
+import { Socket } from '../src/socket.js';
+import { paradexSocket, channels, family } from '../src/paradex-ws.js';
+import { binanceSockets } from '../src/binance-ws.js';
+import { Feed } from '../src/feed.js';
+import { Observer, h1Config, describeFeed, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { fakeFetch } from './fake-ws.mjs';
+
+let fails = 0;
+const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
+const flushAsync = () => new Promise((r) => setImmediate(r));
+const book = (bids, asks, type = 's') => ({ update_type: type, seq_no: 1, last_updated_at: 1000, market: 'BTC-USD-PERP', deletes: [],
+  inserts: [...bids.map(([price, size]) => ({ side: 'BUY', price: String(price), size: String(size) })), ...asks.map(([price, size]) => ({ side: 'SELL', price: String(price), size: String(size) }))], updates: [] });
+
+await t('Book: a snapshot replaces everything; changes insert, update and delete levels', () => {
+  const l = new Lob('BTC-USD-PERP');
+  l.apply(book([[100, 1], [99, 2]], [[101, 1], [102, 3]]), 5);
+  assert.deepEqual(l.best(), { bid: 100, bidSize: 1, ask: 101, askSize: 1 });
+  l.apply({ update_type: 'd', deletes: [{ side: 'BUY', price: '100', size: '0' }], inserts: [{ side: 'SELL', price: '100.5', size: '2' }], updates: [{ side: 'BUY', price: '99', size: '5' }] }, 6);
+  assert.deepEqual(l.best(), { bid: 99, bidSize: 5, ask: 100.5, askSize: 2 });
+  l.apply(book([[90, 1]], [[91, 1]]), 7);
+  assert.equal(l.bids.size, 1); assert.equal(l.asks.size, 1);
+});
+
+await t('VAMP: depth-weighted mid, a thin touch barely moves it, a wall does', () => {
+  const l = new Lob('X');
+  // $1,000 of depth per side: bid 100 x 10 = $1,000 exactly; ask 101 x 1 then 103 x 100.
+  l.apply(book([[100, 10]], [[101, 1], [103, 100]]), 1);
+  const v = l.vamp({ depthUsd: 1000 });
+  // ask side: 101 USD at 101, then 899 USD at 103 -> vwap = 1000 / (1 + 899/103)
+  const askV = 1000 / (1 + 899 / 103);
+  assert.ok(Math.abs(v.fair - (100 + askV) / 2) < 1e-9);
+  assert.ok(v.fair > (100 + 101) / 2, 'the fair price leans toward the thin side');
+  assert.equal(v.filled, true);
+  assert.equal(new Lob('Y').vamp(), null);
+});
+
+await t('VAMP leaves our own resting orders out of the book', () => {
+  const l = new Lob('X');
+  l.apply(book([[100, 1], [99, 1]], [[101, 1]]), 1);
+  const own = [{ side: 'BUY', price: 100, remaining: 1 }];   // the whole best bid is ours
+  assert.equal(l.best(own).bid, 99);
+  assert.ok(l.vamp({ depthUsd: 50, own }).bidVwap === 99);
+  assert.ok(l.vamp({ depthUsd: 50 }).bidVwap === 100);
+});
+
+await t('OMS is read-only and tracks resting orders and fills', () => {
+  const o = new ReadOnlyOms();
+  for (const k of ['placeOrder', 'cancelOrder', 'cancelAll', 'modifyOrder']) assert.equal(o[k], undefined);
+  o.onOrder({ id: 'a', market: 'BTC-USD-PERP', side: 'BUY', type: 'LIMIT', price: '100', size: '0.1', remaining_size: '0.1', status: 'OPEN' }, 1);
+  o.onOrder({ id: 's', market: 'BTC-USD-PERP', side: 'SELL', type: 'STOP_MARKET', price: '0', size: '0.1', remaining_size: '0.1', status: 'UNTRIGGERED' }, 1);
+  assert.equal(o.resting('BTC-USD-PERP').length, 1, 'stops are not in the book');
+  o.onOrder({ id: 'a', market: 'BTC-USD-PERP', side: 'BUY', price: '100', size: '0.1', remaining_size: '0', status: 'CLOSED' }, 2);
+  assert.equal(o.resting('BTC-USD-PERP').length, 0);
+  o.onFill({ id: 'f1', order_id: 'a', market: 'BTC-USD-PERP', side: 'BUY', price: '100', size: '0.1', liquidity: 'MAKER', fee: '0.0005', created_at: 2 }, 3);
+  assert.equal(o.fills[0].liquidity, 'MAKER');
+});
+
+await t('Trades: every trade kept and drained once per save, stale ones leave memory', () => {
+  const tr = new Trades({ keepMs: 1000 });
+  tr.onTrade({ id: 1, price: '100', size: '0.1', side: 'BUY', created_at: 10 }, 12);
+  tr.onTrade({ id: 2, price: '0', size: '1', side: 'SELL' }, 13);             // bad: ignored
+  tr.onTrade({ id: 3, price: '101', size: '0.2', side: 'SELL', created_at: 2000 }, 2005);
+  assert.deepEqual(tr.drain(), [[10, 12, 100, 0.1, 1], [2000, 2005, 101, 0.2, -1]]);
+  assert.deepEqual(tr.drain(), []);
+  assert.equal(tr.recent.length, 1);
+});
+
+await t('Series: one point per change, a ring that keeps the newest', () => {
+  const s = new Series(3);
+  s.push(1, 10); s.push(2, 10); s.push(3, 11); s.push(4, 12); s.push(5, 13);
+  assert.equal(s.length, 3);
+  assert.deepEqual(s.at(0), [3, 11]); assert.deepEqual(s.last(), [5, 13]);
+});
+
+// Two series where B copies A's moves `lag` ms later, plus noise moves of its own.
+function lagged(lagMs, { n = 400, every = 150, seed = 7 } = {}) {
+  let x = seed; const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647);
+  const a = new Series(), b = new Series();
+  let pa = 100_000, pb = 100_010;
+  a.push(0, pa); b.push(0, pb);
+  for (let i = 1; i <= n; i++) {
+    const t0 = i * every + Math.floor(rnd() * 40);
+    const r = (rnd() - 0.5) * 2e-4;
+    pa *= 1 + r; a.push(t0, pa);
+    pb *= 1 + r; b.push(t0 + lagMs, pb);
+    if (rnd() < 0.3) { pb *= 1 + (rnd() - 0.5) * 5e-5; b.push(t0 + lagMs + 60, pb); }
+  }
+  return { a, b };
+}
+
+await t('Lead-lag finds a 25 ms lead (and its sign), to the 5 ms step', () => {
+  const { a, b } = lagged(25);
+  const r = leadLag(a, b, { stepMs: 5, maxLagMs: 300 });
+  assert.ok(Math.abs(r.lagMs - 25) <= 5, `got ${r.lagMs}`);
+  assert.ok(r.corr > 0.5 && r.corr > r.corrAtZero);
+  const back = leadLag(b, a, { stepMs: 5, maxLagMs: 300 });
+  assert.ok(Math.abs(back.lagMs + 25) <= 5);
+  assert.match(describeLag('Binance spot', 'Paradex best', r), /Binance spot leads Paradex best by (20|25|30) ms/);
+  assert.match(describeLag('A', 'B', null), /not enough data/);
+});
+
+await t('Lead-lag with 100 ms buckets would hide a 25 ms lead (why we keep ms)', () => {
+  const { a, b } = lagged(25);
+  const r = leadLag(a, b, { stepMs: 100, maxLagMs: 300 });
+  assert.equal(r.lagMs, 0, 'at 100 ms steps the lead collapses to 0');
+});
+
+await t('Paradex socket: subscribes to public channels only, no login, nothing else sent', async () => {
+  const f = fakeFetch(); const got = [];
+  const s = paradexSocket({ market: 'BTC-USD-PERP', fetchFn: f, onData: (fam, d, at, ch) => got.push([fam, ch, at]), now: () => 42 });
+  await s.start();
+  const ws = f.find('paradex');
+  assert.equal(ws.url, 'https://ws.api.prod.paradex.trade/v1');
+  assert.deepEqual(ws.sent.map((m) => m.method), ['subscribe', 'subscribe', 'subscribe', 'subscribe']);
+  assert.deepEqual(ws.sent.map((m) => m.params.channel), channels('BTC-USD-PERP'));
+  ws.emit({ jsonrpc: '2.0', method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '1', ask: '2' } } });
+  assert.deepEqual(got, [['bbo', 'bbo.BTC-USD-PERP', 42]]);
+  ws.emit({ jsonrpc: '2.0', id: 2, error: { code: -32600, message: 'bad channel' } });
+  assert.match(s.stats.errors[0], /order_book.*bad channel/);
+  assert.equal(family('order_book.BTC-USD-PERP.snapshot@15@50ms'), 'order_book');
+});
+
+await t('Paradex socket with a login: auth first, then our orders and fills too', async () => {
+  const f = fakeFetch();
+  const s = paradexSocket({ market: 'BTC-USD-PERP', fetchFn: f, getJwt: async () => 'JWT', onData: () => {} });
+  await s.start();
+  const ws = f.find('paradex');
+  assert.deepEqual(ws.sent[0], { jsonrpc: '2.0', method: 'auth', params: { bearer: 'JWT' }, id: 1 });
+  assert.ok(ws.sent.some((m) => m.params.channel === 'orders.BTC-USD-PERP'));
+  assert.ok(ws.sent.some((m) => m.params.channel === 'fills.BTC-USD-PERP'));
+  assert.ok(ws.sent.every((m) => ['auth', 'subscribe'].includes(m.method)), 'only auth and subscribe are ever sent');
+});
+
+await t('Socket: a refusal or a drop is retried with a growing pause', async () => {
+  const timers = [];
+  const f = fakeFetch({ refuse: { nope: 403 } });
+  const s = new Socket({ name: 'x', url: 'https://nope/ws', fetchFn: f, setTimer: (fn, ms) => timers.push(ms) });
+  await s.start();
+  assert.equal(s.state, 'retrying'); assert.equal(s.stats.lastError, 'HTTP 403');
+  const ok = new Socket({ name: 'y', url: 'https://fine/ws', fetchFn: f, setTimer: (fn, ms) => { timers.push(ms); fn(); } });
+  await ok.start();
+  assert.equal(ok.state, 'open');
+  f.find('fine').drop();                 // the connection drops: reconnect at once in this test
+  await flushAsync();
+  assert.equal(ok.state, 'open'); assert.equal(ok.stats.connects, 2);
+  assert.deepEqual(timers, [1000, 1000]);
+  ok.stop(); assert.equal(ok.state, 'stopped');
+});
+
+await t('Binance: three public spot streams, bid/ask and trades parsed, USD conversion', async () => {
+  const f = fakeFetch(); const feed = new Feed({ market: 'BTC-USD-PERP' });
+  const socks = binanceSockets({ fetchFn: f, onEvent: (e) => feed.onBinance(e), now: () => 1000 });
+  for (const s of socks) await s.start();
+  assert.deepEqual(f.sockets.map((s) => s.url), [
+    'https://data-stream.binance.vision/ws/btcusdt@bookTicker', 'https://data-stream.binance.vision/ws/btcusdt@aggTrade', 'https://data-stream.binance.vision/ws/usdcusdt@bookTicker']);
+  f.sockets[0].emit({ u: 1, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
+  assert.equal(feed.binanceUsd(), 100001);
+  f.sockets[2].emit({ u: 1, s: 'USDCUSDT', b: '1.0001', B: '1', a: '1.0001', A: '1' });
+  f.sockets[0].emit({ u: 2, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
+  assert.ok(Math.abs(feed.binanceUsd() - 100001 / 1.0001) < 1e-6);
+  f.sockets[1].emit({ e: 'aggTrade', E: 975, s: 'BTCUSDT', p: '100001', q: '0.01', T: 974, m: true });
+  assert.equal(feed.status(1000).ageMs.binanceTrades, 25);
+});
+
+await t('Observer: a snapshot row every 100 ms, saved once a minute with the trades', async () => {
+  let clock = 59_000; const saved = []; const f = fakeFetch();
+  const cfg = h1Config({ H1_FEED: 'on', MARKET: 'BTC-USD-PERP' });
+  assert.equal(cfg.snapshotMs, 100);
+  const obs = new Observer(cfg, { fetchFn: f, now: () => clock, save: (e) => saved.push(e), every: () => 1, stopEvery: () => {}, setTimer: () => {} }).start();
+  await flushAsync();
+  const px = f.find('paradex');
+  px.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.snapshot@15@50ms', data: book([[100, 1000]], [[101, 1000]]) } });
+  px.emit({ method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '100', ask: '101', bid_size: '1', ask_size: '1', last_updated_at: 58_990 } } });
+  px.emit({ method: 'subscription', params: { channel: 'trades.BTC-USD-PERP', data: { id: 't', price: '100.5', size: '0.01', side: 'BUY', created_at: 58_995 } } });
+  for (; clock < 60_250; clock += 100) obs.tick(clock);   // what the 100 ms timer does
+  await flushAsync();
+  assert.equal(saved.length, 1);
+  const k = Object.keys(saved[0]);
+  assert.ok(k.some((x) => x.startsWith(H1_SNAP_PREFIX)));
+  const snap = saved[0][k.find((x) => x.startsWith(H1_SNAP_PREFIX))];
+  assert.equal(snap.everyMs, 100);
+  assert.equal(snap.rows[0][5], 100.5, 'fair price column');
+  assert.equal(snap.rows.length, 10, '10 rows in the last second of the minute');
+  assert.equal(snap.rows[1][0] - snap.rows[0][0], 100);
+  assert.equal(obs.rows.length, 3, 'the new minute has started');
+  const text = describeFeed(obs.status(), obs.leadLag());
+  assert.match(text, /read-only/); assert.match(text, /Fair \(VAMP, \$25k a side\) 100\.50/);
+  obs.stop(); assert.ok(!obs.running());
+});
+
+await t('H1 is off unless H1_FEED = "on"', () => {
+  assert.equal(h1Config({}).on, false);
+  assert.equal(h1Config({ H1_FEED: 'on', SNAPSHOT_MS: '250' }).snapshotMs, 250);
+  assert.match(describeFeed(null), /off/);
+});
+
+if (fails) { console.log(`\n${fails} h1 test(s) FAILED`); process.exit(1); }
+console.log('\nall h1 tests passed');

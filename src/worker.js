@@ -8,8 +8,9 @@
 //   POST /tick       a charting tool's 1-minute bar-close alert {src?, bar, ts?, price}: delays per tool, for /latency. Never trades.
 //   POST /signal     Track A: a directional signal {id, side: long|short|flat, price?, size?} for the Engine
 //   GET  /engine     the Engine's state: last report, target, queue (header x-admin-token required)
+//   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
-//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
+//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -21,6 +22,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
+import { Observer, h1Config, describeFeed, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_KEEP_MS, h1Key } from './strategy.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -91,6 +93,28 @@ export class Engine extends DurableObject {
     return this._px;
   }
 
+  // H1: the read-only live feed (strategy.js), started here and kept running while the engine is in
+  // memory. The minute alarm restarts it after a deploy or an eviction. It never trades.
+  ensureFeed() {
+    const cfg = h1Config(this.env);
+    if (!cfg.on) { this._h1?.stop(); this._h1 = null; return null; }
+    if (this._h1) return this._h1;
+    const st = this.ctx.storage, env = this.env;
+    const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
+    this._h1 = new Observer(cfg, {
+      // Our own orders and fills need the login token; without keys, public data only.
+      getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
+      save: async (entries) => {
+        await st.put(entries);
+        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX]) {
+          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - H1_KEEP_MS), limit: 128 })).keys()];
+          if (old.length) await st.delete(old);
+        }
+      },
+    }).start();
+    return this._h1;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const st = this.ctx.storage;
@@ -111,11 +135,23 @@ export class Engine extends DurableObject {
       const engineAt = Date.now();
       const dry = await this.dryRun().catch((e) => ({ stopped: String(e.message || e).slice(0, 120) }));   // the order path, timed
       const pd = await takeSample(this.px(), this.env.MARKET, { binance: false }).then((x) => x.pd).catch(() => null);
-      const rec = { t: k.edgeAt, src: k.src, price: k.price, pd, dry, from: k.from, delays: tickDelays({ ...k, engineAt }) };
+      // H1: the live fair price (VAMP) and Binance spot at the same moment, next to the tool's Binance close.
+      const h1 = this._h1 ? { fair: this._h1.feed.fair()?.fair ?? null, spot: this._h1.feed.binanceUsd() } : undefined;
+      const rec = { t: k.edgeAt, src: k.src, price: k.price, pd, dry, from: k.from, delays: tickDelays({ ...k, engineAt }), h1 };
       await st.put(`${TICK_PREFIX}${String(k.edgeAt).padStart(15, '0')}`, rec);
       const stale = [...(await st.list({ prefix: TICK_PREFIX, end: `${TICK_PREFIX}${String(Date.now() - KEEP_MS).padStart(15, '0')}` })).keys()];
       for (let i = 0; i < stale.length; i += 128) await st.delete(stale.slice(i, i + 128));
       return Response.json({ recorded: true });
+    }
+    if (url.pathname === '/feed') {
+      const h = this.ensureFeed();
+      if (!h) return new Response(describeFeed(null), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const lags = h.leadLag();
+      if (url.searchParams.get('json')) {
+        const slim = Object.fromEntries(Object.entries(lags).map(([k, v]) => [k, v && { ...v, curve: undefined }]));
+        return Response.json({ ...h.status(), leadLag: slim });
+      }
+      return new Response(describeFeed(h.status(), lags), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());
@@ -163,6 +199,7 @@ export class Engine extends DurableObject {
       await this.ctx.storage.deleteAll();
       return;
     }
+    try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
     try {
       await this.step();
     } catch (e) {
@@ -494,6 +531,7 @@ const COMMANDS = [
   { command: 'spread', description: 'Paradex health: price vs mark, spread, speed (7d, full)' },
   { command: 'latency', description: 'Bar close to order, by module (7d, full)' },
   { command: 'binance', description: 'Can Cloudflare receive Binance live? (read-only, ~10 s)' },
+  { command: 'feed', description: 'Live prices: Paradex fair price, Binance spot, who leads' },
   { command: 'killall', description: 'Halt and cancel every order' },
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
@@ -723,6 +761,11 @@ export default {
       return engine(env).fetch('https://engine/signal', { method: 'POST', body: JSON.stringify(sig) });
     }
 
+    if (url.pathname === '/feed') {
+      if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
+      return engine(env).fetch(`https://engine/feed${url.search}`);
+    }
+
     if (url.pathname === '/engine') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       return engine(env).fetch('https://engine/state');
@@ -748,7 +791,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /killall, /flatten, /resume.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /killall, /flatten, /resume.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -776,6 +819,11 @@ export default {
         if (cmd === '/binance') {
           // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
           await telegram(env, `<pre>${esc(describeBinance(await binanceBoth(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/feed') {
+          // H1, read-only: what the live feed sees now, and who leads.
+          const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
+          await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/status') {
           const s = await controlCall(env, '');
