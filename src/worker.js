@@ -137,6 +137,8 @@ export class Engine extends DurableObject {
     const st = this.ctx.storage, env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
     this._h1 = new Observer(cfg, {
+      // Binance perp through the dts-probe relay (a private service binding), when it is set up.
+      relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
       // Our own orders and fills need the login token; without keys, public data only.
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {

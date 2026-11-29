@@ -11,7 +11,7 @@ import { Container } from '@cloudflare/containers';
 
 export class ProbeBox extends Container {
   defaultPort = 8080;
-  sleepAfter = '2m';   // stops 2 minutes after the last probe, so it costs (almost) nothing
+  sleepAfter = '10m';  // stops 10 minutes after the last use (the engine's relay connection keeps it awake)
 }
 
 const IP_ECHO = { ipify: 'https://api.ipify.org?format=json', 'ifconfig.co': 'https://ifconfig.co/json', 'country.is': 'https://api.country.is/' };
@@ -87,9 +87,44 @@ export function describe(r) {
   return L.join('\n');
 }
 
+// Container slots: each name is its own container, placed somewhere in Asia-Pacific (Cloudflare does not
+// let us pick a city). /slots asks each where it runs, so the engine can use one that sits in Tokyo.
+export const SLOTS = ['relay-0', 'relay-1', 'relay-2', 'relay-3', 'relay-4'];
+const box = (env, slot) => env.BOX.getByName(slot, { locationHint: 'apac-ne' });
+
+export async function slots(env, names = SLOTS) {
+  const rows = await Promise.all(names.map(async (slot) => {
+    try {
+      const r = await box(env, slot).fetch('http://container/where');
+      return [slot, r.ok ? await r.json() : { error: `HTTP ${r.status} ${short(await r.text())}` }];
+    } catch (e) { return [slot, { error: short(e.message || e) }]; }
+  }));
+  return Object.fromEntries(rows);
+}
+
+export function describeSlots(rows) {
+  const L = ['Relay container slots (each runs somewhere in Asia-Pacific). Pick one in Tokyo (colo=NRT) for PERP_RELAY_SLOT:'];
+  for (const [slot, r] of Object.entries(rows)) {
+    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}`}`);
+  }
+  return L.join('\n');
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // The relay: the engine's WebSocket goes to the container named by ?slot= (PR #52).
+    if (url.pathname === '/perp') {
+      const slot = url.searchParams.get('slot');
+      if (!SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
+      if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+      return box(env, slot).fetch(request);
+    }
+    if (url.pathname === '/slots') {
+      const r = await slots(env);
+      if (url.searchParams.get('json')) return Response.json(r);
+      return new Response(describeSlots(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
     if (url.pathname !== '/') return new Response('not found', { status: 404 });
     const r = await runProbe(env);
     if (url.searchParams.get('json')) return Response.json(r);

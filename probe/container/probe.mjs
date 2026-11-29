@@ -2,6 +2,7 @@
 // Worker's fetch(). Read-only: public market data and "what is my IP" services only. No key, no
 // account, never trades. Answers GET /probe on port 8080 with JSON.
 import http from 'node:http';
+import { WebSocketServer } from 'ws';
 
 const IP_ECHO = {
   ipify: 'https://api.ipify.org?format=json',
@@ -79,9 +80,37 @@ async function probe() {
   return { where: loc, clock: clk, ip, binance, perpWs };
 }
 
+// The relay (PR #52): GET /perp?symbol=btcusdt with a WebSocket upgrade. For each client (the engine)
+// it opens Binance's perp best bid/ask and trades and passes every message on unchanged. Public data
+// only; nothing the client sends is passed to Binance. When either side closes, both close, and the
+// engine reconnects.
+const FSTREAM = process.env.BINANCE_FSTREAM || 'wss://fstream.binance.com';   // overridden only by the local test
+const PERP_HOSTS = { bookTicker: `${FSTREAM}/public/ws/`, aggTrade: `${FSTREAM}/market/ws/` };
+const relay = { clients: 0, messages: 0, since: Date.now() };
+const wss = new WebSocketServer({ noServer: true });
+wss.on('connection', (client, req) => {
+  const sym = (new URL(req.url, 'http://x').searchParams.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
+  relay.clients++;
+  const ups = Object.entries(PERP_HOSTS).map(([stream, host]) => {
+    const up = new WebSocket(`${host}${sym}@${stream}`);
+    up.onmessage = (ev) => { if (client.readyState === 1) { client.send(String(ev.data)); relay.messages++; } };
+    up.onclose = () => { try { client.close(1011, `binance ${stream} closed`); } catch { /* gone */ } };
+    up.onerror = () => { try { client.close(1011, `binance ${stream} error`); } catch { /* gone */ } };
+    return up;
+  });
+  client.on('close', () => { relay.clients--; for (const up of ups) { try { up.close(); } catch { /* closed */ } } });
+});
+
 http.createServer(async (req, res) => {
-  if (req.url.startsWith('/probe')) {
+  if (req.url.startsWith('/where')) {
+    // For /slots: where this container runs and how far Binance is.
+    const [loc, clk] = await Promise.all([where(), clock()]);
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay }));
+  } else if (req.url.startsWith('/probe')) {
     const out = await probe().catch((e) => ({ error: String(e) }));
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out));
   } else { res.writeHead(200); res.end('ok'); }
+}).on('upgrade', (req, socket, head) => {
+  if (!req.url.startsWith('/perp')) { socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 }).listen(8080);

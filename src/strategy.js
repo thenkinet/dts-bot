@@ -11,7 +11,7 @@
 import { SIGN_MS_OFFLINE } from './latency-test.js';
 import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
-import { binanceSockets } from './binance-ws.js';
+import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
@@ -31,13 +31,15 @@ export function h1Config(env) {
     keepMs: Math.max(1, Number(env.H1_KEEP_DAYS || 7)) * 24 * 3_600_000,   // how long saved rows and trades are kept
     // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
+    // Binance perp through the dts-probe relay (PR #52): which container slot; "off" = not read.
+    perpSlot: !env.PERP_RELAY_SLOT || env.PERP_RELAY_SLOT === 'off' ? null : env.PERP_RELAY_SLOT,
   };
 }
 
 export class Observer {
   // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
-  constructor(cfg, { save, getJwt, fetchFn, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
+  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     this.rows = [];
@@ -53,6 +55,8 @@ export class Observer {
         only: [`order_book.${cfg.market}.${cfg.retailBook}`, `trades.${cfg.market}`],
         onData: (fam, data, at) => this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at) })] : []),
       ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
+      // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
+      ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer, onEvent: (e) => this.feed.onBinance(e) })] : []),
     ];
   }
 
@@ -112,6 +116,13 @@ export class Observer {
         fair: followThrough(s.binance, s.paradexFair, { from, to }),
       },
       bboVsFair: leadLag(s.paradexBbo, s.paradexFair, { from, to, stepMs, maxLagMs }),
+      // Binance perp (through the relay) against spot and Paradex.
+      perp: s.binancePerp.length ? {
+        vsSpot: leadLag(s.binancePerp, s.binance, { from, to, stepMs, maxLagMs }),
+        vsBbo: leadLag(s.binancePerp, s.paradexBbo, { from, to, stepMs, maxLagMs }),
+        vsFair: leadLag(s.binancePerp, s.paradexFair, { from, to, stepMs, maxLagMs }),
+        vsRetail: leadLag(s.binancePerp, s.paradexRetail, { from, to, stepMs, maxLagMs }),
+      } : null,
     };
   }
 
@@ -293,6 +304,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
+    ...(st.binancePerpUsd != null ? [`Binance perp ${n(st.binancePerpUsd)} USD · perp vs spot ${bp(st.gapBps.perpVsSpot)} · fair vs perp ${bp(st.gapBps.fairVsPerp)}`] : []),
     // The book behind the fair price, so a wide spread or a fair price outside it can be checked by eye.
     // Each book behind the prices, so a wide spread or a fair price outside it can be checked by eye.
     // API = what our Pro orders can trade. Retail = the app's book, which can include RPI orders.
@@ -306,13 +318,18 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
-    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}`,
+    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}${st.ageMs.binancePerp != null ? `, Binance perp best ${ms(st.ageMs.binancePerp)} (via relay)` : ''}`,
     '',
     'Who leads (last 10 min, 5 ms steps):',
     describeLag('Binance spot', 'Paradex best', lags?.binanceVsBbo),
     describeLag('Binance spot', 'Paradex fair', lags?.binanceVsFair),
     describeLag('Binance spot', 'Paradex Retail mid', lags?.binanceVsRetail),
     describeLag('Paradex best', 'Paradex fair', lags?.bboVsFair),
+    ...(lags?.perp ? [
+      describeLag('Binance perp', 'Binance spot', lags.perp.vsSpot),
+      describeLag('Binance perp', 'Paradex best', lags.perp.vsBbo),
+      describeLag('Binance perp', 'Paradex fair', lags.perp.vsFair),
+      describeLag('Binance perp', 'Paradex Retail mid', lags.perp.vsRetail)] : []),
     '',
     'Who leads (last 10 min, 100 ms steps, up to 3 s):',
     describeLag('Binance spot', 'Paradex Retail mid', lags?.slow?.binanceVsRetail),
