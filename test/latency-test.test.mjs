@@ -42,6 +42,7 @@ function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, gon
       if (feed) { later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED' }, t0 + goneMs)); queueMicrotask(run); }
       return {};
     },
+    ensureLogin: async () => { log.push(['login']); },
     getOrder: async (id) => { log.push(['get', id]); return orders.get(id); },
   };
   const listen = feed ? (fn) => { listeners.add(fn); return () => listeners.delete(fn); } : null;
@@ -62,11 +63,12 @@ await t('Latency test: each cycle places a post-only BUY 10% below, times every 
   assert.deepEqual(r.leftOpen, []);
   const places = v.log.filter(([k]) => k === 'place').map(([, o]) => o);
   for (const o of places) assert.deepEqual({ side: o.side, type: o.type, instruction: o.instruction, price: o.price }, { side: 'BUY', type: 'LIMIT', instruction: 'POST_ONLY', price: '81000' });
-  assert.deepEqual(v.log.map(([k]) => k), ['place', 'cancel', 'place', 'cancel', 'place', 'cancel'], 'one order at a time');
+  assert.deepEqual(v.log.map(([k]) => k), ['login', 'place', 'cancel', 'place', 'cancel', 'place', 'cancel'], 'one order at a time');
   assert.equal(v.listeners.size, 0, 'no listener left behind');
   const text = describeLatencyTest(r);
   assert.match(text, /place -> resting\s+35\s+35\s+35/);
   assert.match(text, /All test orders are cancelled and confirmed closed/);
+  assert.match(text, /Not included: our order signing, ~\d+ ms per order/);
 });
 
 await t('Latency test: at most 10 cycles; refuses an empty book and a size above MAX_POSITION', async () => {
@@ -111,6 +113,14 @@ await t('Latency test: a halt between cycles stops it; a failed order stops it; 
   assert.equal(r3.stats.placeAck.n, 2); assert.equal(r3.stats.placeSeen.n, 0);
   assert.deepEqual(r3.leftOpen, [], 'confirmed closed by reading it back');
   assert.match(describeLatencyTest(r3), /only the REST legs are timed/);
+});
+
+await t('Signing an order takes milliseconds in JavaScript; the figure shown is in the right range', async () => {
+  const { bench } = await import('./bench-sign.mjs');
+  const { SIGN_MS_OFFLINE } = await import('../src/latency-test.js');
+  const ms = bench({ n: 5 }).perOrderMs;
+  assert.ok(ms > 0 && ms < 500, `${ms} ms`);
+  assert.ok(SIGN_MS_OFFLINE > 0);
 });
 
 await t('Feed: our order updates reach a listener after our own order list; a broken listener is ignored', () => {

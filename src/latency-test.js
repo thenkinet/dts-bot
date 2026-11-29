@@ -13,6 +13,9 @@
 import { floorToTick, ceilToStep } from './paradex-client.js';
 
 export const LATENCY_TEST_MAX_CYCLES = 10;
+// Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29).
+// Cloudflare's clock stands still during computation, so the timings below leave it out: add it.
+export const SIGN_MS_OFFLINE = 23;
 const OPEN = new Set(['OPEN']);
 
 const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
@@ -43,6 +46,8 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
   const size = ceilToStep(Math.max(minSize, Number(spec.order_size_increment)), spec.order_size_increment);
   if (maxSize != null && Number(size) > Number(maxSize)) return { refused: `minimum size ${size} is above MAX_POSITION ${maxSize}` };
 
+  // Log in first, so the first cycle doesn't carry the login's round trips.
+  if (px.ensureLogin) await px.ensureLogin();
   const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [] };
   const open = new Map();    // id -> clientId, orders not yet confirmed closed
   const errors = [];
@@ -104,6 +109,7 @@ export function describeLatencyTest(r) {
     row('cancel -> ack', r.stats.cancelAck),
     row('cancel -> gone', r.stats.cancelGone),
   ];
+  lines.push(`Not included: our order signing, ~${SIGN_MS_OFFLINE} ms per order (measured offline; Cloudflare's clock doesn't count computation).`);
   if (!r.feed) lines.push('Our orders feed is off: only the REST legs are timed.');
   if (r.errors.length) lines.push(`Errors: ${r.errors.join('; ')}`);
   lines.push(r.leftOpen.length ? `⚠️ STILL OPEN: ${r.leftOpen.join(', ')}. Run /killall.` : 'All test orders are cancelled and confirmed closed.');

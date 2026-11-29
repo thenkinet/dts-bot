@@ -189,6 +189,7 @@ await t('Latency budget: one way = age + Paradex clock offset; plus our work and
   assert.match(text, /Paradex -> us, best bid\/ask\s+17/);
   assert.match(text, /us -> Paradex -> us \(REST\)\s+28  best 25, 5 tries/);
   assert.match(text, /= cancel answered after a move\s+69/);
+  assert.match(text, /Placing a new order adds our signing, ~\d+ ms .*a cancel needs none/);
   assert.match(text, /Retail orders are delayed by\s+300/);
   assert.deepEqual(describeLatency(st, null), []);
   assert.match(describeLatency(st, { n: 0, rttMedian: null, rttMin: null, clockOffset: null }).join('\n'), /no answer/);
