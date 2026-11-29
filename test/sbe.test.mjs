@@ -33,10 +33,12 @@ function trade({ ts = 1_795_000_000_200, created = 1_795_000_000_190, side = 1, 
   if (idStr) w.str(idStr);
   return w.bytes();
 }
-function book({ pkg = 0, bids = [], asks = [], ts = 1_795_000_000_300 }) {
+function book({ pkg = 0, bids = [], asks = [], ts = 1_795_000_000_300, retail = [null, null, null, null], api = [null, null, null, null] }) {
   const w = header(new W(), 89, 3);
   w.i64(US(ts)).i64(11).u8(pkg);
-  for (let i = 0; i < 9; i++) w.i64(NULL);              // interactive and API best prices, spread: null
+  for (const x of retail) w.dec(x);                      // interactive best bid, size, ask, size @17
+  w.i64(NULL);                                           // relativeSpread @49
+  for (const x of api) w.dec(x);                         // API best bid, size, ask, size @57
   w.u16(16).u16(bids.length); for (const [p, s] of bids) w.dec(p).dec(s);
   w.u16(16).u16(asks.length); for (const [p, s] of asks) w.dec(p).dec(s);
   return w.str('BTC-USD-PERP').bytes();
@@ -82,6 +84,13 @@ await t('Order book: snapshot levels; a delta with size 0 removes a level', () =
   assert.deepEqual(s.data.inserts, [{ side: 'BUY', price: 100, size: 1 }, { side: 'BUY', price: 99.5, size: 2 }, { side: 'SELL', price: 100.5, size: 3 }]);
   const d = decodeSbe(book({ pkg: 1, bids: [[100, 0]], asks: [] }));
   assert.equal(d.data.update_type, 'd'); assert.deepEqual(d.data.deletes, [{ side: 'BUY', price: 100, size: 0 }]);
+});
+
+await t('Order book: Paradex\'s own Retail (interactive) and API best prices are read', () => {
+  const d = decodeSbe(book({ retail: [58491.7, 0.03, 58492.4, 3.27], api: [58384.6, 0.2, 58484.2, 0.1], bids: [[58384.6, 0.2]], asks: [[58484.2, 0.1]] }));
+  assert.deepEqual(d.data.best_interactive, { bid: 58491.7, bid_size: 0.03, ask: 58492.4, ask_size: 3.27 });
+  assert.deepEqual(d.data.best_api, { bid: 58384.6, bid_size: 0.2, ask: 58484.2, ask_size: 0.1 });
+  assert.deepEqual(decodeSbe(book({})).data.best_api, { bid: null, bid_size: null, ask: null, ask_size: null });
 });
 
 await t('Market summary: mark, index, last, precise funding when present', () => {

@@ -103,6 +103,7 @@ export function describeFeed(st, lags) {
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const bp = (x) => (x == null ? '?' : `${x >= 0 ? '+' : ''}${x.toFixed(1)} bp`);
   const ms = (x) => (x == null ? '?' : `${Math.round(x)} ms`);
+  const k = (x) => (x == null || !Number.isFinite(x) ? '?' : x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : `${Math.round(x / 1000)}k`);
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
     + (s.binary ? ` (${s.binary} binary: ${s.sbeDecoded || 0} read${s.sbeVersion != null ? `, format 1:${s.sbeVersion}` : ''}${s.sbeSkipped ? `, ${s.sbeSkipped} skipped` : ''}${s.sbeErrors ? `, ${s.sbeErrors} unreadable: ${s.sbeLastError}` : ''})` : '')
     + (s.state !== 'open' && s.lastError ? `, ${s.lastError}` : '')
@@ -121,6 +122,16 @@ export function describeFeed(st, lags) {
     `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
+    // The book behind the fair price, so a wide spread or a fair price outside it can be checked by eye.
+    ...(st.book ? [
+      `Book: ${st.book.bid.levels} bids ($${k(st.book.bid.usd)}) best ${n(st.book.bid.best)} · ${st.book.ask.levels} asks ($${k(st.book.ask.usd)}) best ${n(st.book.ask.best)}`,
+      `Average price for $${k(st.depthUsd)}: selling ${n(st.book.bidVwap, 2)} · buying ${n(st.book.askVwap, 2)}`,
+      // Paradex's own best prices: the Retail ("interactive") book can include RPI orders the app shows
+      // but Pro orders cannot hit; the API book is what we can trade against.
+      ...(st.book.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
+        + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
+    ] : []),
+    ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
     `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}`,
     '',

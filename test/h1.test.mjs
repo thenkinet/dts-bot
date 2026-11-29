@@ -40,6 +40,29 @@ await t('VAMP: depth-weighted mid, a thin touch barely moves it, a wall does', (
   assert.equal(new Lob('Y').vamp(), null);
 });
 
+await t('VAMP can sit outside the best prices when one side is thin (Paradex, 2026-11-29: fair above the ask)', () => {
+  const l = new Lob('X');
+  // deep bids near the touch, a thin ask touch then a gap: buying $25k walks far up the book
+  l.apply(book([[58384.6, 1]], [[58484.2, 0.01], [58650, 1]]), 1);
+  const v = l.vamp({ depthUsd: 25_000 });
+  assert.ok(v.fair > 58484.2, `fair ${v.fair} is above the best ask, and that is correct here`);
+});
+
+await t('/feed shows the book behind the fair price and the trade count', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP', depthUsd: 25_000 });
+  f.onParadex('order_book', book([[58384.6, 1]], [[58484.2, 0.01], [58650, 1]]), 1);
+  f.onParadex('trades', { id: 1, price: '58400', size: '0.01', side: 'BUY', created_at: 1 }, 1000);
+  const st = { ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 };
+  const text = describeFeed(st, {});
+  assert.match(text, /Book: 1 bids \(\$58k\) best 58384\.6 · 2 asks \(\$59k\) best 58484\.2/);
+  assert.match(text, /Average price for \$25k: selling 58384\.60 · buying 586\d\d\.\d\d/);
+  assert.match(text, /Paradex trades: 1, last 2 s ago/);
+  assert.doesNotMatch(text, /Paradex's best/, 'no line until Paradex sends its own best prices');
+  f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
+  assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
+    /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
+});
+
 await t('VAMP leaves our own resting orders out of the book', () => {
   const l = new Lob('X');
   l.apply(book([[100, 1], [99, 1]], [[101, 1]]), 1);

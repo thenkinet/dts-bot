@@ -86,6 +86,10 @@ export function decodeSbe(frame) {
       market, seq_no: Number(r.i64(B + 8)), last_updated_at: r.ts(B), update_type: snapshot ? 's' : 'd',
       // same shape as the JSON channel: size 0 removes a level
       inserts: all.filter((l) => l.size > 0), updates: [], deletes: all.filter((l) => !(l.size > 0)),
+      // Paradex's own best prices in this message: the "interactive" (Retail, incl. RPI orders that
+      // Pro orders like ours cannot hit) and the "API" book. Null when Paradex leaves them out.
+      best_interactive: { bid: r.dec(B + 17), bid_size: r.dec(B + 25), ask: r.dec(B + 33), ask_size: r.dec(B + 41) },
+      best_api: { bid: r.dec(B + 57), bid_size: r.dec(B + 65), ask: r.dec(B + 73), ask_size: r.dec(B + 81) },
     } };
   }
 
