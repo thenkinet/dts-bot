@@ -13,9 +13,10 @@
 import { floorToTick, ceilToStep } from './paradex-client.js';
 
 export const LATENCY_TEST_MAX_CYCLES = 10;
-// Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29).
+// Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29):
+// about 23-27 ms before PR #56, about 4 ms after (fast Pedersen tables, constant parts hashed once).
 // Cloudflare's clock stands still during computation, so the timings below leave it out: add it.
-export const SIGN_MS_OFFLINE = 23;
+export const SIGN_MS_OFFLINE = 4;
 const OPEN = new Set(['OPEN']);
 
 const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
