@@ -40,6 +40,25 @@ export class SpreadLog {
   }
 }
 
+// One book in a few numbers: levels, dollars and best price per side, and the average price to sell
+// or buy depthUsd (each side's VWAP). Used for the live books and for the REST check in /feed.
+export function bookSummary(lob, depthUsd, own = []) {
+  const side = (k) => {
+    const lv = lob.levels(k, own);
+    return { levels: lv.length, usd: lv.reduce((a, [p, q]) => a + p * q, 0), best: lv[0]?.[0] ?? null };
+  };
+  const v = lob.vamp({ depthUsd, own });
+  return { bid: side('BUY'), ask: side('SELL'), bidVwap: v?.bidVwap ?? null, askVwap: v?.askVwap ?? null };
+}
+
+// A REST order book ({ bids: [[price, size], ...], asks: [...] }) as a Lob.
+export function lobFromRest(market, ob, at = 0) {
+  const lob = new Lob(market);
+  const lv = (rows, side) => (rows || []).map(([price, size]) => ({ side, price: Number(price), size: Number(size) }));
+  lob.apply({ update_type: 's', inserts: [...lv(ob?.bids, 'BUY'), ...lv(ob?.asks, 'SELL')], last_updated_at: ob?.last_updated_at }, at);
+  return lob;
+}
+
 class Age {
   constructor(n = 500) { this.a = []; this.n = n; }
   add(ms) { if (Number.isFinite(ms)) { this.a.push(ms); if (this.a.length > this.n) this.a.shift(); } }
@@ -49,7 +68,8 @@ class Age {
 export class Feed {
   constructor({ market, binanceSymbol = 'BTCUSDT', depthUsd = 25_000, seriesCap = 200_000 }) {
     Object.assign(this, { market, binanceSymbol, depthUsd });
-    this.lob = new Lob(market);
+    this.lob = new Lob(market);           // the API book: what our Pro orders can trade against
+    this.lobRetail = new Lob(market);     // the Retail (interactive) book: the app's, with RPI orders
     this.trades = new Trades();
     this.oms = new ReadOnlyOms();
     this.bbo = null;        // Paradex best bid/ask, from the bbo channel
@@ -75,13 +95,15 @@ export class Feed {
       if (this.bbo.bid > 0 && this.bbo.ask > 0) this.series.paradexBbo.push(at, (this.bbo.bid + this.bbo.ask) / 2);
     } else if (family === 'order_book') {
       this.lob.apply(d, at);
-      if (d.best_interactive || d.best_api) {
-        this.bookBest = { interactive: d.best_interactive, api: d.best_api, at };
-        this.spreads.add(at, spreadBps(d.best_api), spreadBps(d.best_interactive));
-      }
+      this.keepBest(d, at);
       this.age.book.add(at - this.lob.updatedAt);
       const f = this.fair();
       if (f) this.series.paradexFair.push(at, f.fair);
+      const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
+    } else if (family === 'order_book_retail') {
+      this.lobRetail.apply(d, at);
+      this.keepBest(d, at);
+      const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
     } else if (family === 'trades') {
       const tr = this.trades.onTrade(d, at);
       if (tr) this.age.trades.add(at - tr.t);
@@ -92,6 +114,22 @@ export class Feed {
     } else if (family === 'fills') {
       this.oms.onFill(d, at);
     }
+  }
+
+  // Paradex's own best prices, when a book message carries them (null on the plain snapshot feed).
+  keepBest(d, at) {
+    const has = (b) => b && (b.bid != null || b.ask != null);
+    if (!has(d.best_interactive) && !has(d.best_api)) return;
+    this.bookBest = { interactive: has(d.best_interactive) ? d.best_interactive : this.bookBest?.interactive, api: has(d.best_api) ? d.best_api : this.bookBest?.api, at };
+  }
+
+  // API and Retail spreads in bp, from the top of each book. A book not heard from in 5 s counts as missing.
+  spreadsNow(now) {
+    const fresh = (lob) => lob.receivedAt != null && now - lob.receivedAt <= 5000;
+    return {
+      api: fresh(this.lob) ? spreadBps(this.lob.best()) : null,
+      retail: fresh(this.lobRetail) ? spreadBps(this.lobRetail.best()) : spreadBps(this.bookBest?.interactive),
+    };
   }
 
   // One Binance event from binance-ws.js.
@@ -125,19 +163,15 @@ export class Feed {
   snapshot(t) {
     const f = this.fair(), b = this.bbo, s = this.summary, tr = this.trades.last();
     const r = (x, d = 2) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d);
-    const bb = this.bookBest;
-    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(spreadBps(bb?.api)), r(spreadBps(bb?.interactive))];
+    const sp = this.spreadsNow(t);
+    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail)];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
-  bookStats() {
-    const own = this.oms.resting(this.market);
-    const side = (k) => {
-      const lv = this.lob.levels(k, own);
-      return { levels: lv.length, usd: lv.reduce((a, [p, q]) => a + p * q, 0), best: lv[0]?.[0] ?? null };
-    };
-    const v = this.lob.vamp({ depthUsd: this.depthUsd, own });
-    return { bid: side('BUY'), ask: side('SELL'), bidVwap: v?.bidVwap ?? null, askVwap: v?.askVwap ?? null, paradexBest: this.bookBest || null };
+  // lob: the API book (default) or the Retail one. Our own orders are left out of the API book only.
+  bookStats(lob = this.lob) {
+    if (lob.receivedAt == null) return null;
+    return bookSummary(lob, this.depthUsd, lob === this.lob ? this.oms.resting(this.market) : []);
   }
 
   status(now) {
@@ -149,9 +183,10 @@ export class Feed {
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
       sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null },
       counts: this.counts, ownOrders: this.oms.resting(this.market).length, fills: this.oms.fills.slice(-5),
-      book: this.bookStats(),
+      book: this.bookStats() && { ...this.bookStats(), paradexBest: this.bookBest || null },
+      bookRetail: this.bookStats(this.lobRetail),
       spreads: {
-        now: this.bookBest ? { api: spreadBps(this.bookBest.api), retail: spreadBps(this.bookBest.interactive), agoMs: now - this.bookBest.at } : null,
+        now: this.lob.receivedAt != null || this.lobRetail.receivedAt != null ? this.spreadsNow(now) : null,
         hour: this.spreads.stats(now, 3_600_000), day: this.spreads.stats(now, 24 * 3_600_000),
       },
       trades: { count: this.counts.trades || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },

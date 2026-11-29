@@ -29,19 +29,28 @@ export function channels(market, { book = 'snapshot@15@50ms', private: priv = fa
 // The channel family, e.g. "order_book.BTC-USD-PERP.snapshot@15@50ms" -> "order_book".
 export const family = (channel) => String(channel).split('.')[0];
 
+// Paradex's Retail ("interactive") book: the one the app shows, including RPI orders that Pro orders
+// like ours cannot trade against. One connection carries at most one order_book feed per market
+// (Paradex's Python SDK, 2026-11), so it has its own connection, next to the main one.
+export const RETAIL_BOOK = 'interactive@15@100ms';
+
 // onData(family, data, arrivalMs, channel). getJwt: async () => token, or null for public data only.
-export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onReply, fetchFn, now, setTimer }) {
+// only: a list of channels to subscribe instead of the usual ones (the Retail book connection).
+export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onReply, fetchFn, now, setTimer, name = 'paradex', only }) {
   let id = 0;
   const pending = new Map();   // request id -> what it was
   const sock = new Socket({
-    name: 'paradex', url: WS_URLS[env] || WS_URLS.prod, fetchFn, now, setTimer,
+    name, url: WS_URLS[env] || WS_URLS.prod, fetchFn, now, setTimer,
     async onOpen(s) {
       let jwt = null;
       try { jwt = getJwt ? await getJwt() : null; } catch (e) { s.stats.authError = String(e.message || e).slice(0, 100); }
       if (jwt) { pending.set(++id, 'auth'); s.send({ jsonrpc: '2.0', method: 'auth', params: { bearer: jwt }, id }); }
       s.stats.private = Boolean(jwt);
-      for (const ch of channels(market, { book, private: Boolean(jwt) })) {
+      // Each subscription's answer from Paradex: "ok", its error, or "no answer yet".
+      s.stats.subs = {};
+      for (const ch of only || channels(market, { book, private: Boolean(jwt) })) {
         pending.set(++id, ch);
+        s.stats.subs[ch] = 'no answer yet';
         s.send({ jsonrpc: '2.0', method: 'subscribe', params: { channel: ch }, id });
       }
     },
@@ -53,6 +62,7 @@ export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onRe
           if (!d) { sock.stats.sbeSkipped = (sock.stats.sbeSkipped || 0) + 1; return; }
           sock.stats.sbeDecoded = (sock.stats.sbeDecoded || 0) + 1;
           sock.stats.sbeVersion = d.version;
+          (sock.stats.frames ||= {})[d.family] = (sock.stats.frames[d.family] || 0) + 1;   // frames per channel
           onData(d.family, d.data, at, `${d.family}.${d.data.market || d.data.symbol || ''}`);
         } catch (e) {
           sock.stats.sbeErrors = (sock.stats.sbeErrors || 0) + 1;
@@ -69,6 +79,7 @@ export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onRe
       if (m.id != null && pending.has(m.id)) {
         const what = pending.get(m.id); pending.delete(m.id);
         if (m.error) (sock.stats.errors ||= []).push(`${what}: ${m.error.message || m.error.code}`.slice(0, 120));
+        if (sock.stats.subs && what in sock.stats.subs) sock.stats.subs[what] = m.error ? `refused: ${m.error.message || m.error.code}`.slice(0, 120) : 'ok';
         onReply?.(what, m);
       }
     },

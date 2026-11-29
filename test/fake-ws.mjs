@@ -22,5 +22,6 @@ export function fakeFetch({ refuse = {} } = {}) {
   fn.sockets = sockets;
   fn.inits = inits;
   fn.find = (part) => sockets.findLast((s) => s.url.includes(part));
+  fn.findFirst = (part) => sockets.find((s) => s.url.includes(part));
   return fn;
 }
