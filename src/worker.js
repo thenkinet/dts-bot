@@ -934,9 +934,10 @@ export default {
 
     if (url.pathname === '/h1/export') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
-      // ?region=apac reads a retired engine's saved rows (kept H1_KEEP_DAYS after a region change).
-      const region = url.searchParams.get('region');
-      const target = region && /^[a-z-]{2,12}$/.test(region) ? env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_REGION: region }))) : engine(env);
+      // ?region=apac-ne (and &slot=3 if it had one) reads a retired engine's saved rows, kept H1_KEEP_DAYS
+      // after a move. No slot = the engine that had none.
+      const region = url.searchParams.get('region'), oldSlot = url.searchParams.get('slot') || '';
+      const target = region && /^[a-z-]{2,12}$/.test(region) ? env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_REGION: region, ENGINE_SLOT: oldSlot }))) : engine(env);
       return target.fetch(`https://engine/h1/export${url.search}`);
     }
 
@@ -965,7 +966,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.

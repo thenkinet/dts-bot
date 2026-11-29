@@ -72,6 +72,11 @@ await t('/h1/export?region=apac reads the old engine; without it, the current on
   const ask = (q) => worker.fetch(new Request(`https://x.workers.dev/h1/export${q}`, { headers: { 'x-admin-token': ADMIN } }), env);
   await ask('?region=apac'); await ask('');
   assert.deepEqual(names, ['BTC-USD-PERP@apac', 'BTC-USD-PERP@apac-ne']);
+  names.length = 0;
+  const slotted = { ...env, ENGINE_SLOT: '3' };
+  const ask2 = (q) => worker.fetch(new Request(`https://x.workers.dev/h1/export${q}`, { headers: { 'x-admin-token': ADMIN } }), slotted);
+  await ask2('?region=apac-ne'); await ask2('?region=apac-ne&slot=2'); await ask2('');
+  assert.deepEqual(names, ['BTC-USD-PERP@apac-ne', 'BTC-USD-PERP@apac-ne~2', 'BTC-USD-PERP@apac-ne~3'], 'the old Seoul engine had no slot; the live one is slot 3');
   names.length = 0; await ask('?region=../x');
   assert.deepEqual(names, ['BTC-USD-PERP@apac-ne'], 'a bad region name falls back to the current engine');
 });
