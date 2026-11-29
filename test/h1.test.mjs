@@ -7,7 +7,7 @@ import { Series, leadLag, describeLag } from '../src/leadlag.js';
 import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
-import { Feed } from '../src/feed.js';
+import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
 import { Observer, h1Config, describeFeed, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
 
@@ -61,6 +61,50 @@ await t('/feed shows the book behind the fair price and the trade count', () => 
   f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: 58484.2 }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, 2);
   assert.match(describeFeed({ ...f.status(3000), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}),
     /Paradex's best, API 58384\.6 \/ 58484\.2 · Retail 58491\.7 \/ 58492\.4/);
+});
+
+await t('Spreads: API (Pro) and Retail in bp, now and p50/p99/max over the last hour, saved in each snapshot row', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP', depthUsd: 25_000 });
+  const H = 3_600_000, t0 = 10 * H;
+  // 100 one-second samples: API 17 bp most of the time with one wide moment, Retail about 0.1 bp
+  for (let i = 0; i < 100; i++) {
+    const apiAsk = i === 50 ? 58700 : 58484.2;
+    f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: apiAsk }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, t0 + i * 1000);
+    f.onParadex('order_book', { ...book([[58384.6, 1]], [[58484.2, 1]]), best_api: { bid: 58384.6, ask: apiAsk }, best_interactive: { bid: 58491.7, ask: 58492.4 } }, t0 + i * 1000 + 50);   // same second: not sampled twice
+  }
+  const now = t0 + 99_500, st = f.status(now);
+  assert.equal(f.spreads.t.length, 100);
+  assert.equal(st.spreads.now.api.toFixed(1), '17.0');
+  assert.equal(st.spreads.now.retail.toFixed(2), '0.12');
+  assert.equal(st.spreads.hour.api.p50.toFixed(1), '17.0');
+  assert.equal(st.spreads.hour.api.max.toFixed(1), '53.9');
+  assert.equal(st.spreads.hour.retailTighterPct, 100);
+  const text = describeFeed({ ...st, sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {});
+  assert.match(text, /Spread bp   now   p50   p99   max/);
+  assert.match(text, /API 1 h    17\.0  17\.0  53\.9  53\.9/);
+  assert.match(text, /Ret 1 h     0\.1   0\.1   0\.1   0\.1/);
+  assert.doesNotMatch(text, /API 24 h/, 'less than an hour of data: the 24 h rows would repeat the 1 h ones');
+  assert.match(text, /Data: last 2 min, 1 sample\/s/);
+  assert.match(text, /Retail tighter than API 100% of the time/);
+  const row = f.snapshot(now);
+  assert.deepEqual(SNAPSHOT_COLS.slice(-2), ['apiSpreadBps', 'retailSpreadBps']);
+  assert.deepEqual(row.slice(-2), [17.04, 0.12]);
+  assert.equal(row.length, SNAPSHOT_COLS.length);
+  // older than 24 h: dropped; samples 2 h old count in the 24 h table only
+  f.spreads.add(t0 + 2 * H, 20, 1);
+  assert.equal(f.status(t0 + 2 * H).spreads.hour.api.n, 1);
+  assert.equal(f.status(t0 + 2 * H).spreads.day.api.n, 101);
+  assert.match(describeFeed({ ...f.status(t0 + 2 * H), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /API 24 h         17\.0/);
+  f.spreads.add(t0 + 25 * H, 20, 1);
+  assert.deepEqual(f.spreads.t, [t0 + 2 * H, t0 + 25 * H], 'the first 100 samples are now over 24 h old');
+});
+
+await t('Spreads: nothing shown before Paradex sends its own best prices; a missing side is "-"', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  f.onParadex('order_book', book([[100, 1]], [[101, 1]]), 1);
+  assert.doesNotMatch(describeFeed({ ...f.status(2), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Spread bp/);
+  f.onParadex('order_book', { ...book([[100, 1]], [[101, 1]]), best_api: { bid: 100, ask: 101 }, best_interactive: { bid: null, ask: null } }, 2000);
+  assert.match(describeFeed({ ...f.status(2500), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 }, {}), /Ret 1 h       -     -     -     -/);
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {

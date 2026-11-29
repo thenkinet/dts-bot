@@ -97,6 +97,29 @@ export class Observer {
   }
 }
 
+// The API (Pro) and Retail spreads in bp: now, and p50/p99/max over the last hour and 24 h.
+// API is the book our orders can trade against; Retail is the app's book, which can include RPI orders.
+export function describeSpreads(sp) {
+  if (!sp?.now && !sp?.hour?.api && !sp?.hour?.retail) return [];
+  const f = (x) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(1));
+  const row = (label, a, b, c, d) => `${label.padEnd(9)}${[a, b, c, d].map((x) => String(x).padStart(6)).join('')}`;
+  const span = (ms) => (ms >= 3_600_000 - 60_000 ? `${(ms / 3_600_000).toFixed(ms < 36_000_000 ? 1 : 0)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
+  const lines = ['', row('Spread bp', 'now', 'p50', 'p99', 'max')];
+  for (const [label, w] of [['1 h', sp.hour], ['24 h', sp.day]]) {
+    if (!w || (!w.api && !w.retail)) continue;
+    if (label === '24 h' && sp.hour && w.coveredMs <= sp.hour.coveredMs + 60_000) continue;   // same data as 1 h: skip
+    lines.push(row(`API ${label}`, label === '1 h' ? f(sp.now?.api) : '', f(w.api?.p50), f(w.api?.p99), f(w.api?.max)));
+    lines.push(row(`Ret ${label}`, label === '1 h' ? f(sp.now?.retail) : '', f(w.retail?.p50), f(w.retail?.p99), f(w.retail?.max)));
+  }
+  const h = sp.hour;
+  if (h?.coveredMs != null) {
+    lines.push(`Data: last ${span(h.coveredMs)}${sp.day && sp.day.coveredMs > h.coveredMs + 60_000 ? ` (24 h table: ${span(sp.day.coveredMs)})` : ''}, 1 sample/s`);
+  }
+  if (h?.retailTighterPct != null) lines.push(`Retail tighter than API ${Math.round(h.retailTighterPct)}% of the time (1 h)`);
+  lines.push('API = what our orders can trade. Ret = Retail, the app\'s book (can include RPI orders).');
+  return lines;
+}
+
 // The /feed answer in plain words.
 export function describeFeed(st, lags) {
   if (!st) return 'H1 feed is off (H1_FEED is not "on" in wrangler.toml).';
@@ -131,6 +154,7 @@ export function describeFeed(st, lags) {
       ...(st.book.paradexBest ? [`Paradex's best, API ${n(st.book.paradexBest.api?.bid)} / ${n(st.book.paradexBest.api?.ask)}`
         + ` · Retail ${n(st.book.paradexBest.interactive?.bid)} / ${n(st.book.paradexBest.interactive?.ask)}`] : []),
     ] : []),
+    ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
     `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}`,

@@ -11,6 +11,35 @@ const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y)
 
 // How old each feed's messages are when they arrive (our clock minus the exchange's own stamp, ms).
 // It includes any difference between the two clocks, so read it as "about".
+// Spread in bp of one best bid/ask: (ask - bid) / mid. Null when a side is missing.
+export const spreadBps = (b) => (b && b.bid > 0 && b.ask > 0 ? ((b.ask - b.bid) / ((b.ask + b.bid) / 2)) * 10_000 : null);
+
+// The API (Pro) and Retail (interactive) spreads Paradex sends in each book message, sampled once a
+// second for keepMs (24 h), so their p50/p99/max can be read over the last hour or day.
+// API = the book our orders can trade against. Retail = the app's book, which can include RPI orders.
+export class SpreadLog {
+  constructor({ keepMs = 24 * 3_600_000, everyMs = 1000 } = {}) { Object.assign(this, { keepMs, everyMs }); this.t = []; this.api = []; this.retail = []; this.last = -Infinity; }
+  add(t, api, retail) {
+    if (t - this.last < this.everyMs || (api == null && retail == null)) return false;
+    this.last = t; this.t.push(t); this.api.push(api); this.retail.push(retail);
+    if (this.t[0] < t - this.keepMs) {               // drop the old ones in one go
+      let i = 0; while (i < this.t.length && this.t[i] < t - this.keepMs) i++;
+      for (const a of [this.t, this.api, this.retail]) a.splice(0, i);
+    }
+    return true;
+  }
+  // p50/p99/max of each over the last windowMs, how much of it is covered, and how often Retail is tighter.
+  stats(now, windowMs) {
+    let i = this.t.length; while (i > 0 && this.t[i - 1] >= now - windowMs) i--;
+    const pick = (a) => a.slice(i).filter((x) => x != null && Number.isFinite(x)).sort((x, y) => x - y);
+    const q = (s) => (s.length ? { p50: s[Math.min(s.length - 1, Math.floor(s.length * 0.5))], p99: s[Math.min(s.length - 1, Math.floor(s.length * 0.99))], max: s[s.length - 1], n: s.length } : null);
+    let both = 0, tighter = 0;
+    for (let k = i; k < this.t.length; k++) if (this.api[k] != null && this.retail[k] != null) { both++; if (this.retail[k] < this.api[k] - 1e-9) tighter++; }
+    return { api: q(pick(this.api)), retail: q(pick(this.retail)), coveredMs: i < this.t.length ? now - this.t[i] : 0,
+      retailTighterPct: both ? (100 * tighter) / both : null };
+  }
+}
+
 class Age {
   constructor(n = 500) { this.a = []; this.n = n; }
   add(ms) { if (Number.isFinite(ms)) { this.a.push(ms); if (this.a.length > this.n) this.a.shift(); } }
@@ -28,6 +57,7 @@ export class Feed {
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
     this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
     this.counts = {};       // messages per feed
+    this.spreads = new SpreadLog();
     this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age() };
     // Price series for lead-lag: one point per change, our arrival time.
     this.series = { binance: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap) };
@@ -45,7 +75,10 @@ export class Feed {
       if (this.bbo.bid > 0 && this.bbo.ask > 0) this.series.paradexBbo.push(at, (this.bbo.bid + this.bbo.ask) / 2);
     } else if (family === 'order_book') {
       this.lob.apply(d, at);
-      if (d.best_interactive || d.best_api) this.bookBest = { interactive: d.best_interactive, api: d.best_api };
+      if (d.best_interactive || d.best_api) {
+        this.bookBest = { interactive: d.best_interactive, api: d.best_api, at };
+        this.spreads.add(at, spreadBps(d.best_api), spreadBps(d.best_interactive));
+      }
       this.age.book.add(at - this.lob.updatedAt);
       const f = this.fair();
       if (f) this.series.paradexFair.push(at, f.fair);
@@ -92,7 +125,8 @@ export class Feed {
   snapshot(t) {
     const f = this.fair(), b = this.bbo, s = this.summary, tr = this.trades.last();
     const r = (x, d = 2) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d);
-    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px)];
+    const bb = this.bookBest;
+    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(spreadBps(bb?.api)), r(spreadBps(bb?.interactive))];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -116,10 +150,14 @@ export class Feed {
       sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null },
       counts: this.counts, ownOrders: this.oms.resting(this.market).length, fills: this.oms.fills.slice(-5),
       book: this.bookStats(),
+      spreads: {
+        now: this.bookBest ? { api: spreadBps(this.bookBest.api), retail: spreadBps(this.bookBest.interactive), agoMs: now - this.bookBest.at } : null,
+        hour: this.spreads.stats(now, 3_600_000), day: this.spreads.stats(now, 24 * 3_600_000),
+      },
       trades: { count: this.counts.trades || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },
       points: Object.fromEntries(Object.entries(this.series).map(([k, s]) => [k, s.length])),
     };
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps'];
