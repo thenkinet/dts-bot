@@ -27,10 +27,31 @@ function fakeStorage() {
     m,
     get: async (k) => m.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) m.set(a, b); else m.set(k, v); },
     delete: async (k) => { for (const x of [].concat(k)) m.delete(x); },
-    list: async () => new Map(), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; }, deleteAlarm: async () => { alarm = null; },
+    list: async ({ prefix = '', start, end } = {}) => new Map([...m].filter(([k]) => k.startsWith(prefix) && (start == null || k >= start) && (end == null || k < end)).sort()),
+    getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; }, deleteAlarm: async () => { alarm = null; },
   };
 }
 const env = (extra = {}) => ({ PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', PARADEX_ACCOUNT: 'later', PARADEX_PRIVATE_KEY: 'later', ...extra });
+
+await t('Engine /h1/export: saved 100 ms rows (or trades) of the last hours as CSV', async () => {
+  const storage = fakeStorage(), now = Date.now(), m0 = now - (now % 60_000);
+  const key = (p, t) => `${p}${String(t).padStart(15, '0')}`;
+  storage.m.set(key('h1s:', m0 - 3 * 3_600_000), { cols: ['t', 'bid'], rows: [[1, 1]] });          // too old for 1 h
+  storage.m.set(key('h1s:', m0 - 60_000), { cols: ['t', 'bid'], rows: [[2, 100], [3, 101]] });
+  storage.m.set(key('h1s:', m0), { cols: ['t', 'bid'], rows: [[4, 102]] });
+  storage.m.set(key('h1t:', m0), { cols: ['t', 'at', 'price', 'size', 'side'], rows: [[4, 5, 100.5, 0.01, 1]] });
+  const e = new Engine({ storage, id: { toString: () => 'x' } }, env());
+  const r = await e.fetch(new Request('https://engine/h1/export?hours=1'));
+  assert.equal(r.headers.get('content-type'), 'text/csv; charset=utf-8');
+  assert.equal(r.headers.get('x-minutes'), '2');
+  const lines = (await r.text()).trim().split('\n');
+  assert.equal(lines.length, 4, 'header + 3 rows from the last hour');
+  assert.deepEqual(lines.slice(1).map((l) => l.split(',').slice(0, 2).join(',')), ['2,100', '3,101', '4,102']);
+  const tr = await (await e.fetch(new Request('https://engine/h1/export?hours=1&trades=1'))).text();
+  assert.equal(tr, 't,at,price,size,side\n4,5,100.5,0.01,1\n');
+  const r3 = await e.fetch(new Request('https://engine/h1/export?hours=5'));
+  assert.equal(r3.headers.get('x-minutes'), '2', 'capped at 2 hours per call');
+});
 
 await t('Engine /feed: off unless H1_FEED = "on"', async () => {
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env());
@@ -69,6 +90,7 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
 
 await t('Worker /feed needs the admin token', async () => {
   const r = await worker.fetch(new Request('https://x.workers.dev/feed'), { ...env(), ADMIN_TOKEN: 'a'.repeat(20) });
+  assert.equal((await worker.fetch(new Request('https://x.workers.dev/h1/export'), { ...env(), ADMIN_TOKEN: 'a'.repeat(20) })).status, 403, 'the export needs the token too');
   assert.equal(r.status, 403);
 });
 

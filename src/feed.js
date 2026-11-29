@@ -166,7 +166,10 @@ export class Feed {
     const f = this.fair(), b = this.bbo, s = this.summary, tr = this.trades.last();
     const r = (x, d = 2) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d);
     const sp = this.spreadsNow(t);
-    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail)];
+    const rb = this.lobRetail.receivedAt != null ? this.lobRetail.best() : null;
+    const rv = this.lobRetail.receivedAt != null ? this.lobRetail.vamp({ depthUsd: this.depthUsd }) : null;
+    return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail),
+      r(rb?.bid), r(rb?.ask), r(rv?.fair)];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -197,4 +200,4 @@ export class Feed {
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp'];
