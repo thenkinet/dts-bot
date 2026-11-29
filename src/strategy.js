@@ -106,7 +106,10 @@ export function describeFeed(st, lags) {
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
     + (s.binary ? ` (${s.binary} binary, not read)` : '')
     + (s.state !== 'open' && s.lastError ? `, ${s.lastError}` : '')
-    + (s.errors?.length ? `, refused: ${s.errors.join('; ')}` : ''));
+    + (s.errors?.length ? `, refused: ${s.errors.join('; ')}` : '')
+    // Every address tried and its answer, when there was more than one or it was refused.
+    + Object.entries(s.tried || {}).filter(([, r]) => r !== 'connected' || Object.keys(s.tried).length > 1)
+      .map(([u, r]) => `\n   · ${u.replace(/^https:\/\//, '')} → ${r}`).join(''));
   const p = st.sockets[0] || {};
   const own = p.private ? `on (${st.ownOrders} resting, ${st.fills.length} recent fills)` : `off${p.authError ? ` (${p.authError})` : ' (no login)'}`;
   return [
