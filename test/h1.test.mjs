@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Lob } from '../src/lob.js';
 import { ReadOnlyOms } from '../src/oms.js';
 import { Trades } from '../src/trades.js';
-import { Series, leadLag, describeLag } from '../src/leadlag.js';
+import { Series, leadLag, describeLag, followThrough, describeFollow, priceAt } from '../src/leadlag.js';
 import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
@@ -196,6 +196,31 @@ await t('Trades: every trade kept and drained once per save, stale ones leave me
   assert.equal(tr.recent.length, 1);
 });
 
+await t('Slow lead-lag and follow-through: B copies half of each A move 1.5 s later', () => {
+  const a = new Series(), b = new Series();
+  let pa = 100, seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const moves = [];
+  for (let t = 0; t < 600_000; t += 700 + Math.floor(rnd() * 600)) {   // a move every ~1 s for 10 min
+    const r = (rnd() - 0.5) * 0.002; pa *= Math.exp(r); a.push(t, pa); moves.push([t + 1500, r / 2]);
+  }
+  let pb = 100; for (const [t, r] of moves) { pb *= Math.exp(r); b.push(t, pb); }
+  assert.equal(priceAt(b, -1), null); assert.equal(priceAt(b, 1500), b.at(0)[1]);
+  const fast = leadLag(a, b, { stepMs: 5, maxLagMs: 300 });
+  assert.ok(fast.corr < 0.05, 'at 5 ms within 0.3 s, a 1.5 s delay is invisible');
+  const slow = leadLag(a, b, { stepMs: 100, maxLagMs: 3000 });
+  assert.equal(slow.lagMs, 1500); assert.ok(slow.corr > 0.9);
+  assert.match(describeLag('Binance spot', 'Paradex Retail mid', slow), /Binance spot leads Paradex Retail mid by 1500 ms/);
+  const f = followThrough(a, b, {});
+  const share = Object.fromEntries(f.shares);
+  assert.ok(Math.abs(share[0]) < 0.05, `nothing at once: ${share[0]}`);
+  assert.ok(Math.abs(share[1000]) < 0.1, `little within 1 s: ${share[1000]}`);
+  assert.ok(Math.abs(share[2000] - 0.5) < 0.05, `half within 2 s: ${share[2000]}`);
+  assert.ok(Math.abs(share[5000] - 0.5) < 0.15, `about half within 5 s (later moves add noise): ${share[5000]}`);
+  assert.match(describeFollow('Binance', 'Retail mid', f), /^Retail mid after a Binance move: -?\d+% at once, -?\d+% within 1 s, [45]\d% within 2 s, -?\d+% within 5 s \(\d+ moves in \d+ s\)$/);
+  assert.match(describeFollow('Binance', 'fair', null), /not enough data/);
+});
+
 await t('Series: one point per change, a ring that keeps the newest', () => {
   const s = new Series(3);
   s.push(1, 10); s.push(2, 10); s.push(3, 11); s.push(4, 12); s.push(5, 13);
@@ -346,6 +371,8 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   assert.equal(snap.rows[1][0] - snap.rows[0][0], 100);
   assert.equal(obs.rows.length, 3, 'the new minute has started');
   const text = describeFeed(obs.status(), obs.leadLag());
+  assert.match(text, /Who leads \(last 10 min, 100 ms steps, up to 3 s\)/);
+  assert.match(text, /Retail mid after Binance: not enough data yet/);
   assert.match(text, /read-only/); assert.match(text, /Fair \(VAMP, \$25k a side\) 100\.50/);
   assert.match(text, /Retail book: 1 bids .* best 100\.4/);
   assert.equal(obs.feed.lob.best().bid, 100, 'the Retail book does not touch the API one');

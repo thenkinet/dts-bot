@@ -66,6 +66,48 @@ export function leadLag(a, b, { from, to, stepMs = 5, maxLagMs = 300 } = {}) {
   return { lagMs: best[0], corr: best[1], corrAtZero: zero, moves: [ra.size, rb.size], spanMs: to - from, stepMs, curve };
 }
 
+// The last price at or before t (null before the first point). Binary search on the ring.
+export function priceAt(series, t) {
+  let lo = 0, hi = series.length - 1, out = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, [tm, v] = series.at(mid);
+    if (tm <= t) { out = v; lo = mid + 1; } else hi = mid - 1;
+  }
+  return out;
+}
+
+// Follow-through: after A moves, how much of that move B makes within each horizon.
+// A's moves are summed per stepMs bin. For each bin with a move, B's log change from the bin's start
+// to (bin end + h) is compared with A's: share_h = sum(dA * dB_h) / sum(dA^2), a regression slope.
+// 1 = B makes the whole move, 0 = B ignores it. h = 0 is B's move in the same bin. Read-only.
+export function followThrough(a, b, { from, to, stepMs = 100, horizonsMs = [0, 1000, 2000, 5000] } = {}) {
+  if (!a.length || !b.length) return null;
+  const maxH = Math.max(...horizonsMs);
+  to = Math.min(to ?? Infinity, a.last()[0], b.last()[0]) - maxH;   // leave room to look ahead
+  from = Math.max(from ?? -Infinity, a.firstT(), b.firstT());
+  if (!(to - from > 30 * stepMs)) return null;
+  const ra = steps(a, from, to, stepMs);
+  if (ra.size < 10) return null;
+  let sxx = 0;
+  const sxy = horizonsMs.map(() => 0);
+  for (const [i, x] of ra) {
+    const t0 = from + i * stepMs, p0 = priceAt(b, t0);
+    if (!(p0 > 0)) continue;
+    sxx += x * x;
+    horizonsMs.forEach((h, j) => { const p = priceAt(b, t0 + stepMs + h); if (p > 0) sxy[j] += x * Math.log(p / p0); });
+  }
+  if (!(sxx > 0)) return null;
+  return { stepMs, moves: ra.size, spanMs: to - from, shares: horizonsMs.map((h, j) => [h, sxy[j] / sxx]) };
+}
+
+// Plain words: "Paradex Retail mid follows Binance spot: 10% at once, 40% within 1 s, ... (377 moves in 540 s)".
+export function describeFollow(nameA, nameB, r) {
+  if (!r) return `${nameB} after ${nameA}: not enough data yet`;
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const parts = r.shares.map(([h, s]) => (h === 0 ? `${pct(s)} at once` : `${pct(s)} within ${h / 1000} s`));
+  return `${nameB} after a ${nameA} move: ${parts.join(', ')} (${r.moves} moves in ${Math.round(r.spanMs / 1000)} s)`;
+}
+
 // Plain words for one pair: "Binance spot leads Paradex BBO by 25 ms (corr 0.41 vs 0.12 at 0 ms)".
 export function describeLag(nameA, nameB, r) {
   if (!r) return `${nameA} vs ${nameB}: not enough data yet`;
