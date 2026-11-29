@@ -8,7 +8,7 @@ import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
-import { Observer, h1Config, describeFeed, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { Observer, h1Config, describeFeed, describeLatency, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
 
 let fails = 0;
@@ -179,6 +179,21 @@ await t('CSV export: rows of every saved minute under the newest columns; older 
   assert.doesNotMatch(describeFeed(st, { hour: { spanMs: 5 * 60_000 } }), /Last \d+ min \(100 ms/, 'under 11 min: same as the 10 min block, not shown');
   assert.match(describeFeed(st, { hour: { spanMs: 3_600_000 } }), /Last 60 min \(100 ms steps\):\nBinance spot vs Paradex Retail mid: not enough data yet/);
   assert.equal(h1Config({}).keepMs, 7 * 86_400_000); assert.equal(h1Config({ H1_KEEP_DAYS: '2' }).keepMs, 2 * 86_400_000);
+});
+
+await t('Latency budget: one way = age + Paradex clock offset; plus our work and a REST round trip', async () => {
+  const st = { ageMs: { book: 57, bbo: 33 } };
+  const lines = describeLatency(st, { n: 5, rttMedian: 28, rttMin: 25, clockOffset: -16 });
+  const text = lines.join('\n');
+  assert.match(text, /Paradex -> us, book \(one way\)\s+41  age 57, Paradex clock -16/);
+  assert.match(text, /Paradex -> us, best bid\/ask\s+17/);
+  assert.match(text, /us -> Paradex -> us \(REST\)\s+28  best 25, 5 tries/);
+  assert.match(text, /= cancel answered after a move\s+69/);
+  assert.match(text, /Retail orders are delayed by\s+300/);
+  assert.deepEqual(describeLatency(st, null), []);
+  assert.match(describeLatency(st, { n: 0, rttMedian: null, rttMin: null, clockOffset: null }).join('\n'), /no answer/);
+  const { bench } = await import('./bench-feed.mjs');
+  assert.ok(bench({ n: 2000 }).perMsgUs < 1000, 'our work per book message stays well under 1 ms');
 });
 
 await t('VAMP leaves our own resting orders out of the book', () => {
