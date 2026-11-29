@@ -1026,7 +1026,7 @@ export default {
         }
         if (cmd === '/egress') {
           // Read-only: which country the engine is seen from (normal and Gateway paths), Binance perp, other perps.
-          await telegram(env, `<pre>${esc(describeEgress(await egressFromEngine(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+          await telegram(env, `<pre>${esc(describeEgress(await egressFromEngine(env)).slice(0, 3800))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/version') await telegram(env, await versionsNow(env));
         if (cmd === '/feed') {
