@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/test.mjs && node test/client.test.mjs && node test/executor.test.mjs && node --import ./test/stubs/register.mjs test/worker.test.mjs && node test/disaster.test.mjs && node test/market-watch.test.mjs && node test/binance-stream.test.mjs && node test/h1.test.mjs && node test/sbe.test.mjs && node test/replay.mjs > /dev/null && node --import ./test/stubs/register.mjs test/engine-feed.test.mjs && node --import ./test/stubs/register.mjs test/latency-test.test.mjs && node --import ./test/stubs/register.mjs test/region.test.mjs && node test/egress.test.mjs && node test/robust.test.mjs",
+    "test": "node test/test.mjs && node test/client.test.mjs && node test/executor.test.mjs && node --import ./test/stubs/register.mjs test/worker.test.mjs && node test/disaster.test.mjs && node test/market-watch.test.mjs && node test/binance-stream.test.mjs && node test/h1.test.mjs && node test/sbe.test.mjs && node test/replay.mjs > /dev/null && node --import ./test/stubs/register.mjs test/engine-feed.test.mjs && node --import ./test/stubs/register.mjs test/latency-test.test.mjs && node --import ./test/stubs/register.mjs test/region.test.mjs && node test/egress.test.mjs && node test/robust.test.mjs && node test/maker.test.mjs",
     "test:executor": "node test/executor.test.mjs",
     "check": "node --env-file=.env.local scripts/testnet-check.mjs",
     "deploy": "wrangler deploy",
@@ -15,7 +15,9 @@
     "test:market": "node test/market-watch.test.mjs",
     "test:binance": "node test/binance-stream.test.mjs",
     "test:h1": "node test/h1.test.mjs && node test/sbe.test.mjs && node test/replay.mjs",
-    "replay": "node test/replay.mjs"
+    "replay": "node test/replay.mjs",
+    "test:maker": "node test/maker.test.mjs",
+    "quote-replay": "node test/quote-replay.mjs"
   },
   "dependencies": {
     "@scure/starknet": "^1.1.0"

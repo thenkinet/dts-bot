@@ -39,6 +39,11 @@ src/trades.js           Paradex trades, every one, saved per minute
 src/sbe.js              Paradex's binary format (SBE): best bid/ask, book, trades, market summary -> plain objects
 src/oms.js              our orders and fills as Paradex reports them (read-only: no order method at all)
 src/leadlag.js          who leads, by cross-correlation on a 5 ms grid
+src/maker.js            step 2: quoting on the contract's defaults, the one file to read (SHADOW ONLY: paper orders)
+src/quoter.js           step 2's rules as pure functions: contract and CRO veto, centre, widths, lean, ladder, diff
+src/profile.js          the scaled-beta order profile: Beta CDF, lots per level (Jerome, Palmer & Savani 2022)
+src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
+test/quote-replay.mjs   step 2 over a session (synthetic, or /h1/export CSVs): npm run quote-replay [rows.csv trades.csv] [KEY=VALUE]
 test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
 test/executor.test.mjs  executor tests against a simulated exchange with Retail's 300 ms delay (test/fake-paradex.mjs)
 test/client.test.mjs    client tests with a mocked network (order recovery by client id)
@@ -224,7 +229,7 @@ With `H1_FEED = "on"` the engine keeps WebSockets open to Paradex and Binance sp
 | Data | Resolution | Where |
 |---|---|---|
 | Every message | stamped to the ms on arrival | memory, about 10 minutes |
-| Snapshot: best bid/ask, fair, mark, Binance USD, last trade, API and Retail spreads (bp), Retail best bid/ask and Retail VAMP | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, `H1_KEEP_DAYS` (7 days) |
+| Snapshot: best bid/ask, fair, mark, Binance USD, last trade, API and Retail spreads (bp), Retail best bid/ask and Retail VAMP, Binance perp USD (`perpUsd`, PR #60) | every `SNAPSHOT_MS` (100 ms) | storage, `h1s:<minute>`, `H1_KEEP_DAYS` (7 days) |
 | Retail book (`order_book.{market}.interactive@15@100ms`, with RPI orders), on a second connection: Paradex allows one book feed per market per connection, and leaves its own best-price fields blank on the plain snapshot feed | every 100 ms | memory; shown in `/feed`, never used for the fair price |
 | API (Pro) and Retail spreads in bp, from the top of each book | 1 sample/s | memory, 24 h: p50/p99/max over 1 h and 24 h in `/feed` |
 | REST check: both books read once over REST (`/orderbook/{market}` and `/interactive`) when `/feed` is asked | on demand | not saved |
@@ -242,6 +247,34 @@ Limits: Paradex's book channel is sent at most every 50 ms, so the fair price mo
 best bid/ask channel is sent on every change and is the one used for timing. Paradex sends public
 channels only in its binary format (SBE, schema 1; a plain JSON connection is refused with 40301), so
 `src/sbe.js` decodes them into the JSON shape; private channels (our orders, fills) stay JSON.
+
+## Step 2: quoting on the contract's defaults, in shadow (`/quotes`, PR #60)
+
+With `QUOTING = "shadow"` the engine works out, every 100 ms, the quotes it would rest on Paradex, and keeps
+them on a paper order book (`src/paper-oms.js`). Nothing is sent to Paradex: the step-2 files import no
+Paradex client, signer or `fetch` (a test checks it). Anything but `"shadow"` turns it off.
+
+| Piece | What it does | Settings |
+|---|---|---|
+| Gate | quotes only while the Paradex book and a Binance reference are fresh (`health.js`); else pulls everything | PR #59 limits |
+| Centre | Binance reference (perp, or spot + last gap) × (1 + Paradex premium, smoothed ~1 min; premium from the Retail mid, else API VAMP) | `QUOTE_FAIR` (`reference`, `api-vamp`, `retail-vamp`) |
+| Parameters | ω, κ, q* from a valid signal, else the defaults 0, 5, 0; clamped; the CRO veto can only reduce risk | contract v1 |
+| Width | nearest level = max(floor, vol × expected 1 s move, ¼ × API spread); ladder `QUOTE_DEPTH_BPS` deeper | `QUOTE_MIN_HALF_BPS`, `QUOTE_VOL_MULT`, `QUOTE_SPREAD_MULT`, `QUOTE_DEPTH_BPS` |
+| Lean | ω + `QUOTE_INV_GAIN` × (q* − position / MAX_POSITION), clamped to ±1; +1 = bid peak at the nearest level, ask peak farthest | `QUOTE_INV_GAIN`, `QUOTE_MODE_BASE` |
+| Profile | Beta(a, b) with a = m(κ−2)+1, b = (1−m)(κ−2)+1 over `QUOTE_LEVELS` prices; lots of `QUOTE_LOT` by largest remainder | `QUOTE_LEVELS`, `QUOTE_LOT` |
+| Limits | per side ≤ min(`QUOTE_SIDE_MAX`, MAX_POSITION ∓ position) − exits − orders still being cancelled: every quote filling still leaves abs(position) ≤ MAX_POSITION | `MAX_POSITION` |
+| Requote | a resting order within `QUOTE_REQUOTE_TOL_BPS` of its target keeps its queue place | `QUOTE_REQUOTE_TOL_BPS` |
+| Fast cancel | on every Binance price: a move of `QUOTE_FAST_CANCEL_BPS` within `QUOTE_FAST_WINDOW_MS` pulls the side in the way for `QUOTE_COOLDOWN_MS` | those three, `QUOTE_HANG_FAST_CANCEL` |
+| Exits (hanging orders) | after a fill, a reduce-only exit where the paired quote was (2 × half past the fill); the ladder leaves it alone; dropped after `QUOTE_HANG_MAX_S`, beyond `QUOTE_HANG_MAX_BPS`, or when larger than the position | `QUOTE_HANG_*` |
+
+Paper fills: an order rests 14 ms after it is sent and a cancel lands 11 ms after (Tokyo, /latencytest); a
+recorded taker sell at or below our bid fills it (taker buy at or above our ask), up to the trade's size, at our
+price, with the Pro maker fee. This assumes our quote would have been the best price; it ignores how others
+would have reacted. A rough guide, not a forecast.
+
+Replays: `npm run quote-replay` runs a synthetic 30-minute session; `npm run quote-replay rows.csv trades.csv`
+replays rows saved by `/h1/export` (and `/h1/export?trades=1`). From this PR the saved rows carry `perpUsd`
+(older rows fall back to Binance spot). The replay reads `wrangler.toml`'s settings; `KEY=VALUE` overrides one.
 
 ## 7. Acceptance tests on the testnet (Quant 2)
 

@@ -94,8 +94,10 @@ await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last 
   assert.match(text, /Retail tighter than API 100% of the time/);
   assert.doesNotMatch(text, /Paradex's best/, 'Paradex leaves its own best prices blank on these feeds: no line');
   const row = f.snapshot(now);
-  assert.deepEqual(SNAPSHOT_COLS.slice(-5), ['apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp']);
-  assert.deepEqual(row.slice(-5), [17.04, 0.12, 58430.1, 58430.8, 58430.45], 'the Retail book is saved too, for offline analysis');
+  assert.deepEqual(SNAPSHOT_COLS.slice(9, 14), ['apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp']);
+  assert.equal(SNAPSHOT_COLS.at(-1), 'perpUsd');   // PR #60
+  assert.equal(row.at(-1), null, 'no perp yet: empty');   // PR #60
+  assert.deepEqual(row.slice(9, 14), [17.04, 0.12, 58430.1, 58430.8, 58430.45], 'the Retail book is saved too, for offline analysis');
   assert.equal(row.length, SNAPSHOT_COLS.length);
   // a Retail book silent for over 5 s counts as missing
   assert.equal(f.spreadsNow(now + 6000).retail, null);
@@ -172,7 +174,7 @@ await t('CSV export: rows of every saved minute under the newest columns; older 
   assert.equal(lines[0], SNAPSHOT_COLS.join(','));
   assert.equal(lines[1], ['1', '100', '101', ...Array(SNAPSHOT_COLS.length - 3).fill('')].join(','));
   assert.equal(lines[2].split(',').length, SNAPSHOT_COLS.length);
-  assert.equal(lines[2].split(',').at(-1), '', 'a null is an empty cell');
+  assert.equal(lines[2].split(',')[SNAPSHOT_COLS.indexOf('retailVamp')], '', 'a null is an empty cell');
   assert.equal(tradesCsv([{ rows: [[5, 6, 100.5, 0.01, 1]] }]), 't,at,price,size,side\n5,6,100.5,0.01,1\n');
   const f = new Feed({ market: 'BTC-USD-PERP' });
   const st = { ...f.status(1), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 };

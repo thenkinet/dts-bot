@@ -1,0 +1,209 @@
+// quoter.js: step 2's quoting rules, as pure functions (no network, no orders). maker.js calls them.
+//
+//   contract   ω, κ, q* from a signal when one is valid, else the contract's defaults (0, 5, 0), each
+//              clamped to its range. The CRO veto can only reduce risk.
+//   centre     where our quotes are centred (QUOTE_FAIR): the Binance reference plus Paradex's own premium
+//              (default), or the Paradex API or Retail VAMP.
+//   widths     how far from the centre the nearest level sits: a floor, raised when the market is jumpy
+//              (volatility) or when Paradex's spread is wide.
+//   lean       one number, -1..+1: the signal's ω plus the pull back toward q* (inventory skew). +1 = bids
+//              closer to the centre, asks further; -1 = the opposite.
+//   ladder     the price levels of each side and the lots on each (scaled-beta profile, profile.js).
+//   diff       which resting orders to keep, cancel or place, keeping queue place where we can.
+import { profileLots } from './profile.js';
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const num = (v, d) => { const n = Number(v); return v == null || v === '' || !Number.isFinite(n) ? d : n; };
+
+// ---- The contract (version 1): ranges and defaults ----------------------------------------------
+export const CONTRACT = {
+  qstar: { min: -1, max: 1, def: 0 },
+  omega: { min: -1, max: 1, def: 0 },
+  kappa: { min: 1, max: 50, def: 5 },
+};
+
+// The parameters in force at `now`. sig: the last accepted signal ({ qstar, omega, kappa, ts, ttl_s, id })
+// or null. A missing, stale or unreadable value falls back to its default; every value is clamped.
+export function contractParams(sig, now) {
+  const defaults = { qstar: CONTRACT.qstar.def, omega: CONTRACT.omega.def, kappa: CONTRACT.kappa.def, src: 'defaults' };
+  if (!sig) return { ...defaults, reason: 'no signal' };
+  const ts = Number(sig.ts) < 1e12 ? Number(sig.ts) * 1000 : Number(sig.ts);   // seconds or ms
+  const ttl = num(sig.ttl_s, 0) * 1000;
+  if (!(ts > 0) || !(ttl > 0) || now > ts + ttl) return { ...defaults, reason: 'signal expired' };
+  const pick = (k) => clamp(num(sig[k], CONTRACT[k].def), CONTRACT[k].min, CONTRACT[k].max);
+  return { qstar: pick('qstar'), omega: pick('omega'), kappa: pick('kappa'), src: 'signal', id: sig.id, until: ts + ttl };
+}
+
+// The CRO veto (step 4) can only reduce risk: a pause, wider quotes, smaller size, a q* closer to flat.
+// veto: { pause, widen (>= 1), size (0..1), qstarCap (0..1) } or null. Anything that would add risk is
+// ignored (a widen below 1, a size above 1, ...).
+export function applyVeto(p, veto) {
+  if (!veto) return { ...p, widen: 1, sizeMult: 1, paused: false };
+  const widen = Math.max(1, num(veto.widen, 1)), sizeMult = clamp(num(veto.size, 1), 0, 1);
+  const cap = clamp(num(veto.qstarCap, 1), 0, 1);
+  return { ...p, qstar: clamp(p.qstar, -cap, cap), widen, sizeMult, paused: Boolean(veto.pause) };
+}
+
+// ---- Settings from wrangler.toml -----------------------------------------------------------------
+export function quoteConfig(env = {}) {
+  const lot = num(env.QUOTE_LOT, num(env.ORDER_SIZE, 0.0002));
+  const maxPos = num(env.MAX_POSITION, 0);
+  return {
+    mode: env.QUOTING === 'shadow' ? 'shadow' : 'off',            // there is no "live" mode in this code
+    fair: ['reference', 'api-vamp', 'retail-vamp'].includes(env.QUOTE_FAIR) ? env.QUOTE_FAIR : 'reference',
+    levels: clamp(Math.round(num(env.QUOTE_LEVELS, 5)), 1, 20),
+    lot,                                                          // one order's size (BTC); >= Paradex's $10 minimum
+    tick: num(env.QUOTE_TICK, 0.1),
+    maxPosition: maxPos,                                          // hard cap on |position| (the same MAX_POSITION as Track A)
+    sideMax: num(env.QUOTE_SIDE_MAX, maxPos),                     // most volume resting on one side
+    minHalfBps: Math.max(0.5, num(env.QUOTE_MIN_HALF_BPS, 3)),    // nearest level at least this far from the centre
+    depthBps: Math.max(0, num(env.QUOTE_DEPTH_BPS, 10)),          // the ladder spans [half, half + depth]
+    volMult: Math.max(0, num(env.QUOTE_VOL_MULT, 1)),             // half >= volMult x expected move over the horizon
+    volHorizonS: Math.max(0.05, num(env.QUOTE_VOL_HORIZON_S, 1)),
+    spreadMult: Math.max(0, num(env.QUOTE_SPREAD_MULT, 0.25)),    // half >= spreadMult x Paradex API spread
+    modeBase: clamp(num(env.QUOTE_MODE_BASE, 0.5), 0, 1),         // where each side's peak sits with no lean
+    invGain: Math.max(0, num(env.QUOTE_INV_GAIN, 1)),             // how hard inventory pulls the lean
+    requoteTolBps: Math.max(0, num(env.QUOTE_REQUOTE_TOL_BPS, 1)), // a resting order this close to its target stays
+    fastBps: Math.max(0.1, num(env.QUOTE_FAST_CANCEL_BPS, 2)),    // Binance moves this much...
+    fastMs: Math.max(10, num(env.QUOTE_FAST_WINDOW_MS, 200)),     // ...within this long: pull the side in the way
+    cooldownMs: Math.max(0, num(env.QUOTE_COOLDOWN_MS, 1000)),    // and keep it pulled this long
+    hangEdgeBps: Math.max(0, num(env.QUOTE_HANG_EDGE_BPS, 0)),    // exit = the paired quote's price (2 x half past the fill) + this
+    hangMaxMs: Math.max(1000, num(env.QUOTE_HANG_MAX_S, 300) * 1000),
+    hangMaxBps: Math.max(1, num(env.QUOTE_HANG_MAX_BPS, 30)),     // an exit further than this from the centre is dropped
+    hangFastCancel: env.QUOTE_HANG_FAST_CANCEL === 'on',          // "on" = a fast cancel pulls exits too (default: exits stay)
+    premiumTauMs: Math.max(1000, num(env.QUOTE_PREMIUM_TAU_S, 60) * 1000),
+    makerFeeBps: num(env.QUOTE_MAKER_FEE_BPS, 0.5),               // Pro maker fee, for the paper PnL
+  };
+}
+
+// ---- Centre ---------------------------------------------------------------------------------------
+// Paradex's premium over the Binance reference, smoothed over about a minute: the reference moves first
+// (Binance leads by ~100-200 ms), the premium puts the centre on Paradex's own price level.
+export class Premium {
+  constructor(tauMs = 60_000) { this.tauMs = tauMs; this.v = null; this.at = null; }
+  update(t, paradexPx, refPx) {
+    if (!(paradexPx > 0 && refPx > 0)) return this.v;
+    const p = paradexPx / refPx - 1;
+    if (this.v == null) { this.v = p; this.at = t; return p; }
+    const w = 1 - Math.exp(-Math.max(0, t - this.at) / this.tauMs);
+    this.v += w * (p - this.v); this.at = t;
+    return this.v;
+  }
+}
+
+// The centre price. m: { reference: { price }, apiVamp, retailMid, retailVamp }. Null = cannot quote.
+export function centre(cfg, m, premium) {
+  if (cfg.fair === 'api-vamp') return m.apiVamp > 0 ? { price: m.apiVamp, src: 'api-vamp' } : null;
+  if (cfg.fair === 'retail-vamp') return m.retailVamp > 0 ? { price: m.retailVamp, src: 'retail-vamp' } : null;
+  const ref = m.reference?.price;
+  if (!(ref > 0) || premium?.v == null) return null;
+  return { price: ref * (1 + premium.v), src: `reference (${m.reference.src})`, premiumBps: premium.v * 10_000 };
+}
+
+// ---- Volatility -----------------------------------------------------------------------------------
+// Exponentially weighted variance of the centre's moves, sampled every tick, as bp per sqrt(second).
+export class Volatility {
+  constructor({ halfLifeMs = 60_000, floorBps = 0.2 } = {}) { Object.assign(this, { halfLifeMs, floorBps }); this.var = null; this.last = null; }
+  update(t, px) {
+    if (!(px > 0)) return;
+    if (this.last && t > this.last.t) {
+      const dt = (t - this.last.t) / 1000, r = Math.log(px / this.last.px) * 10_000;
+      const inst = (r * r) / dt;                                   // bp^2 per second
+      const w = 1 - Math.pow(0.5, (t - this.last.t) / this.halfLifeMs);
+      this.var = this.var == null ? inst : this.var + w * (inst - this.var);
+    }
+    if (!this.last || t > this.last.t) this.last = { t, px };
+  }
+  sigma1s() { return this.var == null ? null : Math.max(this.floorBps, Math.sqrt(this.var)); }
+}
+
+// How far the nearest level sits from the centre (half, bp) and how deep the ladder goes.
+export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1 }) {
+  const parts = {
+    floor: cfg.minHalfBps,
+    vol: sigma1sBps != null ? cfg.volMult * sigma1sBps * Math.sqrt(cfg.volHorizonS) : 0,
+    spread: apiSpreadBps != null ? cfg.spreadMult * apiSpreadBps : 0,
+  };
+  const why = Object.entries(parts).sort((x, y) => y[1] - x[1])[0][0];
+  const half = Math.max(parts.floor, parts.vol, parts.spread) * widen;
+  return { halfBps: half, depthBps: cfg.depthBps * widen, why, parts };
+}
+
+// ---- Lean (ω plus inventory skew) -----------------------------------------------------------------
+// x = position / MAX_POSITION. Long beyond q* -> lean negative (asks closer: sell); short -> positive.
+export function lean({ omega = 0, qstar = 0, x = 0, invGain = 1 }) {
+  return clamp(omega + invGain * (qstar - x), -1, 1);
+}
+
+// Mode of each side from the lean: +1 puts the bid peak at the nearest level and the ask peak at the
+// farthest; 0 leaves both at modeBase.
+export function sideModes(L, modeBase = 0.5) {
+  return { bid: clamp(modeBase * (1 - L), 0, 1), ask: clamp(modeBase * (1 + L), 0, 1) };
+}
+
+// ---- Ladder -------------------------------------------------------------------------------------
+const floorTick = (p, tick) => Math.floor(p / tick + 1e-9) * tick;
+const ceilTick = (p, tick) => Math.ceil(p / tick - 1e-9) * tick;
+const roundPx = (p, tick) => Number(p.toFixed(Math.max(0, Math.ceil(-Math.log10(tick)) + 1)));
+
+// n prices for one side, nearest first, evenly spread in bp over [half, half + depth], on the tick grid,
+// never crossing Paradex's best price on the other side (so each would rest as post-only).
+export function ladderPrices({ side, centre: c, halfBps, depthBps, levels, tick, bestBid, bestAsk }) {
+  const out = [];
+  for (let i = 0; i < levels; i++) {
+    const d = (halfBps + (levels > 1 ? (depthBps * i) / (levels - 1) : 0)) / 10_000;
+    let p = side === 'BUY' ? floorTick(c * (1 - d), tick) : ceilTick(c * (1 + d), tick);
+    if (side === 'BUY' && bestAsk > 0) p = Math.min(p, floorTick(bestAsk - tick, tick));
+    if (side === 'SELL' && bestBid > 0) p = Math.max(p, ceilTick(bestBid + tick, tick));
+    p = roundPx(p, tick);
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+// What we want resting, both sides. s: { centre, halfBps, depthBps, bestBid, bestAsk, position, hanging, inflight,
+// params: { qstar, omega, kappa, sizeMult }, block: { BUY, SELL } (fast-cancel cooldowns) }.
+// The lots on each side never exceed what keeps |position| <= MAX_POSITION if all of them filled.
+export function quoteBook(cfg, s) {
+  const p = s.params, x = cfg.maxPosition > 0 ? s.position / cfg.maxPosition : 0;
+  const L = lean({ omega: p.omega, qstar: p.qstar, x, invGain: cfg.invGain });
+  const modes = sideModes(L, cfg.modeBase);
+  const hangBuy = (s.hanging || []).filter((o) => o.side === 'BUY').reduce((a, o) => a + o.size, 0);
+  const hangSell = (s.hanging || []).filter((o) => o.side === 'SELL').reduce((a, o) => a + o.size, 0);
+  // Orders whose cancel is on its way can still fill: they count against the room until it lands.
+  const inflight = (side) => (s.inflight || []).filter((o) => o.side === side).reduce((a, o) => a + o.remaining, 0);
+  const room = {
+    BUY: Math.min(cfg.sideMax * (p.sizeMult ?? 1), cfg.maxPosition - s.position) - hangBuy - inflight('BUY'),
+    SELL: Math.min(cfg.sideMax * (p.sizeMult ?? 1), cfg.maxPosition + s.position) - hangSell - inflight('SELL'),
+  };
+  const orders = [];
+  for (const side of ['BUY', 'SELL']) {
+    if (s.block?.[side]) continue;
+    const lots = Math.floor(Math.max(0, room[side]) / cfg.lot + 1e-9);
+    if (!lots) continue;
+    const prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
+    const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: p.kappa, lots });
+    prices.forEach((price, i) => { if (per[i]) orders.push({ side, price, size: Number((per[i] * cfg.lot).toFixed(8)), level: i, role: 'ladder' }); });
+  }
+  return { orders, lean: L, modes, room };
+}
+
+// ---- Diff ---------------------------------------------------------------------------------------
+// resting / desired: [{ side, price, size, ... }]. A resting order stays when a desired one on the same
+// side has the same size and a price within tolBps (it keeps its queue place); everything else that is
+// resting is cancelled and everything else desired is placed.
+export function diffOrders(resting, desired, { tolBps = 1, centre: c } = {}) {
+  const keep = [], cancel = [], used = new Set();
+  for (const r of resting) {
+    let best = -1, bestD = Infinity;
+    desired.forEach((d, j) => {
+      if (used.has(j) || d.side !== r.side || Math.abs(d.size - r.size) > 1e-12) return;
+      const dist = Math.abs(d.price - r.price);
+      if (dist < bestD) { bestD = dist; best = j; }
+    });
+    const ref = c || r.price;
+    if (best >= 0 && (bestD / ref) * 10_000 <= tolBps + 1e-9) { used.add(best); keep.push(r); } else cancel.push(r);
+  }
+  const place = desired.filter((_, j) => !used.has(j));
+  return { keep, cancel, place };
+}

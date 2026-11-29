@@ -88,6 +88,8 @@ export class Observer {
     if (this.minute != null && m !== this.minute) this.flush();
     this.minute = m;
     if (this.feed.bbo || this.feed.binance) this.rows.push(this.feed.snapshot(t0));
+    // Step 2 (PR #60): the shadow quoting loop (maker.js), when QUOTING = "shadow". Paper orders only.
+    if (this.onTick) { try { this.onTick(t); } catch (e) { console.log(JSON.stringify({ event: 'maker.tick_failed', error: String(e.message || e) })); } }
   }
 
   flush() {

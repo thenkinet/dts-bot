@@ -42,6 +42,29 @@ PERP_RELAY_SLOT = "auto"          # Binance perp through the dts-probe container
                                  # Tokyo by itself after every restart; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
                                  # Read-only, public data, no key.
 
+# Step 2 (PR #60): quoting on the contract's defaults (src/maker.js), SHADOW ONLY. "shadow" = the engine works
+# out the quotes it would place every 100 ms and keeps them on a paper order book (paper fills from real
+# Paradex trades); /quotes in Telegram shows them. Nothing is ever sent to Paradex: this code has no order path.
+# Anything but "shadow" = off.
+QUOTING = "shadow"
+QUOTE_FAIR = "reference"         # centre of the quotes: "reference" = Binance perp (spot + last gap when the relay is down)
+                                 # plus Paradex's own premium, smoothed ~1 min; or "api-vamp" / "retail-vamp". Not decided yet.
+QUOTE_LEVELS = "5"               # price levels per side
+QUOTE_LOT = "0.0002"             # one paper order (~$18; Paradex minimum $10). With MAX_POSITION 0.0004: at most 2 per side
+QUOTE_TICK = "0.1"               # Paradex BTC-USD-PERP price tick (check with /check)
+QUOTE_MIN_HALF_BPS = "3"         # nearest level at least 3 bp from the centre...
+QUOTE_VOL_MULT = "1"             # ...or 1x the expected 1-second move...
+QUOTE_SPREAD_MULT = "0.25"       # ...or 1/4 of Paradex's API spread, whichever is widest
+QUOTE_DEPTH_BPS = "10"           # the ladder goes 10 bp further out
+QUOTE_INV_GAIN = "1"             # inventory skew: at full MAX_POSITION long, quotes lean fully to sell
+QUOTE_FAST_CANCEL_BPS = "2"      # Binance moving 2 bp...
+QUOTE_FAST_WINDOW_MS = "200"     # ...within 200 ms pulls the side in the way (bids on a drop, asks on a rise)...
+QUOTE_COOLDOWN_MS = "1000"       # ...for 1 s
+QUOTE_HANG_EDGE_BPS = "0"        # after a fill, an exit rests where the opposite quote was (2 x the half-width past the fill), + this...
+QUOTE_HANG_MAX_S = "300"         # ...for up to 5 min...
+QUOTE_HANG_MAX_BPS = "30"        # ...or until it is 30 bp from the centre
+QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fewer fills picked off by fast traders)
+
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
 LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses
 

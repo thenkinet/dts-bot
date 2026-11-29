@@ -84,6 +84,10 @@ export class Feed {
     this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
     this.counts = {};       // messages per feed
     this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
+    // Step 2 (PR #60): the quoting loop hears each new Paradex trade and each new Binance price at once,
+    // instead of waiting for the next 100 ms tick (fast cancels, paper fills).
+    this.tradeListeners = new Set();   // fn(trade) with trade = { t, at, px, sz, side, id }
+    this.refListeners = new Set();     // fn(at) after each Binance spot or perp best bid/ask
     this.spreads = new SpreadLog();
     this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age() };
     // Price series for lead-lag: one point per change, our arrival time.
@@ -118,7 +122,10 @@ export class Feed {
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
     } else if (family === 'trades') {
       const tr = this.trades.onTrade(d, at);
-      if (tr) { this.tradesKept = (this.tradesKept || 0) + 1; this.age.trades.add(at - tr.t); }
+      if (tr) {
+        this.tradesKept = (this.tradesKept || 0) + 1; this.age.trades.add(at - tr.t);
+        for (const fn of this.tradeListeners) { try { fn(tr); } catch { /* a listener never breaks the feed */ } }
+      }
     } else if (family === 'markets_summary') {
       this.summary = { mark: Number(d.mark_price), index: Number(d.underlying_price), last: Number(d.last_traded_price), funding: Number(d.funding_rate), t: Number(d.created_at) || null, at };
     } else if (family === 'orders') {
@@ -152,6 +159,7 @@ export class Feed {
       this.binance = { bid: e.bid, ask: e.ask, at: e.at };
       const usd = this.binanceUsd();
       if (usd) this.series.binance.push(e.at, usd);
+      this.tellRef(e.at);
     } else if (e.kind === 'bbo' && e.symbol.startsWith('USDC')) {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
@@ -164,8 +172,11 @@ export class Feed {
       const usd = this.binancePerpUsd();
       if (usd) this.series.binancePerp.push(e.at, usd);
       this.trackBasis(e.at);
+      this.tellRef(e.at);
     }
   }
+
+  tellRef(at) { for (const fn of this.refListeners) { try { fn(at); } catch { /* a listener never breaks the feed */ } } }
 
   // PR #59: the perp-spot gap, smoothed over about a minute while both are fresh, so that when the
   // relay is down the spot price can stand in for the perp without a jump of a few bp.
@@ -230,7 +241,7 @@ export class Feed {
     const rb = this.lobRetail.receivedAt != null ? this.lobRetail.best() : null;
     const rv = this.lobRetail.receivedAt != null ? this.lobRetail.vamp({ depthUsd: this.depthUsd }) : null;
     return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail),
-      r(rb?.bid), r(rb?.ask), r(rv?.fair)];
+      r(rb?.bid), r(rb?.ask), r(rv?.fair), r(this.binancePerpUsd())];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -263,4 +274,6 @@ export class Feed {
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp', 'perpUsd'];
+// perpUsd (PR #60): the Binance perp mid in USD, so exported rows can be replayed through step 2's quoting
+// with the same reference the engine uses live. Older rows have no such column (exported empty).
