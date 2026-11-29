@@ -123,6 +123,9 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      engine and a new HALT flag; the new flag **starts paused**, so nothing trades until `/resume`. The old
      engine drops its trading state, keeps its saved H1 rows for `H1_KEEP_DAYS` (read them with
      `/h1/export?region=<old region>`), then clears itself. Change it only when flat.
+   - A hint lands each new object in one of a few data centres (for `apac-ne`: Tokyo, Osaka or Seoul).
+     `/placeprobe` (Telegram, read-only) tries 4 slots per hint and shows where each landed; `ENGINE_SLOT` and
+     `CONTROL_SLOT` adopt one. Old engine data: `/h1/export?region=<old>&slot=<old slot, if any>`.
    - `/latencytest` explains the real-order latency test; `/latencytest go [n]` runs it (5 cycles by default, at
      most 10). Each cycle: one post-only BUY at the minimum size, 10% below the best bid so it cannot fill; timed
      from sending to Paradex's REST answer, to our orders feed seeing it, to it resting (OPEN); then cancelled and
