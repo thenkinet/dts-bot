@@ -93,5 +93,44 @@ await t('WEBHOOKS off: /alert, /tick and /signal are refused (503) and never rea
   assert.equal(on.status, 403, 'on: the usual checks apply');
 });
 
+await t('/placeprobe on an engine or a pause flag: answers where it is, writes one marker, no alarm, no pause state', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u) => (String(u).includes('cdn-cgi/trace') ? new Response('colo=NRT\nloc=JP\n') : Response.json({ server_time: String(Date.now()) }));
+  try {
+    const es = fakeStorage();
+    const e = new Engine({ storage: es, id: { toString: () => 'p' } }, { PARADEX_ENV: 'prod' });
+    const j = await (await e.fetch(new Request('https://engine/placeprobe'))).json();
+    assert.equal(j.where, 'NRT (JP)'); assert.ok(j.rttMin >= 0);
+    assert.deepEqual([...es.m.keys()], ['probedAt']); assert.equal(es.alarm(), null, 'no minute loop started');
+    const cs = fakeStorage();
+    const c = new Control({ storage: cs }, { PARADEX_ENV: 'prod' });
+    assert.equal((await (await c.fetch(new Request('https://control/placeprobe'))).json()).where, 'NRT (JP)');
+    assert.deepEqual([...cs.m.keys()], ['probedAt'], 'no pause state yet');
+    assert.match((await (await c.fetch(new Request('https://control/'))).json()).halted.by, /starts paused/, 'adopted later, it still starts paused');
+  } finally { globalThis.fetch = realFetch; }
+});
+
+await t('Telegram /placeprobe asks 2 hints x 4 slots of each kind, with the names the bot would use; slots set the live names', async () => {
+  const asked = [];
+  const kind = (k) => ({ idFromName: (n) => n, get: (id, opts) => ({ fetch: async () => { asked.push([k, id, opts.locationHint]); return Response.json({ where: id.endsWith('~3') && opts.locationHint === 'apac-ne' ? 'NRT (JP)' : 'ICN (KR)', rttMin: id.endsWith('~3') ? 3 : 40 }); } }) });
+  const ADMIN = 'a'.repeat(20);
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${ADMIN}`));
+  const secret = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, i) => { if (String(u).endsWith('/sendMessage')) sent.push(JSON.parse(i.body).text); return Response.json({ ok: true, result: true }); };
+  try {
+    const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2', ENGINE: kind('engine'), CONTROL: kind('control') };
+    await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: JSON.stringify({ message: { text: '/placeprobe', chat: { id: 1 }, from: { id: 2 } } }) }), env);
+    const probes = asked.filter(([, id]) => /~\d$/.test(id));
+    assert.equal(probes.length, 16);
+    assert.ok(probes.some(([k, id, h]) => k === 'engine' && id === 'BTC-USD-PERP@apac-ne~3' && h === 'apac-ne'));
+    assert.ok(probes.some(([k, id, h]) => k === 'control' && id === 'account@apac~1' && h === 'apac'));
+    const text = sent.find((x) => /Where would a new engine land/.test(x));
+    assert.match(text, /Best engine: apac-ne slot 3, NRT \(JP\), 3 ms\. Pause flag in the same place: apac-ne slot 3\./);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 console.log(fails ? `\n${fails} FAILED` : '\nall region tests passed');
 process.exit(fails ? 1 : 0);

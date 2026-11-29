@@ -207,6 +207,24 @@ export function placeLabel(s) {
   return colo ? `${colo}${loc ? ` (${loc})` : ''}` : null;
 }
 
+// /placeprobe's answer: one line per probe object, the best slots first. Read-only.
+export function describePlaceProbe(rows, { region, engineSlot, controlSlot } = {}) {
+  const ms = (x) => (x == null ? '?' : String(Math.round(x)));
+  const line = (r) => `${r.kind.padEnd(11)}${`${r.hint} ~${r.slot}`.padEnd(11)}${(r.where || (r.error ? 'error' : '?')).padEnd(10)}${r.kind === 'engine' ? `${ms(r.rttMin)} ms to Paradex` : ''}`;
+  const engines = rows.filter((r) => r.kind === 'engine').sort((a, b) => (a.rttMin ?? 1e9) - (b.rttMin ?? 1e9));
+  const flags = rows.filter((r) => r.kind !== 'engine');
+  const bestE = engines.find((r) => r.where);
+  const sameColo = bestE ? flags.find((f) => f.where && f.where.slice(0, 3) === bestE.where.slice(0, 3)) : null;
+  return [
+    `Where would a new engine land? (read-only; now: ENGINE_REGION ${region || '-'}, slot ${engineSlot || '-'}, pause-flag slot ${controlSlot || '-'})`,
+    'kind       hint/slot  place     round trip (best of 5)',
+    ...engines.map(line),
+    ...flags.map(line),
+    bestE ? `Best engine: ${bestE.hint} slot ${bestE.slot}, ${bestE.where}, ${ms(bestE.rttMin)} ms.${sameColo ? ` Pause flag in the same place: ${sameColo.hint} slot ${sameColo.slot}.` : ' No pause flag landed there.'}` : 'No probe answered.',
+    'Moving there is a separate PR, done while flat (the new pause flag starts paused).',
+  ].join('\n');
+}
+
 // ctrl: Engine.controlPing() (reads of the pause flag, and where the engine and the Control object live).
 export function describeLatency(st, ping, ctrl) {
   if (!ping) return [];
