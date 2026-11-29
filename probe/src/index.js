@@ -59,7 +59,7 @@ export async function runProbe(env, fetchFn = (u, i) => fetch(u, i)) {
   const worker = route(fetchFn);
   const gateway = env.EGRESS ? route((u, i) => env.EGRESS.fetch(u, i)).catch((e) => ({ error: short(e.message || e) })) : Promise.resolve({ off: 'no EGRESS binding' });
   const container = env.BOX
-    ? env.BOX.getByName('probe').fetch('http://container/probe').then(async (r) => (r.ok ? r.json() : { error: `HTTP ${r.status} ${short(await r.text())}` })).catch((e) => ({ error: short(e.message || e) }))
+    ? env.BOX.getByName('probe-apac', { locationHint: 'apac-ne' }).fetch('http://container/probe').then(async (r) => (r.ok ? r.json() : { error: `HTTP ${r.status} ${short(await r.text())}` })).catch((e) => ({ error: short(e.message || e) }))
     : Promise.resolve({ off: 'no BOX binding' });
   let where = null;
   try { where = (await (await fetchFn('https://www.cloudflare.com/cdn-cgi/trace')).text()).split('\n').filter((l) => /^colo=/.test(l)).join(' '); } catch { /* optional */ }
@@ -72,6 +72,8 @@ export function describe(r) {
     const p = r[name] || {};
     L.push('', `== ${name} ==`);
     if (p.off || p.error) { L.push(`  ${p.off ? `off (${p.off})` : `FAILED ${p.error}`}`); continue; }
+    if (p.where) L.push(`  runs near: ${p.where}`);
+    if (p.clock) L.push(`  clock vs Binance: ${p.clock.offsetMs > 0 ? '+' : ''}${p.clock.offsetMs} ms (± ${p.clock.errMs} ms), round trip ${p.clock.rttMs} ms`);
     for (const [k, v] of Object.entries(p.ip || {})) L.push(`  IP ${k}: ${v.error ? `FAILED ${v.error}` : v.json ? `${v.json.ip || '?'} ${v.json.country_iso || v.json.country || ''} ${v.json.asn_org || v.json.org || ''}`.trim() : `HTTP ${v.status} ${v.body || ''}`}`);
     for (const [k, v] of Object.entries(p.binance || {})) {
       if (v.error) { L.push(`  ${k}: FAILED ${v.error}`); continue; }
@@ -80,7 +82,7 @@ export function describe(r) {
       L.push(`  ${k}: ${v.status} ${v.ms} ms${layer ? ` [${layer}]` : ''}${ok}`);
     }
     const w = p.perpWs || {};
-    L.push(`  perp stream: ${w.ok ? `OK, ${w.messages} msgs in 3 s, data ${w.ageMs ?? '?'} ms old on arrival` : w.error ? `FAILED ${w.error}` : `HTTP ${w.status ?? '?'} ${w.body || 'connected, no data'}`}`);
+    L.push(`  perp stream: ${w.ok ? `OK, ${w.messages} msgs in 3 s, data ${w.ageMs ?? '?'} ms old on arrival${w.ageFixedMs != null ? ` (${w.ageFixedMs} ms after the clock fix)` : ''}` : w.error ? `FAILED ${w.error}` : `HTTP ${w.status ?? '?'} ${w.body || 'connected, no data'}`}`);
   }
   return L.join('\n');
 }
