@@ -20,11 +20,9 @@ class_name = "ProbeBox"
 tag = "v1"
 new_sqlite_classes = ["ProbeBox"]
 
-# Route 3: out through Cloudflare Gateway (needs the Zero Trust steps already done on 2026-11-29).
-[[vpc_networks]]
-binding = "EGRESS"
-network_id = "cf1:network"
-remote = true
+# Route 3 (Gateway, Workers VPC binding EGRESS) is off for now: the build's API token is not
+# allowed to create VPC bindings ("credentials are not authorized for the requested VPC resource").
+# It comes back once that token has the Workers VPC permission.
 
 [observability]
 enabled = true
