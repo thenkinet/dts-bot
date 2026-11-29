@@ -35,6 +35,7 @@ src/socket.js           one outbound WebSocket that reconnects by itself; every 
 src/feed.js             the market in memory: book, best prices, mark, Binance, our orders; fair price; price series
 src/lob.js              order book and the fair price (VAMP), our own orders left out
 src/trades.js           Paradex trades, every one, saved per minute
+src/sbe.js              Paradex's binary format (SBE): best bid/ask, book, trades, market summary -> plain objects
 src/oms.js              our orders and fills as Paradex reports them (read-only: no order method at all)
 src/leadlag.js          who leads, by cross-correlation on a 5 ms grid
 test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
@@ -211,8 +212,9 @@ averaged, after taking our own resting orders out of the book. Lead-lag correlat
 records the fair price and Binance spot at that moment (`h1` field), next to the tool's Binance close.
 
 Limits: Paradex's book channel is sent at most every 50 ms, so the fair price moves on a 50 ms grid; the
-best bid/ask channel is sent on every change and is the one used for timing. Public channels are asked
-for as JSON (Paradex also offers a binary format, SBE, a later speed-up).
+best bid/ask channel is sent on every change and is the one used for timing. Paradex sends public
+channels only in its binary format (SBE, schema 1; a plain JSON connection is refused with 40301), so
+`src/sbe.js` decodes them into the JSON shape; private channels (our orders, fills) stay JSON.
 
 ## 7. Acceptance tests on the testnet (Quant 2)
 
