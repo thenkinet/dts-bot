@@ -13,7 +13,7 @@
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
-//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry)
+//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -25,7 +25,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
-import { Observer, h1Config, describeFeed, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
+import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
 
 // ---------- small helpers ----------
@@ -54,6 +54,9 @@ const MAX_ALERT_AGE_MS = 30_000;
 export class Control extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
+    // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
+    // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
+    if (url.pathname === '/placeprobe') return Response.json(await placeProbe(this.ctx.storage, this.env));
     if (!(await this.ctx.storage.get('createdAt'))) {
       await this.ctx.storage.put({ createdAt: Date.now(), halted: { at: Date.now(), by: 'new pause flag (starts paused)' } });
     }
@@ -146,6 +149,9 @@ export class Engine extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const st = this.ctx.storage;
+    // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
+    // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
+    if (url.pathname === '/placeprobe') return Response.json(await placeProbe(this.ctx.storage, this.env));
     // Any contact starts the minute loop (reconcile, disaster stop, samples) if it is not running:
     // a new engine starts it at its first /status or /spread, not only at its first signal.
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + 1000);
@@ -576,13 +582,41 @@ export class Engine extends DurableObject {
 // The engine lives where ENGINE_REGION says (a Cloudflare location hint, e.g. "apac" for Asia,
 // close to Paradex). A Durable Object never moves: a new region means a new engine, created empty,
 // and the old one retires itself at its next alarm (see Engine.alarm). Change it only when flat.
-const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}`;
+// ENGINE_SLOT / CONTROL_SLOT (optional) pick one of several objects with the same hint: a location hint
+// lands each new object in one of a few data centres, so /placeprobe tries slots and we adopt the best.
+const slot = (v) => (v && /^[0-9]{1,2}$/.test(String(v)) ? `~${v}` : '');
+const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.ENGINE_SLOT)}`;
 const engineId = (env) => env.ENGINE.idFromName(engineName(env));
 const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 
 // The pause flag sits in the engine's region: one per account and region, created there by the hint.
 // The first one (before PR #40) was named "account", with no hint, and sat in London.
-const controlName = (env) => `account${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}`;
+const controlName = (env) => `account${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
+
+// One probe answer, from inside a Durable Object.
+async function placeProbe(storage, env) {
+  if (!(await storage.get('probedAt'))) await storage.put('probedAt', Date.now());
+  const where = placeLabel(await whereAmI());
+  const p = await pingParadex(BASES[env.PARADEX_ENV] || BASES.prod, { n: 5, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
+  return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null };
+}
+export const PROBE_HINTS = ['apac-ne', 'apac'];
+export const PROBE_SLOTS = [1, 2, 3, 4];
+// Asks probe objects of both kinds (engine, pause flag), for each hint and slot, where they landed.
+// The names are the ones the bot would use with ENGINE_REGION = hint and ENGINE_SLOT / CONTROL_SLOT = slot.
+async function placeProbeAll(env) {
+  const jobs = [];
+  for (const hint of PROBE_HINTS) {
+    for (const k of PROBE_SLOTS) {
+      const e = { ...env, ENGINE_REGION: hint, ENGINE_SLOT: String(k), CONTROL_SLOT: String(k) };
+      jobs.push(env.ENGINE.get(env.ENGINE.idFromName(engineName(e)), { locationHint: hint }).fetch('https://engine/placeprobe')
+        .then((r) => r.json()).then((j) => ({ kind: 'engine', hint, slot: k, ...j })).catch((x) => ({ kind: 'engine', hint, slot: k, error: String(x.message || x) })));
+      jobs.push(env.CONTROL.get(env.CONTROL.idFromName(controlName(e)), { locationHint: hint }).fetch('https://control/placeprobe')
+        .then((r) => r.json()).then((j) => ({ kind: 'pause flag', hint, slot: k, ...j })).catch((x) => ({ kind: 'pause flag', hint, slot: k, error: String(x.message || x) })));
+    }
+  }
+  return Promise.all(jobs);
+}
 const control = (env) => env.CONTROL.get(env.CONTROL.idFromName(controlName(env)), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 const controlCall = async (env, path) => (await control(env).fetch(`https://control${path}`)).json();
 
@@ -655,6 +689,7 @@ const COMMANDS = [
   { command: 'killall', description: 'Halt and cancel every order' },
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
+  { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
@@ -984,6 +1019,10 @@ export default {
               + (r.orders.some((o) => o.skipped) ? `\n${r.orders.filter((o) => o.skipped).map((o) => `${o.market}: ${o.skipped}`).join('\n')}` : ''));
         }
         if (cmd === '/resume') { await controlCall(env, '/resume'); await telegram(env, 'Resumed: halt flag cleared.'); }
+        if (cmd === '/placeprobe') {
+          const rows = await placeProbeAll(env);
+          await telegram(env, `<pre>${esc(describePlaceProbe(rows, { region: env.ENGINE_REGION, engineSlot: env.ENGINE_SLOT, controlSlot: env.CONTROL_SLOT }))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
         if (cmd === '/latencytest') {
           // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
           const args = (msg.text || '').trim().toLowerCase().split(/\s+/).slice(1);
