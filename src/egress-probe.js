@@ -24,6 +24,34 @@ export const OTHER_PERPS = {
   'Bybit BTCUSDT perp': { url: 'https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT', price: (j) => Number(j?.result?.list?.[0]?.lastPrice) },
   'OKX BTC-USDT-SWAP': { url: 'https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT-SWAP', price: (j) => Number(j?.data?.[0]?.last) },
 };
+// PR #48: who do we really look like, and which layer refuses us? Several independent "what is my
+// IP" services (the Cloudflare trace's loc may not be our address's country at all), then the same
+// tiny public request to many Binance hosts, keeping the headers that name the refusing layer
+// (server, x-cache, x-amz-cf-pop: Amazon CloudFront in front of Binance).
+export const IP_ECHO = {
+  ipify: { url: 'https://api.ipify.org?format=json', read: (j) => ({ ip: j.ip }) },
+  'ifconfig.co': { url: 'https://ifconfig.co/json', read: (j) => ({ ip: j.ip, country: j.country_iso, asn: j.asn_org || j.asn }) },
+  'ipinfo.io': { url: 'https://ipinfo.io/json', read: (j) => ({ ip: j.ip, country: j.country, asn: j.org, ...(j.bogon ? { bogon: true } : {}) }) },
+  'ipapi.co': { url: 'https://ipapi.co/json/', read: (j) => ({ ip: j.ip, country: j.country_code, asn: j.org }) },
+  'country.is': { url: 'https://api.country.is/', read: (j) => ({ ip: j.ip, country: j.country }) },
+};
+// One public, keyless request per host. Hosts that may not exist are kept: "no such host" is an answer.
+export const BINANCE_HOSTS = {
+  'fapi (perp REST)': 'https://fapi.binance.com/fapi/v1/time',
+  'fapi1': 'https://fapi1.binance.com/fapi/v1/time',
+  'fapi2': 'https://fapi2.binance.com/fapi/v1/time',
+  'dapi (coin-M)': 'https://dapi.binance.com/dapi/v1/time',
+  'demo-fapi (testnet)': 'https://demo-fapi.binance.com/fapi/v1/time',
+  'fstream (perp WS host, plain GET)': 'https://fstream.binance.com/',
+  'ws-fapi (perp WS API host, plain GET)': 'https://ws-fapi.binance.com/',
+  'api (spot REST)': 'https://api.binance.com/api/v3/time',
+  'api1': 'https://api1.binance.com/api/v3/time',
+  'api-gcp': 'https://api-gcp.binance.com/api/v3/time',
+  'data-api.binance.vision': 'https://data-api.binance.vision/api/v3/time',
+  'www.binance.com': 'https://www.binance.com/fapi/v1/time',
+};
+const KEEP_HEADERS = ['server', 'x-cache', 'x-amz-cf-pop', 'via', 'content-type'];
+
 // Hyperliquid's live best bid/ask, listened to for a few seconds.
 export const HYPERLIQUID_WS = 'https://api.hyperliquid.xyz/ws';
 export const LISTEN_MS = 5000;
@@ -110,17 +138,44 @@ function hyperliquidWs(fetchFn, now, ms) {
   });
 }
 
+// Each "what is my IP" service: the address and country it sees.
+async function ipEcho(fetchFn, now) {
+  const rows = await Promise.all(Object.entries(IP_ECHO).map(async ([n, e]) => {
+    const r = await timed(fetchFn, e.url, { headers: { accept: 'application/json' } }, now);
+    if (r.error) return [n, { error: r.error }];
+    if (!r.json) return [n, { status: r.status, reply: short(r.text, 60) }];
+    try { return [n, { status: r.status, ...e.read(r.json) }]; } catch { return [n, { status: r.status, reply: short(r.text, 60) }]; }
+  }));
+  return Object.fromEntries(rows);
+}
+
+// Each Binance host: status, the headers that name the layer, the first words of the body.
+async function binanceHosts(fetchFn, now) {
+  const rows = await Promise.all(Object.entries(BINANCE_HOSTS).map(async ([n, url]) => {
+    const t0 = now();
+    try {
+      const r = await fetchFn(url);
+      const text = await r.text();
+      const headers = Object.fromEntries(KEEP_HEADERS.map((h) => [h, r.headers.get(h)]).filter(([, v]) => v));
+      return [n, { status: r.status, ms: now() - t0, headers, body: short(text.replace(/<[^>]+>/g, ' '), 90) }];
+    } catch (e) { return [n, { error: short(e.message || e, 90) }]; }
+  }));
+  return Object.fromEntries(rows);
+}
+
 // The whole check. env.EGRESS is the Gateway binding; without it, that path says how to add it.
 export async function egressProbe(env, { fetchFn = (u, i) => fetch(u, i), now = Date.now, listenMs = LISTEN_MS } = {}) {
   const egress = env?.EGRESS;
   const gatewayFetch = egress ? (u, i) => egress.fetch(u, i) : null;
-  const [normal, gateway, perps, hlWs] = await Promise.all([
+  const [normal, gateway, perps, hlWs, ips, hosts] = await Promise.all([
     pathReport(fetchFn, now, false),
     gatewayFetch ? pathReport(gatewayFetch, now, true).catch((e) => ({ error: short(e.message || e, 120) })) : Promise.resolve({ off: 'no EGRESS binding (Workers VPC, network_id "cf1:network")' }),
     otherPerps(fetchFn, now),
     hyperliquidWs(fetchFn, now, listenMs),
+    ipEcho(fetchFn, now),
+    binanceHosts(fetchFn, now),
   ]);
-  return { normal, gateway, otherPerps: perps, hyperliquidWs: hlWs };
+  return { normal, gateway, otherPerps: perps, hyperliquidWs: hlWs, ipEcho: ips, binanceHosts: hosts };
 }
 
 // Plain-text summary for Telegram and the browser.
@@ -146,6 +201,21 @@ export function describeEgress(r) {
   for (const [n, p] of Object.entries(perps)) L.push(`  ${n}: ${p.error ? `FAILED ${p.error}` : p.price ? `OK ${p.ms} ms, ${p.price}` : `HTTP ${p.status}${p.reply ? ` ${p.reply}` : ''}`}`);
   const h = r.engine?.hyperliquidWs ?? r.hyperliquidWs;
   if (h) L.push(`  Hyperliquid live bbo: ${h.ok ? `OK, ${h.messages} msgs, data ${h.ageMs ?? '?'} ms old on arrival` : h.error ? `FAILED ${h.error}` : `HTTP ${h.status}${h.reply ? ` ${h.reply}` : ''}`}`);
+  const ips = r.engine?.ipEcho ?? r.ipEcho;
+  if (ips) {
+    L.push('Our address, seen by:');
+    for (const [n, p] of Object.entries(ips)) L.push(`  ${n}: ${p.error ? `FAILED ${p.error}` : p.ip ? `${p.ip} ${p.country || '?'}${p.asn ? ` ${short(p.asn, 30)}` : ''}${p.bogon ? ' (bogon)' : ''}` : `HTTP ${p.status} ${p.reply || ''}`}`);
+  }
+  const hosts = r.engine?.binanceHosts ?? r.binanceHosts;
+  if (hosts) {
+    L.push('Binance hosts (status, layer, body):');
+    for (const [n, p] of Object.entries(hosts)) {
+      if (p.error) { L.push(`  ${n}: FAILED ${p.error}`); continue; }
+      const h = p.headers || {};
+      const layer = [h.server, h['x-cache'], h['x-amz-cf-pop']].filter(Boolean).join(', ');
+      L.push(`  ${n}: ${p.status}${layer ? ` [${layer}]` : ''}${p.status >= 400 && p.body ? ` ${short(p.body, 60)}` : ''}`);
+    }
+  }
   if (r.engineError) L.push(`Engine: FAILED ${r.engineError}`);
   return L.join('\n');
 }

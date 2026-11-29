@@ -68,4 +68,27 @@ await t('A Gateway path that throws is reported, the rest still answers', async 
   assert.match(describeEgress(r), /Binance perp REST: FAILED Gateway not set up/);
 });
 
+await t('PR #48: IP echo services and Binance hosts show the address, country and refusing layer', async () => {
+  const fn = async (url) => {
+    if (url.includes('ipify')) return Response.json({ ip: '104.28.1.2' });
+    if (url.includes('ifconfig.co')) return Response.json({ ip: '104.28.1.2', country_iso: 'JP', asn_org: 'CLOUDFLARENET' });
+    if (url.includes('ipinfo.io')) return new Response('rate limited', { status: 429 });
+    if (url.includes('fapi.binance.com')) return new Response('<html><h1>403 Forbidden</h1></html>', { status: 403, headers: { server: 'CloudFront', 'x-cache': 'Error from cloudfront', 'x-amz-cf-pop': 'NRT57-P1' } });
+    if (url.includes('fapi1.')) throw new Error('DNS lookup failed');
+    if (url.includes('api.binance.com')) return Response.json({ serverTime: 1 }, { headers: { server: 'nginx' } });
+    return new Response('?', { status: 404 });
+  };
+  const r = await egressProbe({}, { fetchFn: fn, listenMs: 10 });
+  assert.deepEqual(r.ipEcho['ifconfig.co'], { status: 200, ip: '104.28.1.2', country: 'JP', asn: 'CLOUDFLARENET' });
+  assert.equal(r.ipEcho['ipinfo.io'].status, 429);
+  assert.equal(r.binanceHosts['fapi (perp REST)'].status, 403);
+  assert.equal(r.binanceHosts['fapi (perp REST)'].headers['x-amz-cf-pop'], 'NRT57-P1');
+  assert.match(r.binanceHosts.fapi1.error, /DNS/);
+  const text = describeEgress(r);
+  assert.match(text, /ifconfig.co: 104.28.1.2 JP CLOUDFLARENET/);
+  assert.match(text, /fapi \(perp REST\): 403 \[CloudFront, Error from cloudfront, NRT57-P1\] 403 Forbidden/);
+  assert.match(text, /api \(spot REST\): 200 \[nginx\]/);
+  assert.ok(text.length < 3800, `fits one Telegram message (${text.length})`);
+});
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); } else console.log('\nall egress tests passed');
