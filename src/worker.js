@@ -1,6 +1,7 @@
 // DTS bot Worker. Routes:
 //   GET  /health     liveness, plus which secrets are set (names only, never values)
 //   GET  /probe      can Cloudflare reach Paradex and Binance, near the caller and from the engine? No key needed
+//   GET  /binance    can Cloudflare receive Binance's live streams (WebSocket), from the engine and near the caller? Read-only, no key
 //   GET  /setup      one-time page: links Telegram to this bot (asks for the admin token)
 //   GET  /check      the Paradex check: tiny orders far from the price, cancelled (header x-admin-token required)
 //   POST /alert      relays a TradingView/MMT test alert to Telegram (secret + fresh ts in the body)
@@ -8,7 +9,7 @@
 //   POST /signal     Track A: a directional signal {id, side: long|short|flat, price?, size?} for the Engine
 //   GET  /engine     the Engine's state: last report, target, queue (header x-admin-token required)
 //   POST /telegram   Telegram webhook, allowed chat only:
-//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
+//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -19,6 +20,7 @@ import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js'
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS,
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
+import { listenAll, describeBinance } from './binance-stream.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -116,6 +118,7 @@ export class Engine extends DurableObject {
       return Response.json({ recorded: true });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
+    if (url.pathname === '/binance') return Response.json(await binanceFromHere());
     if (url.pathname === '/latency') {
       const days = url.searchParams.get('range') === '7d' ? 7 : 1;
       const since = `${String(Date.now() - days * 86_400_000).padStart(15, '0')}`;
@@ -490,6 +493,7 @@ const COMMANDS = [
   { command: 'check', description: 'Check: tiny order far from the price, cancelled' },
   { command: 'spread', description: 'Paradex health: price vs mark, spread, speed (7d, full)' },
   { command: 'latency', description: 'Bar close to order, by module (7d, full)' },
+  { command: 'binance', description: 'Can Cloudflare receive Binance live? (read-only, ~10 s)' },
   { command: 'killall', description: 'Halt and cancel every order' },
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
@@ -572,12 +576,29 @@ const PROBE_URLS = {
   'Binance spot (data-api)': 'https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=BTCUSDT',
   'Binance spot (api)': 'https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT',
 };
-async function probeFromHere() {
-  const out = {};
+// Which Cloudflare data centre this code runs in, e.g. "colo=ICN loc=KR".
+async function whereAmI() {
   try {
     const tr = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace')).text();
-    out.location = tr.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' ');
-  } catch (e) { out.location = String(e.message || e); }
+    return tr.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' ');
+  } catch (e) { return String(e.message || e); }
+}
+// Binance's live streams, listened to from here (read-only).
+async function binanceFromHere() {
+  const [location, streams] = await Promise.all([whereAmI(), listenAll()]);
+  return { location, streams };
+}
+// Both places at once: the engine (Seoul, where it would matter) and the Worker near the caller.
+async function binanceBoth(env) {
+  const [here, eng] = await Promise.all([
+    binanceFromHere().catch((e) => ({ error: String(e.message || e) })),
+    engine(env).fetch('https://engine/binance').then((r) => r.json()).catch((e) => ({ error: String(e.message || e) })),
+  ]);
+  return { engine: eng, here };
+}
+async function probeFromHere() {
+  const out = {};
+  out.location = await whereAmI();
   for (const [name, u] of Object.entries(PROBE_URLS)) {
     const t0 = Date.now();
     try { const r = await fetch(u); await r.arrayBuffer(); out[name] = { status: r.status, ms: Date.now() - t0 }; }
@@ -629,6 +650,13 @@ export default {
       const out = { here: await probeFromHere() };
       try { out.engine = await (await engine(env).fetch('https://engine/probe')).json(); } catch (e) { out.engine = { error: String(e.message || e) }; }
       return Response.json(out);
+    }
+
+    if (url.pathname === '/binance') {
+      // Read-only: public Binance streams, no key. ?json=1 for the raw numbers.
+      const r = await binanceBoth(env);
+      if (url.searchParams.get('json')) return Response.json(r);
+      return new Response(describeBinance(r), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
 
     if (url.pathname === '/check') {
@@ -720,7 +748,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /killall, /flatten, /resume.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /killall, /flatten, /resume.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -744,6 +772,10 @@ export default {
           if (args.includes('full')) q.set('full', '1');
           const text = (await (await engine(env).fetch(`https://engine/latency${q.toString() ? `?${q}` : ''}`)).text()).slice(0, 3500);
           await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/binance') {
+          // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
+          await telegram(env, `<pre>${esc(describeBinance(await binanceBoth(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/status') {
           const s = await controlCall(env, '');
@@ -770,7 +802,10 @@ export default {
       // Side path timings: command in = Telegram's stamp (to the second) -> here; reply sent = our
       // answer, from receiving the command to Telegram accepting the reply. Never blocks the reply.
       const sendMs = Date.now() - inAt, inMs = Number(msg.date) > 0 ? Math.max(0, inAt - Number(msg.date) * 1000) : null;
-      try { await engine(env).fetch('https://engine/tg', { method: 'POST', body: JSON.stringify({ inMs, sendMs }) }); } catch { /* measurement only */ }
+      // /binance listens for 8 s on purpose: left out, so it does not skew the reply times.
+      if (cmd !== '/binance') {
+        try { await engine(env).fetch('https://engine/tg', { method: 'POST', body: JSON.stringify({ inMs, sendMs }) }); } catch { /* measurement only */ }
+      }
       return new Response('ok');
     }
 
