@@ -20,7 +20,6 @@ export const FEEDS = {
   perp:    { label: 'Binance perp (relay)', staleMs: 2_000, role: 'reference' },     // ~200 messages/s
   spot:    { label: 'Binance spot', staleMs: 2_000, role: 'reference' },             // bookTicker, many/s
   retail:  { label: 'Paradex Retail connection', staleMs: 5_000, role: 'info' },     // its own market summary as heartbeat (PR #61)
-  usdc:    { label: 'Binance USDC/USDT', staleMs: 60_000, role: 'info' },            // only converts USDT to USD
 };
 export const ALERT_AFTER_MS = 10_000;        // stale this long before Telegram is told (short blips stay quiet)
 export const RECOVER_AFTER_MS = 30_000;      // fresh this long before "back" is sent

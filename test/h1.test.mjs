@@ -372,17 +372,16 @@ await t('Socket: a refusal or a drop is retried with a growing pause', async () 
   ok.stop(); assert.equal(ok.state, 'stopped');
 });
 
-await t('Binance: three public spot streams, bid/ask and trades parsed, USD conversion', async () => {
+await t('Binance: two public spot streams, bid/ask and trades parsed; USDT taken as USD (PR #64: no USDC/USDT stream)', async () => {
   const f = fakeFetch(); const feed = new Feed({ market: 'BTC-USD-PERP' });
   const socks = binanceSockets({ fetchFn: f, onEvent: (e) => feed.onBinance(e), now: () => 1000 });
   for (const s of socks) await s.start();
   assert.deepEqual(f.sockets.map((s) => s.url), [
-    'https://data-stream.binance.vision/ws/btcusdt@bookTicker', 'https://data-stream.binance.vision/ws/btcusdt@aggTrade', 'https://data-stream.binance.vision/ws/usdcusdt@bookTicker']);
+    'https://data-stream.binance.vision/ws/btcusdt@bookTicker', 'https://data-stream.binance.vision/ws/btcusdt@aggTrade']);
   f.sockets[0].emit({ u: 1, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
   assert.equal(feed.binanceUsd(), 100001);
-  f.sockets[2].emit({ u: 1, s: 'USDCUSDT', b: '1.0001', B: '1', a: '1.0001', A: '1' });
-  f.sockets[0].emit({ u: 2, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
-  assert.ok(Math.abs(feed.binanceUsd() - 100001 / 1.0001) < 1e-6);
+  feed.onBinance({ kind: 'bbo', symbol: 'USDCUSDT', bid: 1.0001, ask: 1.0001, at: 1000 });   // even if one arrived: ignored
+  assert.equal(feed.binanceUsd(), 100001, '1 USD = 1 USDT = 1 USDC');
   f.sockets[1].emit({ e: 'aggTrade', E: 975, s: 'BTCUSDT', p: '100001', q: '0.01', T: 974, m: true });
   assert.equal(feed.status(1000).ageMs.binanceTrades, 25);
 });

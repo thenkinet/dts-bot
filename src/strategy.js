@@ -77,7 +77,7 @@ export class Observer {
     this.paradexState = readState ? new ParadexState({ read: readState, now, onAlert }) : null;
     const paradexSock = this.sockets[0], retailSock = cfg.retailBook ? this.sockets[1] : null;
     this.health = new FeedHealth({
-      keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : []), 'usdc'],
+      keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed
       lastAt: (k) => this.lastAt(k, paradexSock, retailSock), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
       blockers: (t) => [this.paradexState?.blocking(t)],
       quiet: (t) => Boolean(this.paradexState?.inRelease(t)),
