@@ -315,11 +315,12 @@ Both are read-only, answer only the linked chat, and run one at a time in the ba
 
 Each 100 ms row now also saves `perpBuy` and `perpSell`: Binance perp market buys and sells (BTC) since the row
 before. Order flow (OF) = buys − sells over a window. `/flow [hours]` (paused only, at most 12 h, ~11 s for 12 h
-offline) replays the saved hours through two paper studies, in one message:
+offline) replays the saved hours through two paper studies, in one message. Settings: `FLOW_BARS`, `FLOW_BAR_S`,
+`FLOW_BAR_BTC` (0 = auto), `FLOW_LOOKBACK_BARS`, `FLOW_DELAY_MS`, `FLOW_IOC_SLIP_BPS`, `FLOW_TREND_BTC`.
 
 | Study | Rule | Compared settings |
 |---|---|---|
-| A. Retail trend follower | every second, OF over 1 min vs its values over the minute before: long when above p75 and up to p90, exit a long above p90 or below p50; short side mirrored (p25, p10, p50). IOC on the Retail book, filled at the Retail best price `FLOW_DELAY_MS` (320) after the signal if within `FLOW_IOC_SLIP_BPS` (3) of the signal price; Retail fees 0; Retail limits 3/s, 30/min, 300/h, 1,000/day obeyed | the rule; no speed bump (20 ms); hold at least 15 s; OF over 30 s; OF over 2 min |
+| A. Retail trend follower | once per bar (1-minute bars, or volume bars each holding the median 1-minute Binance perp volume of the last hour), the bar's OF vs the OF of the last 60 bars: long when above p75 and up to p90, exit a long above p90 or below p50; short side mirrored (p25, p10, p50). IOC on the Retail book, filled at the Retail best price `FLOW_DELAY_MS` (320) after the signal if within `FLOW_IOC_SLIP_BPS` (3) of the signal price; Retail fees 0; Retail limits 3/s, 30/min, 300/h, 1,000/day obeyed | 1-min bars; volume bars; each without the speed bump (20 ms); 1-min bars vs the last 30 bars |
 | B. Pro maker flow alarm | OF over 1 s above its p99 of the last 10 min (one value a second) pulls our asks; below p1 pulls our bids; same cooldown as a fast cancel (`Maker.onFlowAlarm`, replay only via `QUOTE_FLOW_CANCEL`) | today; + alarm p99; + alarm p99.9; alarm only (fast cancel off) |
 
 Rows saved before PR #67 carry no flow, so the study needs a few hours of new recording. Unverified: Retail

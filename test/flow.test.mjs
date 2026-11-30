@@ -53,18 +53,53 @@ function minutes({ from = 0, ms = 10 * 60_000, px = () => 100_000, net = () => 0
 }
 const allRows = (mins) => [...mins.values()].flatMap((m) => flowRows(m));
 
-await t('Trend follower: buying pressure building -> long, filled 300 ms later at the Retail ask; fading -> exit at the bid', () => {
-  // Quiet noise for 3 min, then buying ramps up for 40 s while the price rises, then selling.
-  const noise = (tt) => (Math.sin(tt / 777) * 0.01);
-  const net = (tt) => (tt < 180_000 ? noise(tt) : tt < 220_000 ? 0.05 : tt < 300_000 ? -0.05 : noise(tt));
-  const px = (tt) => (tt < 180_000 ? 100_000 : tt < 260_000 ? 100_000 + (tt - 180_000) / 100 : 100_800 - (tt - 260_000) / 100);
-  const tf = new TrendFollower(trendConfig({})).feed(allRows(minutes({ ms: 6 * 60_000, px, net })));
-  const r = tf.result();
-  assert.ok(r.longs >= 1, `went long (${JSON.stringify(r)})`);
-  assert.ok(tf.trades.some((x) => x.dir > 0 && x.entry > 100_050 && x.exit > x.entry), 'a long bought into the rise and sold higher');
-  assert.ok(r.orders <= 30 * 6 + 3, 'never more than the Retail limit of 30 a minute');
-  const held = new TrendFollower(trendConfig({}, { minHoldS: 15 })).feed(allRows(minutes({ ms: 6 * 60_000, px, net }))).result();
-  assert.ok(held.avgHoldS >= 15 && held.orders < r.orders, 'a minimum hold trades less');
+// Seeded noise, so runs are repeatable.
+const rng = (seed = 7) => { let x = seed; return () => ((x = (x * 16807) % 2147483647) / 2147483647); };
+
+await t('Trend follower: the rule, once per bar, against the last bars\' percentiles (long side and mirrored short side)', () => {
+  const tf = new TrendFollower(trendConfig({}));
+  for (let i = 1; i <= 100; i++) tf.hist.push(i);   // last 60 bars: 41..100 -> p10 46, p25 55, p50 70, p75 85, p90 94
+  let clock = 0;
+  const go = (of) => { tf.inflight = null; clock += 120_000; tf.decide({ t: clock, rb: 99, ra: 101 }, of); return tf.inflight?.target ?? tf.pos; };
+  assert.equal(go(90), 1, 'p75 < OF <= p90: go long');
+  assert.equal(go(95), 0, 'above p90 while flat: nothing');
+  assert.equal(go(60), 0, 'between p50 and p75 while flat: nothing');
+  assert.equal(go(50), -1, 'p10 <= OF < p25: go short (mirror)');
+  assert.equal(go(40), 0, 'below p10 while flat: nothing');
+  tf.pos = 1; tf.entry = { px: 100, at: 0 };
+  assert.equal(go(80), 1, 'long, between p50 and p90: hold');
+  assert.equal(go(95), 0, 'long, above p90: exit');
+  assert.equal(go(65), 0, 'long, below p50: exit');
+  assert.equal(go(50), -1, 'long, then a short signal: exit and go short in one order');
+  tf.pos = -1;
+  assert.equal(go(60), -1, 'short, between p10 and p50: hold');
+  assert.equal(go(40), 0, 'short, below p10: exit');
+  assert.equal(go(75), 0, 'short, above p50: exit');
+});
+
+await t('Trend follower: 1-minute bars and volume bars both decide about once a minute, far under the Retail limits', () => {
+  const r = rng();
+  const net = (tt) => (r() - 0.5) * 0.4;
+  const rows = allRows(minutes({ ms: 4 * 3_600_000, px: (tt) => 100_000 + Math.sin(tt / 600_000) * 300, net }));
+  for (const bars of ['time', 'volume']) {
+    const res = new TrendFollower(trendConfig({ FLOW_BARS: bars })).feed(rows).result();
+    assert.ok(res.barsPerH > 40 && res.barsPerH < 80, `${bars}: ${res.barsPerH} bars an hour`);
+    assert.ok(res.trades > 0, `${bars}: it trades`);
+    assert.ok(res.ordersPerH <= 60, `${bars}: ${res.ordersPerH} orders an hour`);
+    assert.equal(res.blocked, 0, `${bars}: never near the Retail limits`);
+  }
+});
+
+await t('Trend follower: a long bought on a buying bar is filled 300 ms later at the Retail ask', () => {
+  const tf = new TrendFollower(trendConfig({}));
+  for (let i = 1; i <= 60; i++) tf.hist.push(i);
+  tf.decide({ t: 1000, rb: 100_000, ra: 100_001 }, 50);   // p75 45, p90 54: long
+  assert.equal(tf.inflight.side, 'BUY');
+  tf.row({ t: 1100, rb: 100_000, ra: 100_001, net: 0, vol: 0 });
+  assert.equal(tf.pos, 0, 'not yet: the speed bump');
+  tf.row({ t: 1400, rb: 100_002, ra: 100_003, net: 0, vol: 0 });
+  assert.equal(tf.pos, 1); assert.equal(tf.entry.px, 100_003, 'the ask 320 ms after the signal');
+  near(tf.result().delayCostBp, 0.2, 1e-4);
 });
 
 await t('Trend follower: the IOC finds nothing when the price runs past its limit during the bump', () => {
@@ -89,10 +124,10 @@ await t('Trend follower: Paradex Retail limits (3/s, 30/min, 300/h, 1,000/day) a
 await t('Trend follower: a gap in the record closes the position; rows without flow do nothing', () => {
   const tf = new TrendFollower(trendConfig({}));
   tf.pos = 1; tf.entry = { px: 100, at: 0 };
-  tf.row({ t: 0, rb: 100, ra: 101, net: 0 }); tf.row({ t: 10_000, rb: 102, ra: 103, net: 0 });
+  tf.row({ t: 0, rb: 100, ra: 101, net: 0, vol: 0 }); tf.row({ t: 10_000, rb: 102, ra: 103, net: 0, vol: 0 });
   assert.equal(tf.pos, 0); assert.equal(tf.trades[0].why, 'gap'); near(tf.trades[0].bp, 200, 1e-9);
   const old = new TrendFollower(trendConfig({})).feed(allRows(minutes({ ms: 3 * 60_000, net: () => null }))).result();
-  assert.equal(old.trades, 0); assert.equal(old.flowH, 0);
+  assert.equal(old.trades, 0); assert.equal(old.flowH, 0); assert.equal(old.bars, 0);
 });
 
 await t('Flow alarm: a 1 s burst of market buys far above the last minutes pulls our asks', () => {
@@ -119,17 +154,16 @@ await t('Maker replay with QUOTE_FLOW_CANCEL = "on": the alarm pulls the side in
 });
 
 await t('/flow: both studies over saved minutes, read once; the answer names what is unverified', async () => {
-  const net = (tt) => (tt < 180_000 ? Math.sin(tt / 777) * 0.01 : tt < 220_000 ? 0.05 : -0.05);
-  const px = (tt) => (tt < 180_000 ? 100_000 : 100_000 + (tt - 180_000) / 200);
-  const mins = minutes({ ms: 6 * 60_000, px, net });
+  const r = rng(3);
+  const mins = minutes({ ms: 90 * 60_000, px: (tt) => 100_000 + Math.sin(tt / 600_000) * 200, net: () => (r() - 0.5) * 0.4 });
   let reads = 0;
   const readMinutes = async (kind, a, b) => { reads++; return kind === 'trades' ? [] : [...mins.entries()].filter(([m]) => m >= a && m < b).map(([, v]) => v); };
   const env = { QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' };
-  const out = await flowStored({ readMinutes, from: 0, to: 6 * 60_000, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents });
-  assert.equal(reads, 2, 'rows and trades read once for all settings');
+  const out = await flowStored({ readMinutes, from: 0, to: 90 * 60_000, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents });
+  assert.equal(reads, 18, 'rows and trades read once for all settings (9 slices of 10 min)');
   assert.equal(out.trend.length, 5); assert.equal(out.makers.length, 4);
   const text = describeFlow(out);
-  for (const s of ['A. Retail trend follower', 'your rule, 1 min', 'no speed bump', 'B. Pro maker', '+ flow alarm p99', 'Unverified']) assert.ok(text.includes(s), s);
+  for (const s of ['A. Retail trend follower', '1-min bars', 'volume bars', 'no bump', 'B. Pro maker', '+ flow alarm p99', 'Unverified']) assert.ok(text.includes(s), s);
   const empty = describeFlow(await flowStored({ readMinutes: async () => [], from: 0, to: 3_600_000, env, makerVariants: [], QuoteReplay, rowsToEvents, tradesToEvents }));
   assert.ok(empty.includes('No Binance order flow saved'));
 });

@@ -4,8 +4,8 @@
 // Order flow (OF) = Binance perp market buys minus market sells (BTC) over a window. Each saved 100 ms row
 // holds the buys and sells since the row before (perpBuy, perpSell; recorded from PR #67 on).
 //
-// A. Retail trend follower (Thierry's rule, 2026-11-30). Every second, OF over the last minute is compared
-//    with the OF values of the minute before (one per second):
+// A. Retail trend follower (Thierry's rule, 2026-11-30). Once per bar (1-minute bars, or volume bars of about
+//    a minute), the bar's OF is compared with the OF of the last 60 bars:
 //      long side   OF above p75 and up to p90 -> go long. Long and OF above p90 or below p50 -> exit.
 //      short side  mirrored: OF below p25 and down to p10 -> go short. Short and OF below p10 or above p50 -> exit.
 //    Paper orders are IOC on Paradex's Retail book: filled at the Retail best ask (buy) or bid (sell)
@@ -58,7 +58,8 @@ export function flowRows(minute) {
   for (const r of minute?.rows || []) {
     const t = v(r, I.t); if (t == null) continue;
     const buy = v(r, I.buy), sell = v(r, I.sell);
-    out.push({ t, rb: v(r, I.rb), ra: v(r, I.ra), net: buy == null || sell == null ? null : buy - sell, perp: v(r, I.perp) });
+    const has = buy != null && sell != null;
+    out.push({ t, rb: v(r, I.rb), ra: v(r, I.ra), net: has ? buy - sell : null, vol: has ? buy + sell : null, perp: v(r, I.perp) });
   }
   return out;
 }
@@ -66,28 +67,33 @@ export function flowRows(minute) {
 export function trendConfig(env = {}, over = {}) {
   const num = (x, d) => (x == null || x === '' || !Number.isFinite(Number(x)) ? d : Number(x));
   return {
-    windowS: num(env.FLOW_TREND_WINDOW_S, 60),     // order flow summed over the last minute
-    pctWindowS: num(env.FLOW_PCT_WINDOW_S, 60),    // its percentiles over the minute before (one value a second)
+    bars: env.FLOW_BARS === 'volume' ? 'volume' : 'time',   // "time" = 1-minute bars; "volume" = equal-volume bars
+    barS: num(env.FLOW_BAR_S, 60),                 // time bars: seconds per bar
+    barBtc: num(env.FLOW_BAR_BTC, 0),              // volume bars: BTC per bar; 0 = auto, about one bar a minute
+    lookback: num(env.FLOW_LOOKBACK_BARS, 60),     // percentiles over the last 60 bars (about an hour)
     delayMs: num(env.FLOW_DELAY_MS, 320),          // Retail speed bump (300 ms) + our send time
     slipBps: num(env.FLOW_IOC_SLIP_BPS, 3),        // IOC limit: at most this far past the price at the signal
     size: num(env.FLOW_TREND_BTC, 0.001),          // paper size, BTC (for the $ column only)
     enter: 75, exitHigh: 90, exitLow: 50,          // Thierry's percentiles (short side mirrored: 25, 10, 50)
-    minHoldS: num(env.FLOW_MIN_HOLD_S, 0),         // 0 = exit as soon as the rule says (Thierry's rule as drawn)
     ...over,
   };
 }
 
-// A. The Retail trend follower on paper. feed(rows) in time order; result() at the end.
+// A. The Retail trend follower on paper, deciding once per bar. feed(rows) in time order; result() at the end.
+// Bar order flow = market buys - market sells inside the bar. Volume bars "auto": each bar holds the median
+// 1-minute Binance perp volume of the last hour, so on average about one bar a minute (busier = more bars).
 export class TrendFollower {
   constructor(cfg) {
     this.cfg = cfg;
-    this.of = new WindowSum(cfg.windowS * 1000);
-    this.hist = new Samples(cfg.pctWindowS);
-    this.pos = 0; this.entry = null;           // +1 long, -1 short, 0 flat; entry = { px, at, size }
+    this.hist = new Samples(cfg.lookback);     // order flow of the last bars
+    this.minVols = new Samples(60);            // auto volume bars: Binance perp volume per minute, last hour
+    this.bar = null;                           // the bar being built: { start, net, vol }
+    this.minute = null;                        // auto volume bars: { m, vol }
+    this.pos = 0; this.entry = null;           // +1 long, -1 short, 0 flat; entry = { px, at }
     this.inflight = null;                      // the IOC on its way: { at, target, limit, sigPx, side }
     this.sent = [];                            // send times, for the Retail limits
-    this.lastSec = null; this.lastT = null; this.startT = null; this.lastRow = null;
-    this.trades = []; this.r = { signals: 0, orders: 0, missed: 0, blocked: 0, delayCostSum: 0, delayCostN: 0, gaps: 0, flowMs: 0, firstT: null, lastT: null };
+    this.lastT = null; this.lastRow = null;
+    this.trades = []; this.r = { bars: 0, signals: 0, orders: 0, missed: 0, blocked: 0, delayCostSum: 0, delayCostN: 0, gaps: 0, flowMs: 0, firstT: null, lastT: null };
   }
 
   feed(rows) { for (const row of rows) this.row(row); return this; }
@@ -95,31 +101,48 @@ export class TrendFollower {
   row(row) {
     const { t } = row;
     if (this.r.firstT == null) this.r.firstT = t;
-    // A gap in the record (feed restart, deploy): close at the first row after it and start over.
-    if (this.lastT != null && t - this.lastT > 5000) { this.r.gaps++; this.closeAt(row, 'gap'); this.restart(); }
+    // A gap in the record (feed restart, deploy): close at the first row after it; the bar in progress is dropped.
+    // Past bars stay as history unless the gap is long (10 min).
+    if (this.lastT != null && t - this.lastT > 5000) {
+      this.r.gaps++; this.closeAt(row, 'gap'); this.bar = null; this.minute = null;
+      if (t - this.lastT > 600_000) this.hist.reset();
+    }
     this.lastT = t; this.r.lastT = t;
     if (this.inflight && t >= this.inflight.at + this.cfg.delayMs) this.land(row);
-    if (row.net == null) { if (this.pos) this.closeAt(row, 'no flow'); this.restart(); return; }   // older rows, or perp feed down
-    if (this.startT == null) this.startT = t;
+    if (row.net == null) { if (this.pos) this.closeAt(row, 'no flow'); this.bar = null; return; }   // older rows, or perp feed down
     this.r.flowMs += 100;
     this.lastRow = row;
-    const of = this.of.push(t, row.net);
-    const sec = t - (t % 1000);
-    if (sec === this.lastSec) return;
-    this.lastSec = sec;
-    const warm = t - this.startT >= this.cfg.windowS * 1000 && this.hist.length >= this.cfg.pctWindowS * 0.8;
-    if (warm) this.decide(row, of);
-    this.hist.push(of);
+    if (this.cfg.bars === 'time') {
+      const b = t - (t % (this.cfg.barS * 1000));
+      if (this.bar && b !== this.bar.start) this.close(row);
+      if (!this.bar) this.bar = { start: b, net: 0, vol: 0, full: t - b < 1000 };   // a bar joined late is not used
+      this.bar.net += row.net; this.bar.vol += row.vol;
+    } else {
+      const m = t - (t % 60_000);
+      if (this.minute && this.minute.m !== m) { this.minVols.push(this.minute.vol); this.minute = null; }
+      if (!this.minute) this.minute = { m, vol: 0 };
+      this.minute.vol += row.vol;
+      if (!this.bar) this.bar = { start: t, net: 0, vol: 0, full: true };
+      this.bar.net += row.net; this.bar.vol += row.vol;
+      const size = this.cfg.barBtc > 0 ? this.cfg.barBtc : this.minVols.length >= 10 ? this.minVols.p(50) : null;
+      if (size > 0 && this.bar.vol >= size) { this.close(row); }
+      else if (!(size > 0)) this.bar = null;   // auto size not known yet (10 minutes of data)
+    }
   }
 
-  restart() { this.of.reset(); this.hist.reset(); this.startT = null; this.lastSec = null; }
+  // A bar closes: decide on its order flow, then add it to the history.
+  close(row) {
+    const b = this.bar; this.bar = null;
+    if (!b.full) return;
+    this.r.bars++;
+    if (this.hist.length >= this.cfg.lookback * 0.8) this.decide(row, b.net);
+    this.hist.push(b.net);
+  }
 
   decide(row, of) {
     const c = this.cfg, h = this.hist;
     const [p10, p25, p50, p75, p90] = [100 - c.exitHigh, 100 - c.enter, c.exitLow, c.enter, c.exitHigh].map((q) => h.p(q));
     let target = this.pos;
-    const held = !this.entry || row.t - this.entry.at >= c.minHoldS * 1000;
-    if (!held) return;
     if (this.pos > 0 && (of > p90 || of < p50)) target = 0;
     if (this.pos < 0 && (of < p10 || of > p50)) target = 0;
     if (target <= 0 && of > p75 && of <= p90) target = 1;
@@ -181,6 +204,7 @@ export class TrendFollower {
       longs: tr.filter((x) => x.dir > 0).length, shorts: tr.filter((x) => x.dir < 0).length,
       delayCostBp: this.r.delayCostN ? this.r.delayCostSum / this.r.delayCostN : null,
       orders: this.r.orders, ordersPerH: flowH ? this.r.orders / flowH : null, missed: this.r.missed, blocked: this.r.blocked, gaps: this.r.gaps, flowH,
+      bars: this.r.bars, barsPerH: flowH ? this.r.bars / flowH : null,
     };
   }
 }
@@ -189,11 +213,11 @@ export class TrendFollower {
 export function trendVariants(env) {
   const base = trendConfig(env);
   return [
-    { label: 'your rule, 1 min', cfg: base },
-    { label: 'no speed bump', cfg: { ...base, delayMs: 20 } },
-    { label: 'hold at least 15 s', cfg: { ...base, minHoldS: 15 } },
-    { label: 'flow over 30 s', cfg: { ...base, windowS: 30 } },
-    { label: 'flow over 2 min', cfg: { ...base, windowS: 120 } },
+    { label: '1-min bars', cfg: { ...base, bars: 'time' } },
+    { label: 'volume bars', cfg: { ...base, bars: 'volume' } },
+    { label: '1-min, no bump', cfg: { ...base, bars: 'time', delayMs: 20 } },
+    { label: 'volume, no bump', cfg: { ...base, bars: 'volume', delayMs: 20 } },
+    { label: '1-min, last 30 bars', cfg: { ...base, bars: 'time', lookback: 30 } },
   ];
 }
 
@@ -268,13 +292,13 @@ export function describeFlow(out) {
     lines.push('', 'No Binance order flow saved in that window yet: rows carry it only from PR #67 on. Ask again after a few hours.');
   } else {
     lines.push(`Binance flow recorded for ${n(a.flowH, 1)} h of it.`, '',
-      'A. Retail trend follower (IOC on the Retail book, 0 fees)',
-      `${'setting'.padEnd(18)}${'trades'.padStart(7)}${'win%'.padStart(6)}${'bp/tr'.padStart(7)}${'tot bp'.padStart(8)}${'300ms'.padStart(7)}${'ord/h'.padStart(7)}`,
-      ...out.trend.map((r) => `${r.label.slice(0, 17).padEnd(18)}${String(r.trades).padStart(7)}${n(r.trades ? (100 * r.wins) / r.trades : null, 0).padStart(6)}`
+      'A. Retail trend follower: your rule once per bar vs the last 60 bars (IOC on the Retail book, 0 fees)',
+      `${'setting'.padEnd(20)}${'trades'.padStart(7)}${'win%'.padStart(6)}${'bp/tr'.padStart(7)}${'tot bp'.padStart(8)}${'300ms'.padStart(7)}${'ord/h'.padStart(7)}`,
+      ...out.trend.map((r) => `${r.label.slice(0, 19).padEnd(20)}${String(r.trades).padStart(7)}${n(r.trades ? (100 * r.wins) / r.trades : null, 0).padStart(6)}`
         + `${n(r.avgBp, 2).padStart(7)}${n(r.sumBp, 1).padStart(8)}${n(r.delayCostBp, 2).padStart(7)}${n(r.ordersPerH, 0).padStart(7)}`),
       '',
-      `Your rule: ${a.longs} longs, ${a.shorts} shorts, average hold ${n(a.avgHoldS, 0)} s, worst drawdown ${n(a.worstDdBp, 1)} bp, ${a.missed} IOC missed (price ran past ${n(a.cfg.slipBps, 0)} bp), ${a.blocked} orders held back by Retail limits, PnL $${n(a.usd, 2)} at ${a.cfg.size} BTC.`,
-      'bp/tr = average result per round trip after the Retail spread · 300ms = average bp the price moved against us between signal and fill (the speed bump\'s cost) · ord/h vs the Retail limit of 300/h.');
+      `1-min bars: ${a.bars} bars, ${a.longs} longs, ${a.shorts} shorts, average hold ${n(a.avgHoldS / 60, 1)} min, worst drawdown ${n(a.worstDdBp, 1)} bp, ${a.missed} IOC missed (price ran past ${n(a.cfg.slipBps, 0)} bp), ${a.blocked} orders held back by Retail limits, PnL $${n(a.usd, 2)} at ${a.cfg.size} BTC.`,
+      'bp/tr = average result per round trip after the Retail spread · 300ms = average bp the price moved against us between signal and fill (the speed bump\'s cost) · ord/h vs the Retail limit of 300/h · volume bars hold the median 1-min Binance volume of the last hour.');
   }
   if (out.makers.length) {
     const m0 = out.makers[0];

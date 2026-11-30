@@ -230,7 +230,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     assert.deepEqual(fl, { started: true, hours: 1 });
     await e._dataJob;
     assert.equal(sent.length, 1);
-    assert.match(sent[0].text, /Order-flow study over the last 1\.0 h[\s\S]*A\. Retail trend follower[\s\S]*your rule, 1 min[\s\S]*B\. Pro maker[\s\S]*\+ flow alarm p99/);
+    assert.match(sent[0].text, /Order-flow study over the last 1\.0 h[\s\S]*A\. Retail trend follower[\s\S]*1-min bars[\s\S]*volume bars[\s\S]*B\. Pro maker[\s\S]*\+ flow alarm p99/);
     halted = false;
     assert.match((await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: '{}' }))).json()).refused, /\/flow runs only while paused/);
   } finally { globalThis.fetch = realFetch; }
