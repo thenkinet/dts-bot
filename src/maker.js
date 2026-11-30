@@ -18,6 +18,7 @@
 //   from the centre, or with everything else when the gate closes.
 import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders } from './quoter.js';
 import { spreadBps } from './feed.js';
+import { quoteRow, fillRow } from './dashboard.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -186,7 +187,11 @@ export function attachMaker(obs, maker) {
   obs.feed.refListeners.add(ref);
   obs.feed.tradeListeners.add(trade);
   obs.onTick = (t) => maker.tick(t);
-  return () => { obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade); obs.onTick = null; };
+  // Dashboard (PR #63): the paper quotes once a second and every paper fill are saved with the minute.
+  const onFill = maker.oms.onFill;
+  maker.oms.onFill = (f) => { onFill?.(f); obs.recordFill?.(fillRow(f)); };
+  obs.quoteRow = (t) => quoteRow(maker, t);
+  return () => { obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade); obs.onTick = null; obs.quoteRow = null; maker.oms.onFill = onFill; };
 }
 
 // The /quotes answer (fixed-width text for Telegram).

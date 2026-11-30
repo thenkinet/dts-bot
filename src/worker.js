@@ -14,9 +14,12 @@
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   (Telegram /replay [hours] and /export [hours]: the recorded data, no Terminal; PR #62. Read-only)
 //   GET  /quotes     step 2 in shadow: what the bot would quote now, with paper fills (header x-admin-token). Never trades
+//   GET  /app        the trade dashboard, a Telegram Mini App (page only, no data). Read-only
+//   GET  /app/data   its data: prices, paper quotes and fills, side panel (header x-telegram-init-data: Telegram's
+//                    signed launch data, owner's Telegram ids only). Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /quotes (step 2 shadow: what it would quote), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
-//                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
+//                    /dashboard (opens the trade dashboard), /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -37,6 +40,8 @@ import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay } from './replay-quotes.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
+import { checkInitData, readChart, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
+import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -164,7 +169,7 @@ export class Engine extends DurableObject {
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
         await st.put(entries);
-        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX]) {
+        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX]) {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
@@ -327,6 +332,17 @@ export class Engine extends DurableObject {
       if (url.searchParams.get('json')) return Response.json(st);
       return new Response(describeMaker(st), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
+    // Dashboard (PR #63), read-only: prices, paper quotes and fills between two times, and the side panel.
+    if (url.pathname === '/chart') {
+      const h = this.ensureFeed();
+      const now = Date.now();
+      const to = Math.min(now, Number(url.searchParams.get('to')) || now);
+      const from = Number(url.searchParams.get('from')) || to - 3_600_000;
+      try {
+        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live: h ? h.unsaved() : null });
+        return Response.json({ ...chart, live: livePanel(h, this._maker, now) });
+      } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
+    }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());
     if (url.pathname === '/latency') {
@@ -381,7 +397,7 @@ export class Engine extends DurableObject {
       }
       if (!retiredAt) {
         console.log(JSON.stringify({ event: 'engine.retired', id: this.ctx.id.toString() }));
-        const keep = (k) => k.startsWith(H1_SNAP_PREFIX) || k.startsWith(H1_TRADE_PREFIX);
+        const keep = (k) => [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX].some((p) => k.startsWith(p));
         const drop = [...(await st.list()).keys()].filter((k) => !keep(k));
         for (let i = 0; i < drop.length; i += 128) await st.delete(drop.slice(i, i + 128));
         await st.put('retiredAt', Date.now());
@@ -390,6 +406,11 @@ export class Engine extends DurableObject {
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
+    // Dashboard (PR #63): minutes saved before it get their one-row summary, 20 minutes of history per call.
+    if (this._h1) {
+      try { await backfillSummaries(this.ctx.storage, { snapPrefix: H1_SNAP_PREFIX, keepMs: h1Config(this.env).keepMs }); }
+      catch (e) { console.log(JSON.stringify({ event: 'dashboard.backfill_failed', error: String(e.message || e) })); }
+    }
     try {
       await this.step();
     } catch (e) {
@@ -812,6 +833,25 @@ async function telegram(env, text, chatId = env.TELEGRAM_CHAT_ID, parseMode) {
   return r.ok;
 }
 
+// PR #63: a message with one Mini App button (web_app buttons work in a private chat with the bot only).
+async function telegramButton(env, text, button, chatId = env.TELEGRAM_CHAT_ID) {
+  if (!env.TELEGRAM_BOT_TOKEN || !chatId) return false;
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text: `${text}\nbot ${VERSION}`, reply_markup: { inline_keyboard: [[button]] } }),
+  }).catch(() => null);
+  return Boolean(r?.ok);
+}
+// PR #63: the "Dashboard" button next to the message box in the owner's chat opens the Mini App.
+async function dashboardButton(env, origin, chatId = env.TELEGRAM_CHAT_ID) {
+  if (!env.TELEGRAM_BOT_TOKEN || !chatId) return false;
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setChatMenuButton`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, menu_button: { type: 'web_app', text: 'Dashboard', web_app: { url: `${origin}/app` } } }),
+  }).catch(() => null);
+  return Boolean(r?.ok);
+}
+
 // The Telegram webhook secret is derived from ADMIN_TOKEN, so the user never has to create
 // one more password. TELEGRAM_WEBHOOK_SECRET, if set, still takes precedence.
 async function webhookSecret(env) {
@@ -838,6 +878,7 @@ const COMMANDS = [
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
   { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
+  { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -1105,6 +1146,23 @@ export default {
       return target.fetch(`https://engine/h1/export${url.search}`);
     }
 
+    // The trade dashboard (PR #63): a Telegram Mini App, opened from the bot's Dashboard button. The page
+    // itself holds no data; /app/data answers only to Telegram's signed launch data from an allowed user.
+    // Read-only: there is no route here that trades.
+    if (url.pathname === '/app') {
+      return new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    }
+    if (url.pathname === '/app/data') {
+      const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
+      if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
+      const q = new URLSearchParams();
+      for (const k of ['from', 'to', 'step']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+      const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), controlCall(env, '').catch(() => null)]);
+      const j = await r.json();
+      if (j.live) j.live.paused = ctl ? Boolean(ctl.halted) : null;
+      return Response.json(j, { status: r.status, headers: { 'cache-control': 'no-store' } });
+    }
+
     if (url.pathname === '/engine') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       return engine(env).fetch('https://engine/state');
@@ -1130,7 +1188,15 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours].');
+          await dashboardButton(env, url.origin);                  // PR #63: the Dashboard button next to the message box
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /dashboard.');
+        }
+        if (cmd === '/dashboard') {
+          // PR #63: the trade dashboard (read-only). Sets the chat's Dashboard button and sends one to tap.
+          const ok = await dashboardButton(env, url.origin);
+          const sent = await telegramButton(env, 'Trade dashboard (read-only): prices, paper quotes and paper fills. Tap the button below, or the Dashboard button next to the message box.',
+            { text: '📈 Open dashboard', web_app: { url: `${url.origin}/app` } });
+          if (!sent || !ok) await telegram(env, `Telegram refused the dashboard button${ok ? '' : ' (menu)'}. It works only in a private chat with the bot.`);
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
