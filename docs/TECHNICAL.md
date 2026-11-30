@@ -43,6 +43,8 @@ src/maker.js            step 2: quoting on the contract's defaults, the one file
 src/quoter.js           step 2's rules as pure functions: contract and CRO veto, centre, widths, lean, ladder, diff
 src/profile.js          the scaled-beta order profile: Beta CDF, lots per level (Jerome, Palmer & Savani 2022)
 src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
+src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
+src/data-jobs.js        /export and /replay from Telegram: hours, windows, gzip CSV files
 test/quote-replay.mjs   step 2 over a session (synthetic, or /h1/export CSVs): npm run quote-replay [rows.csv trades.csv] [KEY=VALUE]
 test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
 test/executor.test.mjs  executor tests against a simulated exchange with Retail's 300 ms delay (test/fake-paradex.mjs)
@@ -299,6 +301,15 @@ would have reacted. A rough guide, not a forecast.
 Replays: `npm run quote-replay` runs a synthetic 30-minute session; `npm run quote-replay rows.csv trades.csv`
 replays rows saved by `/h1/export` (and `/h1/export?trades=1`). From this PR the saved rows carry `perpUsd`
 (older rows fall back to Binance spot). The replay reads `wrangler.toml`'s settings; `KEY=VALUE` overrides one.
+
+## The recorded data from Telegram, no Terminal (`/replay`, `/export`, PR #62)
+
+| Command | What comes back | Limits |
+|---|---|---|
+| `/replay [hours]` (default 12 h) | step 2 replayed over the engine's own saved rows and trades, 5 settings side by side (today's, fast cancel off, nearest 2 bp, nearest 6 bp, no exits), as one table | only while the bot is paused; at most 12 h; about 10 s of computing for 12 h (measured offline, `node test/bench-replay.mjs`); read 10 minutes at a time (~11 MB) |
+| `/export [hours]` (default 2 h) | two gzip CSV files in the chat: the 100 ms rows and the Paradex trades, same columns as `/h1/export` | at most 12 h; Telegram takes files up to 50 MB |
+
+Both are read-only, answer only the linked chat, and run one at a time in the background.
 
 ## 7. Acceptance tests on the testnet (Quant 2)
 

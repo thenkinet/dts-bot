@@ -144,7 +144,12 @@ export function sideModes(L, modeBase = 0.5) {
 // ---- Ladder -------------------------------------------------------------------------------------
 const floorTick = (p, tick) => Math.floor(p / tick + 1e-9) * tick;
 const ceilTick = (p, tick) => Math.ceil(p / tick - 1e-9) * tick;
-const roundPx = (p, tick) => Number(p.toFixed(Math.max(0, Math.ceil(-Math.log10(tick)) + 1)));
+const POW = new Map();   // tick -> 10^(decimals + 1), so prices are rounded without string work (hot path)
+const roundPx = (p, tick) => {
+  let f = POW.get(tick);
+  if (f == null) { f = 10 ** Math.max(0, Math.ceil(-Math.log10(tick)) + 1); POW.set(tick, f); }
+  return Math.round(p * f) / f;
+};
 
 // n prices for one side, nearest first, evenly spread in bp over [half, half + depth], on the tick grid,
 // never crossing Paradex's best price on the other side (so each would rest as post-only).

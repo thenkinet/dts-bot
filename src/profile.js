@@ -89,6 +89,16 @@ export function allocateLots(weights, lots) {
 }
 
 // The whole profile for one side: lots per level, from mode and concentration.
+// Remembered, since the same few shapes come back every 100 ms (mode kept to 3 decimals: a change below
+// 0.001 moves no lot).
+const CACHE = new Map();
 export function profileLots({ levels, mode, kappa, lots }) {
-  return allocateLots(levelWeights(levels, betaShape(mode, kappa)), lots);
+  const m = Math.round(mode * 1000) / 1000, key = `${levels}|${m}|${kappa}|${lots}`;
+  let out = CACHE.get(key);
+  if (!out) {
+    out = allocateLots(levelWeights(levels, betaShape(m, kappa)), lots);
+    if (CACHE.size > 5000) CACHE.clear();
+    CACHE.set(key, out);
+  }
+  return out.slice();
 }

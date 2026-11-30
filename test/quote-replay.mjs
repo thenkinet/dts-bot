@@ -12,9 +12,8 @@
 // 20-150 ms after Binance moved (the moment a quote that was not pulled gets picked off).
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { Maker, describeMaker } from '../src/maker.js';
-import { quoteConfig } from '../src/quoter.js';
-import { PaperOms } from '../src/paper-oms.js';
+import { describeMaker } from '../src/maker.js';
+import { runSession as runReplay } from '../src/replay-quotes.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
 
 // The settings in wrangler.toml's [vars], so a replay runs what the engine runs; KEY=VALUE overrides them.
@@ -79,50 +78,8 @@ export function fromCsv(rowsText, tradesText = '') {
 }
 export { SNAPSHOT_COLS };
 
-// Run the Maker over the events. env: wrangler-style settings. Returns the Maker's status plus a few
-// measures the summary table needs.
-export function runSession(events, env = {}, { signal = () => null } = {}) {
-  const cfg = quoteConfig({ ...BASE_ENV, ...env });
-  if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
-  let clock = events[0]?.at ?? 0;
-  const s = { ref: null, refAt: null, px: null, pxAt: null };
-  const market = {
-    gate: (t) => {
-      const reasons = [];
-      if (s.pxAt == null || t - s.pxAt > 2000) reasons.push('Paradex best/book stale');
-      if (s.refAt == null || t - s.refAt > 2000) reasons.push('no fresh Binance price (perp and spot both stale)');
-      return { ok: !reasons.length, reasons, reference: s.ref ? { src: s.ref.src, price: s.ref.px } : null };
-    },
-    snapshot: () => ({
-      reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null,
-      apiVamp: s.px?.vamp ?? null, apiBid: s.px?.bid ?? null, apiAsk: s.px?.ask ?? null,
-      apiSpreadBps: s.px ? ((s.px.ask - s.px.bid) / ((s.px.ask + s.px.bid) / 2)) * 1e4 : null,
-      retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
-    }),
-  };
-  const oms = new PaperOms({ now: () => clock, makerFeeBps: cfg.makerFeeBps });
-  const fills = [];
-  const maker = new Maker(cfg, { market, oms, now: () => clock, signal });
-  const onFill = oms.onFill;
-  oms.onFill = (f) => { fills.push({ ...f, centre: maker.stats.lastPx }); onFill(f); };
-  let nextTick = clock - (clock % 100) + 100, informed = 0, informedHit = 0;
-  for (const e of events) {
-    while (nextTick <= e.at) { clock = nextTick; maker.tick(clock); nextTick += 100; }
-    clock = e.at;
-    if (e.kind === 'ref') { s.ref = e; s.refAt = e.at; maker.onReference(e.at, e.px); }
-    else if (e.kind === 'paradex') { s.px = e; s.pxAt = e.at; }
-    else if (e.kind === 'trade') { const n = oms.onTrade(e).length; if (e.informed) { informed++; if (n) informedHit++; } }
-  }
-  // Adverse fills: the centre 1 s after a fill is past our fill price against us.
-  const centreAt = (t) => { let c = null; for (const e of events) { if (e.at > t) break; if (e.kind === 'ref') c = e.px; } return c; };
-  const markout = fills.map((f) => {
-    const later = centreAt(f.at + 1000), now = centreAt(f.at);
-    if (!later || !now) return 0;
-    return ((f.side === 'BUY' ? later - now : now - later) / now) * 1e4;   // bp, + = good for us
-  });
-  const st = maker.status(clock);
-  return { st, cfg, fills, informed, informedHit, markoutBps: markout.length ? markout.reduce((a, b) => a + b, 0) / markout.length : null, minutes: (clock - events[0].at) / 60_000 };
-}
+// Run the Maker over the events (src/replay-quotes.js) with wrangler.toml's settings; env overrides them.
+export function runSession(events, env = {}, opts = {}) { return runReplay(events, { ...BASE_ENV, ...env }, opts); }
 
 export function summaryLine(label, r) {
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));

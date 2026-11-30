@@ -72,7 +72,17 @@ export class Maker {
     const ladder = this.oms.resting().filter((o) => o.role === 'ladder');
     const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price });
     for (const o of d.cancel) this.oms.cancel(o.id, t);
-    for (const o of d.place) this.oms.place({ ...o, role: 'ladder' }, t);
+    // Hard limit, checked on what can still fill: everything resting plus every order whose cancel has not
+    // landed yet (including the ones just cancelled). A new order that does not fit waits for the next tick.
+    const cap = { BUY: Math.min(this.cfg.sideMax * (params.sizeMult ?? 1), this.cfg.maxPosition - this.oms.position),
+      SELL: Math.min(this.cfg.sideMax * (params.sizeMult ?? 1), this.cfg.maxPosition + this.oms.position) };
+    const live = { BUY: 0, SELL: 0 };
+    for (const o of [...this.oms.resting(), ...(this.oms.inflight?.(t) || [])]) live[o.side] += o.remaining;
+    for (const o of d.place.sort((a, b) => a.level - b.level)) {
+      if (live[o.side] + o.size > cap[o.side] + 1e-12) { this.stats.deferred = (this.stats.deferred || 0) + 1; continue; }
+      live[o.side] += o.size;
+      this.oms.place({ ...o, role: 'ladder' }, t);
+    }
 
     const pos = Math.abs(this.oms.position);
     if (pos > this.stats.maxAbsPos) this.stats.maxAbsPos = pos;
