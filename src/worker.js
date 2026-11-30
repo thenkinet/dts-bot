@@ -40,7 +40,7 @@ import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay } from './replay-quotes.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
-import { checkInitData, readChart, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
+import { checkInitData, readChart, readBars, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -339,6 +339,11 @@ export class Engine extends DurableObject {
       const to = Math.min(now, Number(url.searchParams.get('to')) || now);
       const from = Number(url.searchParams.get('from')) || to - 3_600_000;
       try {
+        // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
+        if (url.searchParams.get('tf')) {
+          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live: h ? h.unsaved() : null });
+          return Response.json({ ...bars, live: livePanel(h, this._maker, now) });
+        }
         const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live: h ? h.unsaved() : null });
         return Response.json({ ...chart, live: livePanel(h, this._maker, now) });
       } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
@@ -1156,7 +1161,7 @@ export default {
       const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
       if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
       const q = new URLSearchParams();
-      for (const k of ['from', 'to', 'step']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+      for (const k of ['from', 'to', 'step', 'tf']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), controlCall(env, '').catch(() => null)]);
       const j = await r.json();
       if (j.live) j.live.paused = ctl ? Boolean(ctl.halted) : null;
