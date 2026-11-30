@@ -12,8 +12,9 @@
 //   GET  /engine     the Engine's state: last report, target, queue (header x-admin-token required)
 //   GET  /version    which code is live: the Worker's and the engine's (they differ for up to 5 min after a deploy). No key
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
+//   GET  /quotes     step 2 in shadow: what the bot would quote now, with paper fills (header x-admin-token). Never trades
 //   POST /telegram   Telegram webhook, allowed chat only:
-//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
+//                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /quotes (step 2 shadow: what it would quote), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
 //                    /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
@@ -30,6 +31,9 @@ import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 import { egressProbe, describeEgress } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
+import { Maker, marketFromFeed, attachMaker, describeMaker } from './maker.js';
+import { quoteConfig } from './quoter.js';
+import { PaperOms } from './paper-oms.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -135,7 +139,7 @@ export class Engine extends DurableObject {
   // memory. The minute alarm restarts it after a deploy or an eviction. It never trades.
   ensureFeed() {
     const cfg = h1Config(this.env);
-    if (!cfg.on) { this._h1?.stop(); this._h1 = null; return null; }
+    if (!cfg.on) { this._h1?.stop(); this._h1 = null; this._maker = null; return null; }
     if (this._h1) return this._h1;
     const st = this.ctx.storage, env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
@@ -154,6 +158,14 @@ export class Engine extends DurableObject {
         }
       },
     }).start();
+    // Step 2 (PR #60), SHADOW ONLY: the quoting loop on paper orders (paper-oms.js has no network and no
+    // keys). It is never given a Paradex client, so it cannot place, change or cancel a real order.
+    const qc = quoteConfig(env);
+    if (qc.mode === 'shadow') {
+      this._maker = new Maker(qc, { market: marketFromFeed(this._h1), oms: new PaperOms({ makerFeeBps: qc.makerFeeBps }),
+        log: (e) => console.log(JSON.stringify(e)) });
+      attachMaker(this._h1, this._maker);
+    } else this._maker = null;
     return this._h1;
   }
 
@@ -254,6 +266,13 @@ export class Engine extends DurableObject {
       // (a Worker's clock only moves when a request finishes).
       const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
       return new Response(describeFeed(h.status(), lags, rest, ping, ctrl), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+    if (url.pathname === '/quotes') {
+      // Step 2 in shadow (paper orders only): what the bot would quote now. ?json=1 for the raw numbers.
+      this.ensureFeed();
+      const st = this._maker ? this._maker.status() : null;
+      if (url.searchParams.get('json')) return Response.json(st);
+      return new Response(describeMaker(st), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
     if (url.pathname === '/binance') return Response.json(await binanceFromHere());
@@ -723,6 +742,7 @@ const COMMANDS = [
   { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
+  { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -976,6 +996,11 @@ export default {
       return engine(env).fetch(`https://engine/feed${url.search}`);
     }
 
+    if (url.pathname === '/quotes') {
+      if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
+      return engine(env).fetch(`https://engine/quotes${url.search}`);
+    }
+
     if (url.pathname === '/h1/export') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       // ?region=apac-ne (and &slot=3 if it had one) reads a retired engine's saved rows, kept H1_KEEP_DAYS
@@ -1010,7 +1035,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes.');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -1047,6 +1072,11 @@ export default {
         if (cmd === '/feed') {
           // H1, read-only: what the live feed sees now, and who leads.
           const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
+          await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/quotes') {
+          // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).
+          const text = (await (await engine(env).fetch('https://engine/quotes')).text()).slice(0, 3500);
           await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/status') {

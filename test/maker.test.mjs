@@ -1,0 +1,292 @@
+// Step 2 (PR #60): quoting on the contract's defaults, in shadow. Pure maths, the paper order book, the
+// Maker's loop, its wiring to the live feed, and a replayed session. Nothing here touches the network.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { betaShape, betaCdf, levelWeights, allocateLots, profileLots } from '../src/profile.js';
+import { contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
+import { PaperOms } from '../src/paper-oms.js';
+import { Maker, marketFromFeed, attachMaker, describeMaker } from '../src/maker.js';
+import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
+import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD } from './quote-replay.mjs';
+import { SNAPSHOT_COLS } from '../src/feed.js';
+
+let fails = 0;
+const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
+const near = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg || ''} ${a} vs ${b}`);
+
+// Nothing in this file may reach the network.
+globalThis.fetch = () => { throw new Error('network used in a step-2 test'); };
+
+const ENV = { QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' };
+const cfg = quoteConfig(ENV);
+
+await t('Beta CDF matches the exact binomial sum for whole-number shapes', () => {
+  const C = (n, k) => { let r = 1; for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i; return r; };
+  const exact = (x, a, b) => { const n = a + b - 1; let s = 0; for (let j = a; j <= n; j++) s += C(n, j) * x ** j * (1 - x) ** (n - j); return s; };
+  for (const [a, b] of [[1, 1], [2, 3], [5, 10], [13, 2], [25, 25]]) for (const x of [0.05, 0.2, 0.5, 0.77, 0.99]) near(betaCdf(x, a, b), exact(x, a, b), 1e-10, `I(${x}; ${a}, ${b})`);
+  near(betaCdf(0.3, 2.5, 1.7) + betaCdf(0.7, 1.7, 2.5), 1, 1e-12, 'symmetry with non-whole shapes');
+});
+
+await t('Mode and concentration: κ = a + b, the peak at the mode, κ <= 2 flat', () => {
+  const s = betaShape(0.25, 10); near(s.a + s.b, 10, 1e-12); near((s.a - 1) / (s.a + s.b - 2), 0.25, 1e-12);
+  assert.deepEqual(betaShape(0.9, 1), { a: 1, b: 1 }, 'κ = 1 (the contract allows it) is flat');
+  const w = levelWeights(5, betaShape(0.5, 5));
+  near(w.reduce((a, b) => a + b, 0), 1, 1e-12); near(w[0], w[4], 1e-12, 'symmetric'); assert.ok(w[2] > w[1] && w[1] > w[0]);
+  const flat = levelWeights(4, betaShape(0, 2)); for (const x of flat) near(x, 0.25, 1e-12);
+  const tight = levelWeights(5, betaShape(0, 40)); assert.ok(tight[0] > 0.9, 'high κ and mode 0 bunch at the nearest level');
+});
+
+await t('Lots: whole orders that always add up; ties go to the nearer level', () => {
+  for (const lots of [0, 1, 2, 7, 23]) assert.equal(allocateLots(levelWeights(5, betaShape(0.3, 7)), lots).reduce((a, b) => a + b, 0), lots);
+  assert.deepEqual(allocateLots([0.25, 0.25, 0.25, 0.25], 2), [1, 1, 0, 0]);
+  assert.deepEqual(profileLots({ levels: 5, mode: 0, kappa: 50, lots: 2 }), [2, 0, 0, 0, 0]);
+});
+
+await t('Contract: defaults without a signal, clamped values, expiry by ttl_s, seconds or ms', () => {
+  assert.deepEqual(contractParams(null, 0), { qstar: 0, omega: 0, kappa: 5, src: 'defaults', reason: 'no signal' });
+  const now = 1_800_000_000_000;
+  const p = contractParams({ id: 'x', qstar: -3, omega: 0.4, kappa: 500, ts: now / 1000, ttl_s: 60 }, now + 1000);
+  assert.deepEqual([p.qstar, p.omega, p.kappa, p.src], [-1, 0.4, 50, 'signal']);
+  assert.equal(contractParams({ qstar: 1, ts: now, ttl_s: 60 }, now + 61_000).src, 'defaults');
+  assert.equal(contractParams({ omega: 'junk', ts: now, ttl_s: 60 }, now).omega, 0, 'unreadable -> default');
+  assert.equal(CONTRACT.kappa.def, 5);
+});
+
+await t('CRO veto only reduces risk', () => {
+  const p = { qstar: 0.8, omega: 0, kappa: 5 };
+  const v = applyVeto(p, { widen: 0.2, size: 3, qstarCap: 0.5 });
+  assert.deepEqual([v.widen, v.sizeMult, v.qstar, v.paused], [1, 1, 0.5, false], 'narrowing and enlarging are ignored');
+  assert.equal(applyVeto(p, { pause: true }).paused, true);
+  assert.equal(applyVeto(p, { widen: 3 }).widen, 3);
+});
+
+await t('Inventory skew: long leans to sell (asks nearer), short to buy; ω adds; clamped', () => {
+  assert.equal(lean({ x: 0 }), 0);
+  assert.ok(lean({ x: 0.5 }) < 0); assert.ok(lean({ x: -0.5 }) > 0);
+  assert.equal(lean({ omega: 1, x: -1 }), 1, 'clamped');
+  assert.equal(lean({ qstar: 0.5, x: 0.5 }), 0, 'at the target: no pull');
+  const m = sideModes(-1, 0.5); assert.deepEqual(m, { bid: 1, ask: 0 }, 'lean -1: ask peak at the nearest level, bid peak farthest');
+});
+
+await t('Widths: the widest of floor, volatility and spread; the veto only widens', () => {
+  const w = widths(cfg, { sigma1sBps: 1, apiSpreadBps: 16 });
+  assert.equal(w.halfBps, 4); assert.equal(w.why, 'spread');
+  assert.equal(widths(cfg, { sigma1sBps: 10, apiSpreadBps: 16 }).why, 'vol');
+  assert.equal(widths(cfg, { sigma1sBps: null, apiSpreadBps: null }).halfBps, 3);
+  assert.equal(widths(cfg, { sigma1sBps: 1, apiSpreadBps: 4, widen: 2 }).halfBps, 6);
+  const v = new Volatility({ halfLifeMs: 1000 });
+  for (let i = 0; i <= 100; i++) v.update(i * 100, 100_000 * (1 + (i % 2 ? 1e-4 : 0)));   // ±1 bp every 100 ms
+  near(v.sigma1s(), Math.sqrt(10), 0.2, 'bp per sqrt(s)');
+});
+
+await t('Centre: Binance reference plus Paradex premium by default; API or Retail VAMP by choice', () => {
+  const pr = new Premium(60_000); pr.update(0, 100_030, 100_000);
+  const m = { reference: { src: 'perp', price: 100_000 }, apiVamp: 100_050, retailVamp: 100_020 };
+  near(centre(cfg, m, pr).price, 100_030, 1e-6);
+  assert.equal(centre({ ...cfg, fair: 'api-vamp' }, m, pr).price, 100_050);
+  assert.equal(centre({ ...cfg, fair: 'retail-vamp' }, m, pr).price, 100_020);
+  assert.equal(centre(cfg, { reference: null }, pr), null);
+  assert.equal(quoteConfig({ QUOTE_FAIR: 'bogus' }).fair, 'reference');
+});
+
+await t('Ladder: bids below and asks above the centre, on the tick, never crossing Paradex', () => {
+  const b = ladderPrices({ side: 'BUY', centre: 100_000, halfBps: 3, depthBps: 10, levels: 5, tick: 0.1, bestBid: 99_900, bestAsk: 100_010 });
+  assert.equal(b.length, 5); assert.ok(b.every((p) => p <= 99_970 && Math.abs(p * 10 - Math.round(p * 10)) < 1e-6));
+  assert.ok(b[0] > b[4], 'nearest first');
+  const crossed = ladderPrices({ side: 'BUY', centre: 100_000, halfBps: 3, depthBps: 0, levels: 1, tick: 0.1, bestAsk: 99_950 });
+  assert.deepEqual(crossed, [99_949.9], 'kept one tick under the best ask (would rest as post-only)');
+});
+
+await t('Budget: if every quote filled, |position| would still be <= MAX_POSITION', () => {
+  const base = { centre: 100_000, halfBps: 3, depthBps: 10, bestBid: 99_900, bestAsk: 100_100, hanging: [], params: { qstar: 0, omega: 0, kappa: 5 } };
+  const size = (b, side) => b.orders.filter((o) => o.side === side).reduce((a, o) => a + o.size, 0);
+  const flat = quoteBook(cfg, { ...base, position: 0 });
+  near(size(flat, 'BUY'), 0.0004, 1e-12); near(size(flat, 'SELL'), 0.0004, 1e-12);
+  const full = quoteBook(cfg, { ...base, position: 0.0004 });
+  assert.equal(size(full, 'BUY'), 0, 'full long: no bids'); near(size(full, 'SELL'), 0.0004, 1e-12);
+  const hung = quoteBook(cfg, { ...base, position: 0.0002, hanging: [{ side: 'SELL', size: 0.0002 }] });
+  near(size(hung, 'SELL'), 0.0002, 1e-12, 'sideMax 0.0004 includes the 0.0002 exit');
+  const fl = quoteBook(cfg, { ...base, position: 0, inflight: [{ side: 'BUY', remaining: 0.0002 }] });
+  near(size(fl, 'BUY'), 0.0002, 1e-12, 'a bid whose cancel has not landed still counts');
+  assert.equal(quoteBook(cfg, { ...base, position: 0, block: { BUY: true } }).orders.filter((o) => o.side === 'BUY').length, 0);
+});
+
+await t('Diff: close resting orders keep their queue place; others are cancelled and replaced', () => {
+  const resting = [{ id: 'a', side: 'BUY', price: 99_970, size: 0.0002 }, { id: 'b', side: 'SELL', price: 100_030, size: 0.0002 }];
+  const d = diffOrders(resting, [{ side: 'BUY', price: 99_971, size: 0.0002 }, { side: 'SELL', price: 100_060, size: 0.0002 }], { tolBps: 1, centre: 100_000 });
+  assert.deepEqual(d.keep.map((o) => o.id), ['a']); assert.deepEqual(d.cancel.map((o) => o.id), ['b']); assert.equal(d.place[0].price, 100_060);
+});
+
+await t('Paper book: rests after the ack, fills on a trade through our price, a late cancel can still be hit', () => {
+  const fills = [];
+  const o = new PaperOms({ ackMs: 14, cancelMs: 11, onFill: (f) => fills.push(f) });
+  const id = o.place({ side: 'BUY', price: 100, size: 0.0002 }, 0);
+  assert.equal(o.onTrade({ at: 10, px: 99, sz: 1, side: 'SELL' }).length, 0, 'not resting yet');
+  assert.equal(o.onTrade({ at: 20, px: 101, sz: 1, side: 'SELL' }).length, 0, 'traded above our bid');
+  assert.equal(o.onTrade({ at: 20, px: 100, sz: 1, side: 'BUY' }).length, 0, 'a taker buy never hits a bid');
+  o.cancel(id, 30);
+  assert.equal(o.onTrade({ at: 35, px: 100, sz: 0.0001, side: 'SELL' }).length, 1, 'cancel still on its way');
+  assert.equal(o.position, 0.0001); assert.equal(o.inflight(36).length, 1);
+  assert.equal(o.onTrade({ at: 45, px: 99, sz: 1, side: 'SELL' }).length, 0, 'cancel landed');
+  near(o.pnl(100), -0.0001 * 100 * 0.5e-4, 1e-12, 'only the maker fee');
+  assert.equal(fills.length, 1);
+});
+
+// A small hand-driven market for the Maker.
+function rig(env = {}) {
+  let clock = 1_000_000;
+  const m = { ok: true, ref: 100_000, level: 100_030, bid: 99_950, ask: 100_110 };
+  const market = {
+    gate: () => ({ ok: m.ok, reasons: m.ok ? [] : ['Paradex best/book stale'], reference: { src: 'perp', price: m.ref } }),
+    snapshot: () => ({ reference: { src: 'perp', price: m.ref }, apiVamp: m.level, apiBid: m.bid, apiAsk: m.ask, apiSpreadBps: ((m.ask - m.bid) / m.level) * 1e4, retailMid: m.level, retailVamp: m.level }),
+  };
+  const oms = new PaperOms({ now: () => clock });
+  const mk = new Maker(quoteConfig({ ...ENV, ...env }), { market, oms, now: () => clock });
+  return { m, oms, mk, at: () => clock, go: (ms) => { clock += ms; return clock; } };
+}
+
+await t('Maker: quotes both sides on the defaults around the reference + premium', () => {
+  const r = rig();
+  const d = r.mk.tick(r.go(100));
+  assert.equal(d.quoting, true); assert.equal(d.params.src, 'defaults'); near(d.centre.price, 100_030, 1e-6);
+  const rest = r.oms.resting();
+  assert.ok(rest.some((o) => o.side === 'BUY') && rest.some((o) => o.side === 'SELL'));
+  assert.ok(rest.every((o) => (o.side === 'BUY' ? o.price < 100_030 : o.price > 100_030)));
+  r.mk.tick(r.go(100));
+  assert.equal(r.oms.counts.placed, rest.length, 'nothing moved: nothing re-sent');
+  assert.match(describeMaker(r.mk.status()), /SHADOW[\s\S]*Would rest now[\s\S]*bid/);
+});
+
+await t('Maker: the gate closing pulls everything, hanging exits included', () => {
+  const r = rig();
+  r.mk.tick(r.go(100));
+  r.m.ok = false;
+  const d = r.mk.tick(r.go(100));
+  assert.equal(d.quoting, false); assert.equal(r.oms.resting().length, 0);
+  assert.match(describeMaker(r.mk.status()), /NOT quoting \(Paradex best\/book stale\)/);
+});
+
+await t('Fast cancel: a 2 bp Binance drop within 200 ms pulls the bids at once and keeps them out 1 s', () => {
+  const r = rig();
+  r.mk.tick(r.go(100));
+  r.mk.onReference(r.go(10), 100_000);
+  const hit = r.mk.onReference(r.go(50), 99_975);   // -2.5 bp in 50 ms
+  assert.equal(hit.side, 'BUY'); assert.ok(hit.cancelled > 0);
+  assert.equal(r.oms.resting().filter((o) => o.side === 'BUY').length, 0);
+  assert.ok(r.oms.resting().some((o) => o.side === 'SELL'), 'asks stay');
+  r.m.ref = 99_975;
+  r.mk.tick(r.go(100));
+  assert.equal(r.oms.resting().filter((o) => o.side === 'BUY').length, 0, 'still in cooldown');
+  r.mk.tick(r.go(1000));
+  assert.ok(r.oms.resting().some((o) => o.side === 'BUY'), 'back after the cooldown');
+  assert.equal(r.mk.onReference(r.go(300), 99_976), null, 'small moves do nothing');
+  // exits stay by default in code, and go too with QUOTE_HANG_FAST_CANCEL = "on"
+  for (const [env, stays] of [[{}, true], [{ QUOTE_HANG_FAST_CANCEL: 'on' }, false]]) {
+    const q = rig(env);
+    q.mk.tick(q.go(100));
+    const b = q.oms.resting().filter((o) => o.side === 'BUY').sort((x, y) => y.price - x.price)[0];
+    q.oms.onTrade({ at: q.go(20), px: b.price, sz: 0.0002, side: 'SELL' });
+    q.mk.onReference(q.go(10), 100_000); q.mk.onReference(q.go(50), 100_030);   // +3 bp: asks pulled
+    assert.equal(q.oms.resting().some((o) => o.role === 'hang'), stays, JSON.stringify(env));
+  }
+});
+
+await t('Hanging orders: a bid fill leaves a reduce-only exit where the paired ask was; it never outgrows the position', () => {
+  const r = rig();
+  r.mk.tick(r.go(100));
+  const bid = r.oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
+  r.oms.onTrade({ at: r.go(20), px: bid.price, sz: 0.0002, side: 'SELL' });
+  assert.equal(r.oms.position, 0.0002);
+  const exit = r.oms.resting().find((o) => o.role === 'hang');
+  assert.equal(exit.side, 'SELL'); near(exit.price, bid.price * 1.0008, 0.11, 'half 4 bp: 8 bp above the fill'); assert.equal(exit.size, 0.0002);
+  r.mk.tick(r.go(100));
+  assert.ok(r.oms.resting().some((o) => o.id === exit.id), 'the ladder leaves it alone');
+  const ladderAsk = r.oms.resting().filter((o) => o.side === 'SELL' && o.role === 'ladder').reduce((a, o) => a + o.size, 0);
+  near(ladderAsk + exit.size, 0.0004, 1e-12, 'asks never more than one side\'s maximum');
+  // a ladder ask closes the position instead: the exit goes at the next tick
+  const la = r.oms.resting().filter((o) => o.side === 'SELL' && o.role === 'ladder').sort((a, b) => a.price - b.price)[0];
+  if (la.price < exit.price) {
+    r.oms.onTrade({ at: r.go(20), px: la.price, sz: 0.0002, side: 'BUY' });
+    r.mk.tick(r.go(100));
+    assert.ok(!r.oms.resting().some((o) => o.id === exit.id), 'exit dropped once flat');
+  }
+  // old exits go too
+  const r2 = rig({ QUOTE_HANG_MAX_S: '2' });
+  r2.mk.tick(r2.go(100));
+  const b2 = r2.oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
+  r2.oms.onTrade({ at: r2.go(20), px: b2.price, sz: 0.0002, side: 'SELL' });
+  r2.mk.tick(r2.go(2500));
+  assert.equal(r2.oms.resting().filter((o) => o.role === 'hang').length, 0, 'dropped after QUOTE_HANG_MAX_S');
+});
+
+await t('Settings: off unless QUOTING = "shadow"; wrangler.toml turns shadow on; no live mode exists', () => {
+  assert.equal(quoteConfig({}).mode, 'off'); assert.equal(quoteConfig({ QUOTING: 'live' }).mode, 'off');
+  const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.match(toml, /^QUOTING = "shadow"/m);
+  assert.equal(quoteConfig({ QUOTE_HANG_FAST_CANCEL: 'on' }).hangFastCancel, true); assert.equal(quoteConfig({}).hangFastCancel, false);
+  assert.match(toml, /^MAX_POSITION = "0\.0004"/m, 'tiny limit unchanged');
+});
+
+await t('No order path: the step-2 files import no Paradex client, signer or fetch', () => {
+  for (const f of ['maker.js', 'quoter.js', 'profile.js', 'paper-oms.js']) {
+    const src = readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /paradex-client|paradex-sign|executor\.js|fetch\s*\(|WebSocket/, f);
+  }
+});
+
+await t('Live wiring: the Observer ticks the Maker; Binance prices and Paradex trades reach it at once', () => {
+  let clock = 2_000_000;
+  const obs = new Observer(h1Config({ H1_FEED: 'on' }), { now: () => clock, fetchFn: async () => ({ status: 503 }), setTimer: () => {}, every: () => 0, stopEvery: () => {} });
+  const oms = new PaperOms({ now: () => clock });
+  const mk = new Maker(quoteConfig(ENV), { market: marketFromFeed(obs), oms, now: () => clock });
+  attachMaker(obs, mk);
+  const f = obs.feed;
+  const feedAll = () => {
+    f.onBinance({ kind: 'bbo', symbol: 'USDCUSDT', bid: 1, ask: 1, at: clock });
+    f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: 99_999, ask: 100_001, at: clock });
+    f.onParadex('bbo', { bid: '99950', ask: '100110', bid_size: '1', ask_size: '1', last_updated_at: clock }, clock);
+    f.onParadex('order_book', { update_type: 's', inserts: [{ side: 'BUY', price: '99950', size: '1' }, { side: 'SELL', price: '100110', size: '1' }], last_updated_at: clock }, clock);
+    f.onParadex('order_book_retail', { update_type: 's', inserts: [{ side: 'BUY', price: '100029', size: '1' }, { side: 'SELL', price: '100031', size: '1' }], last_updated_at: clock }, clock);
+  };
+  feedAll(); clock += 100; feedAll(); obs.tick(clock);
+  assert.equal(mk.last.quoting, true, JSON.stringify(mk.last)); assert.equal(mk.last.centre.src, 'reference (spot-raw)');
+  near(mk.last.centre.price, 100_030, 0.5);
+  const bid = oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
+  clock += 50;
+  f.onParadex('trades', { id: 't1', price: String(bid.price), size: '0.0002', side: 'SELL', created_at: clock }, clock);
+  assert.equal(oms.position, 0.0002, 'paper fill from a live trade');
+  clock += 10;
+  f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: 99_970, ask: 99_972, at: clock });   // -3 bp
+  assert.equal(mk.block.BUY > clock, true, 'fast cancel from a live Binance price');
+  obs.stop();
+});
+
+await t('Replay of exported rows: the /h1/export CSV runs through the same loop', () => {
+  const rows = [];
+  for (let i = 0; i < 600; i++) {
+    const t0 = 1_800_000_000_000 + i * 100, px = 90_000 + Math.sin(i / 50) * 20;
+    const r = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
+    Object.assign(r, { t: t0, bid: px * 0.9992, ask: px * 1.0008, fair: px, binanceUsd: px * 0.9997, perpUsd: i > 300 ? px * 0.9997 : null, retailBid: px - 0.5, retailAsk: px + 0.5 });
+    rows.push(SNAPSHOT_COLS.map((c) => r[c]));
+  }
+  const csv = snapshotsCsv([{ cols: SNAPSHOT_COLS, rows }]);
+  const trades = 't,at,price,size,side\n' + Array.from({ length: 30 }, (_, k) => { const at = 1_800_000_000_000 + 1000 + k * 1900; return `${at},${at},${(90_000 + Math.sin((k * 19) / 50) * 20 + (k % 2 ? 80 : -80)).toFixed(1)},0.001,${k % 2 ? 1 : -1}`; }).join('\n');
+  const r = runSession(fromCsv(csv, trades));
+  assert.ok(r.st.stats.quoting > 500, `quoted ${r.st.stats.quoting} ticks`);
+  assert.ok(r.st.counts.fills > 0);
+  assert.ok(Math.abs(r.st.position) <= 0.0004 + 1e-12);
+});
+
+await t('Replayed 30-minute session: within limits, fast cancel avoids picked-off fills', () => {
+  const ev = synthetic();
+  const W = { QUOTE_HANG_FAST_CANCEL: 'on' };   // as in wrangler.toml
+  const on = runSession(ev, W), off = runSession(ev, { ...W, QUOTE_FAST_CANCEL_BPS: 'off' });
+  console.log(`      ${SUMMARY_HEAD}\n      ${summaryLine('defaults', on)}\n      ${summaryLine('fast cancel off', off)}`);
+  for (const r of [on, off]) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `max position ${r.st.stats.maxAbsPos}`);
+  assert.ok(on.informedHit <= off.informedHit, 'fewer fills from the fast traders');
+  assert.ok(on.st.stats.fastCancels > 10);
+  assert.equal(on.st.stats.onDefaults, on.st.stats.quoting, 'no signal: always on the defaults');
+});
+
+if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
+console.log('\nall step-2 tests passed');

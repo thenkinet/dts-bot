@@ -1,0 +1,88 @@
+// paper-oms.js: a pretend order book for step 2's shadow mode and replays. NOTHING HERE TALKS TO PARADEX.
+//
+// Like quantpylib's design (one agent, two order managers: a real one live and a mock one in replays),
+// maker.js only ever sees an "oms" with place / cancel / resting / position. In this PR the only oms that
+// exists is this paper one: it has no network access, no keys and no client. A real one is a later PR,
+// on Thierry's decision.
+//
+// How a paper order fills (an assumption, unverified, to be checked against real fills later):
+//   - An order rests ackMs after it is "sent" (Tokyo: place -> ack ~14 ms) and a cancel takes effect
+//     cancelMs after it is "sent" (~11 ms); a trade in between still fills it.
+//   - Our quotes would usually be the best price in Paradex's thin API book, so a recorded trade whose
+//     taker sold at or below our bid would have hit our bid first (and a taker buy at or above our ask our
+//     ask). Fill size: up to the trade's size. Fill price: our price. Fee: the Pro maker fee.
+//   - It ignores that our order would have changed what others did (and RPI / Retail-only liquidity).
+
+let seq = 0;
+
+export class PaperOms {
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, onFill = null, now = () => Date.now() } = {}) {
+    Object.assign(this, { ackMs, cancelMs, makerFeeBps, onFill, now });
+    this.orders = new Map();   // id -> { id, side, price, size, remaining, role, sentAt, liveAt, cancelAt, meta }
+    this.position = 0;         // BTC, + long
+    this.cash = 0;             // USD
+    this.fees = 0;
+    this.fills = [];           // newest last, capped
+    this.counts = { placed: 0, cancelled: 0, fills: 0, volume: 0 };
+  }
+
+  place({ side, price, size, role = 'ladder', meta = null }, t = this.now()) {
+    const id = `p${++seq}`;
+    this.orders.set(id, { id, side, price, size, remaining: size, role, meta, sentAt: t, liveAt: t + this.ackMs, cancelAt: null });
+    this.counts.placed++;
+    return id;
+  }
+
+  cancel(id, t = this.now()) {
+    const o = this.orders.get(id);
+    if (!o || o.cancelAt != null) return false;
+    o.cancelAt = t + this.cancelMs;
+    this.counts.cancelled++;
+    return true;
+  }
+
+  // Orders not cancelled (what the strategy considers resting, including ones still on their way).
+  resting() { return [...this.orders.values()].filter((o) => o.cancelAt == null); }
+
+  // Orders whose cancel was sent but has not landed yet (they can still fill).
+  inflight(t = this.now()) { return [...this.orders.values()].filter((o) => o.cancelAt != null && t < o.cancelAt); }
+
+  // Drop the cancelled ones whose cancel has landed.
+  sweep(t = this.now()) { for (const [id, o] of this.orders) if (o.cancelAt != null && t >= o.cancelAt) this.orders.delete(id); }
+
+  // One Paradex trade: { at, px, sz, side } with side = the taker's side (BUY = someone bought).
+  onTrade(tr) {
+    const t = tr.at;
+    this.sweep(t);
+    let left = tr.sz;
+    const side = String(tr.side).toUpperCase();
+    // Best price first: the highest bids for a taker sell, the lowest asks for a taker buy.
+    const hit = [...this.orders.values()]
+      .filter((o) => t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt)
+        && ((side === 'SELL' && o.side === 'BUY' && tr.px <= o.price) || (side === 'BUY' && o.side === 'SELL' && tr.px >= o.price)))
+      .sort((a, b) => (side === 'SELL' ? b.price - a.price : a.price - b.price));
+    const out = [];
+    for (const o of hit) {
+      if (left <= 1e-12) break;
+      const q = Math.min(o.remaining, left);
+      left -= q; o.remaining -= q;
+      const fee = (q * o.price * this.makerFeeBps) / 10_000;
+      const sgn = o.side === 'BUY' ? 1 : -1;
+      this.position = round8(this.position + sgn * q);
+      this.cash -= sgn * q * o.price + fee;
+      this.fees += fee;
+      const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee };
+      this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
+      this.counts.fills++; this.counts.volume += q * o.price;
+      if (o.remaining <= 1e-12) this.orders.delete(o.id);
+      out.push(f);
+    }
+    for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
+    return out;
+  }
+
+  // Paper PnL in USD, marking the position at px.
+  pnl(px) { return this.cash + (px > 0 ? this.position * px : 0); }
+}
+
+const round8 = (x) => Math.round(x * 1e8) / 1e8;

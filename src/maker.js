@@ -1,0 +1,210 @@
+// maker.js: step 2, quoting on the contract's defaults. The one file to read to see how the bot would quote.
+//
+// SHADOW ONLY in this PR: it is handed a paper order book (paper-oms.js) and nothing else. It cannot
+// place, change or cancel a real order; there is no code path from here to Paradex.
+//
+// Every 100 ms (tick):
+//   1. Ask the quote gate (health.js, PR #59). Closed, or the CRO veto says pause -> pull everything.
+//   2. Centre = the Binance reference plus Paradex's smoothed premium (QUOTE_FAIR, see quoter.js).
+//   3. Parameters = the signal's ω, κ, q* if one is valid, else the defaults (0, 5, 0); CRO veto applied.
+//   4. Width = max(floor, volatility, Paradex spread); lean = ω + pull toward q* (inventory skew).
+//   5. Ladder = scaled-beta lots over QUOTE_LEVELS prices per side, never more than MAX_POSITION allows.
+//   6. Keep resting orders that are still close to their target (queue place), cancel the rest, place new.
+// On every Binance price (fast cancel): if it moved QUOTE_FAST_CANCEL_BPS within QUOTE_FAST_WINDOW_MS,
+//   pull the side in the way at once (bids on a drop, asks on a rise) and keep it out for QUOTE_COOLDOWN_MS.
+//   Exits (hanging orders) stay unless QUOTE_HANG_FAST_CANCEL = "on": being lifted on one only closes a position.
+// On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
+//   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
+//   from the centre, or with everything else when the gate closes.
+import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders } from './quoter.js';
+import { spreadBps } from './feed.js';
+
+export class Maker {
+  // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
+  // signal(): the last accepted contract message or null. veto(): the CRO's limits or null.
+  constructor(cfg, { market, oms, now = () => Date.now(), signal = () => null, veto = () => null, log = null }) {
+    Object.assign(this, { cfg, market, oms, now, signal, veto, log });
+    this.premium = new Premium(cfg.premiumTauMs);
+    this.vol = new Volatility();
+    this.refs = [];                       // recent reference prices [t, px] for the fast cancel
+    this.block = { BUY: 0, SELL: 0 };     // side kept out until this time
+    this.startedAt = now();
+    this.last = null;                     // the last tick's decision, for /quotes
+    this.stats = { ticks: 0, quoting: 0, gated: 0, reasons: {}, fastCancels: 0, hangs: 0, hangsFilled: 0, hangsDropped: 0,
+      onDefaults: 0, halfSum: 0, halfN: 0, why: {}, maxAbsPos: 0, pnlStart: null };
+    oms.onFill = (f) => this.onFill(f);
+  }
+
+  // ---- 1. The 100 ms loop -------------------------------------------------------------------------
+  tick(t = this.now()) {
+    this.stats.ticks++;
+    this.oms.sweep?.(t);
+    const m = this.market.snapshot(t);
+    // Paradex's own level against Binance: the Retail mid when fresh (tight book), else the API VAMP.
+    const level = m.retailMid > 0 ? m.retailMid : m.apiVamp;
+    if (m.reference?.price > 0 && level > 0) this.premium.update(t, level, m.reference.price);
+
+    const g = this.market.gate(t);
+    const params = applyVeto(contractParams(this.signal(), t), this.veto());
+    const c = g.ok ? centre(this.cfg, m, this.premium) : null;
+    if (!g.ok || params.paused || !c) {
+      const reasons = !g.ok ? g.reasons : params.paused ? ['CRO pause'] : ['no centre price yet'];
+      for (const r of reasons) this.stats.reasons[r] = (this.stats.reasons[r] || 0) + 1;
+      this.stats.gated++;
+      this.pullAll(t, reasons.join('; '));
+      this.last = { t, quoting: false, reasons };
+      return this.last;
+    }
+    this.stats.quoting++;
+    if (params.src === 'defaults') this.stats.onDefaults++;
+    this.vol.update(t, c.price);
+
+    // ---- 2. Widths and the ladder ----
+    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen });
+    this.stats.halfSum += w.halfBps; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
+    this.tidyHangs(t, c.price);
+    const hanging = this.oms.resting().filter((o) => o.role === 'hang');
+    const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
+    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
+      position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
+
+    // ---- 3. Keep / cancel / place ----
+    const ladder = this.oms.resting().filter((o) => o.role === 'ladder');
+    const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price });
+    for (const o of d.cancel) this.oms.cancel(o.id, t);
+    for (const o of d.place) this.oms.place({ ...o, role: 'ladder' }, t);
+
+    const pos = Math.abs(this.oms.position);
+    if (pos > this.stats.maxAbsPos) this.stats.maxAbsPos = pos;
+    this.stats.lastPx = c.price;
+    if (this.stats.pnlStart == null) this.stats.pnlStart = this.oms.pnl(c.price);
+    this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, params, block,
+      kept: d.keep.length, cancelled: d.cancel.length, placed: d.place.length };
+    return this.last;
+  }
+
+  // ---- 2. Fast cancel, on every Binance price ------------------------------------------------------
+  onReference(t, px) {
+    if (!(px > 0)) return null;
+    const win = this.cfg.fastMs;
+    this.refs.push([t, px]);
+    while (this.refs.length && this.refs[0][0] < t - win) this.refs.shift();
+    let hi = -Infinity, lo = Infinity;
+    for (const [, p] of this.refs) { if (p > hi) hi = p; if (p < lo) lo = p; }
+    const drop = ((hi - px) / hi) * 10_000, rise = ((px - lo) / lo) * 10_000;
+    const side = drop >= this.cfg.fastBps ? 'BUY' : rise >= this.cfg.fastBps ? 'SELL' : null;
+    if (!side) return null;
+    const fresh = t >= this.block[side];
+    this.block[side] = t + this.cfg.cooldownMs;
+    let n = 0;
+    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t); n++; }
+    if (fresh) this.stats.fastCancels++;
+    this.refs = [[t, px]];                // the move is spent: measure the next one from here
+    return { side, moveBps: side === 'BUY' ? -drop : rise, cancelled: n };
+  }
+
+  // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
+  onFill(f) {
+    if (f.role === 'hang') { this.stats.hangsFilled++; return; }
+    const side = f.side === 'BUY' ? 'SELL' : 'BUY';
+    // The other half of the pair: the exit sits where the opposite quote was when we got filled (twice the
+    // half-width past the fill price), plus QUOTE_HANG_EDGE_BPS.
+    const half = this.last?.width?.halfBps ?? this.cfg.minHalfBps;
+    const e = (2 * half + this.cfg.hangEdgeBps) / 10_000, tick = this.cfg.tick;
+    const raw = side === 'SELL' ? f.price * (1 + e) : f.price * (1 - e);
+    const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
+    this.oms.place({ side, price, size: f.size, role: 'hang', meta: { entry: f.price, at: f.at } }, f.at);
+    this.stats.hangs++;
+  }
+
+  // Exits that are too old or too far go; exits larger than the position (a ladder order closed some of it)
+  // shrink, so a hanging order never adds to the position.
+  tidyHangs(t, px) {
+    const cap = { SELL: Math.max(0, this.oms.position), BUY: Math.max(0, -this.oms.position) };
+    for (const o of this.oms.resting().filter((x) => x.role === 'hang').sort((a, b) => b.meta.at - a.meta.at)) {
+      const far = (Math.abs(o.price - px) / px) * 10_000 > this.cfg.hangMaxBps, old = t - o.meta.at > this.cfg.hangMaxMs;
+      if (far || old || cap[o.side] < o.remaining - 1e-12) { this.oms.cancel(o.id, t); this.stats.hangsDropped++; continue; }
+      cap[o.side] -= o.remaining;
+    }
+  }
+
+  pullAll(t, why) {
+    const live = this.oms.resting();
+    for (const o of live) this.oms.cancel(o.id, t);
+    if (live.length) this.log?.({ event: 'maker.pull', why, cancelled: live.length });
+  }
+
+  // ---- What /quotes shows --------------------------------------------------------------------------
+  status(t = this.now()) {
+    const s = this.stats, px = s.lastPx;
+    const rest = this.oms.resting().sort((a, b) => b.price - a.price);
+    return {
+      mode: this.cfg.mode, upMs: t - this.startedAt, last: this.last, resting: rest,
+      position: this.oms.position, pnl: px ? this.oms.pnl(px) - (s.pnlStart || 0) : 0, fees: this.oms.fees,
+      counts: this.oms.counts, fills: this.oms.fills.slice(-5), stats: s,
+      avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, cfg: this.cfg,
+    };
+  }
+}
+
+// The live market for the Maker, read from the H1 Observer (strategy.js). Read-only.
+export function marketFromFeed(obs) {
+  const f = obs.feed;
+  return {
+    gate: (t) => obs.quoteGate(t),
+    snapshot: (t) => {
+      const fresh = (at, ms) => at != null && t - at <= ms;
+      const bbo = f.bbo && fresh(f.bbo.at, 2000) ? f.bbo : null;
+      const lb = f.lob.receivedAt != null ? f.lob.best() : null;
+      const bid = bbo?.bid ?? lb?.bid, ask = bbo?.ask ?? lb?.ask;
+      const rb = fresh(f.lobRetail.receivedAt, 5000) ? f.lobRetail.best() : null;
+      const rv = rb ? f.lobRetail.vamp({ depthUsd: f.depthUsd }) : null;
+      return {
+        reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null,
+        apiSpreadBps: spreadBps(bid && ask ? { bid, ask } : null),
+        retailMid: rb?.bid > 0 && rb?.ask > 0 ? (rb.bid + rb.ask) / 2 : null, retailVamp: rv?.fair ?? null,
+      };
+    },
+  };
+}
+
+// Wire a Maker to the live Observer: the 100 ms tick, every Binance price (fast cancel) and every Paradex
+// trade (paper fills). Returns a function that unhooks it.
+export function attachMaker(obs, maker) {
+  const ref = (at) => { const r = obs.feed.reference(at); if (r) maker.onReference(at, r.price); };
+  const trade = (tr) => maker.oms.onTrade(tr);
+  obs.feed.refListeners.add(ref);
+  obs.feed.tradeListeners.add(trade);
+  obs.onTick = (t) => maker.tick(t);
+  return () => { obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade); obs.onTick = null; };
+}
+
+// The /quotes answer (fixed-width text for Telegram).
+export function describeMaker(st) {
+  if (!st) return 'Quoting is off (QUOTING is not "shadow" in wrangler.toml).';
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
+  const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
+  const s = st.stats, L = st.last;
+  const lines = [`Step 2 quoting: SHADOW (paper orders only, nothing sent to Paradex), up ${Math.round(st.upMs / 60_000)} min`];
+  if (!L) lines.push('No tick yet.');
+  else if (!L.quoting) lines.push(`Now: NOT quoting (${L.reasons.join('; ')})`);
+  else {
+    lines.push(`Centre ${n(L.centre.price, 1)} from ${L.centre.src}${L.centre.premiumBps != null ? `, Paradex premium ${n(L.centre.premiumBps)} bp` : ''}`);
+    lines.push(`Params ${L.params.src}: q* ${n(L.params.qstar, 2)}, ω ${n(L.params.omega, 2)}, κ ${n(L.params.kappa, 0)} · lean ${n(L.lean, 2)}`);
+    lines.push(`Width: nearest ${n(L.width.halfBps)} bp from centre (set by ${L.width.why}), ladder ${n(L.width.depthBps, 0)} bp deep`);
+    if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
+  }
+  lines.push('', 'Would rest now (price, size BTC, bp from centre):');
+  const c = L?.centre?.price;
+  if (!st.resting.length) lines.push('  (nothing)');
+  for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : ''}`);
+  lines.push('', 'Since start (paper):');
+  lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp`);
+  const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
+  if (top) lines.push(`  blocked by: ${top}`);
+  lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);
+  lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}`);
+  lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees`);
+  lines.push('', 'Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
+  return lines.join('\n');
+}
