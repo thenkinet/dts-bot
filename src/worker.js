@@ -13,6 +13,7 @@
 //   GET  /version    which code is live: the Worker's and the engine's (they differ for up to 5 min after a deploy). No key
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
 //   (Telegram /replay [hours] and /export [hours]: the recorded data, no Terminal; PR #62. Read-only)
+//   (Telegram /flow [hours]: Binance order-flow study, Retail trend follower + maker flow alarm, paper only; PR #67)
 //   GET  /quotes     step 2 in shadow: what the bot would quote now, with paper fills (header x-admin-token). Never trades
 //   GET  /app        the trade dashboard, a Telegram Mini App (page only, no data). Read-only
 //   GET  /app/data   its data: prices, paper quotes and fills, side panel (header x-telegram-init-data: Telegram's
@@ -39,7 +40,8 @@ import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './
 import { Maker, marketFromFeed, attachMaker, describeMaker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
-import { replayStored, replayVariants, describeReplay } from './replay-quotes.js';
+import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
+import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
 import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
@@ -290,15 +292,16 @@ export class Engine extends DurableObject {
     }
     // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
     // in the owner's chat; one at a time.
-    if ((url.pathname === '/replay' || url.pathname === '/export') && request.method === 'POST') {
-      const env = this.env, isReplay = url.pathname === '/replay';
-      if (this._dataJob) return Response.json({ refused: 'a /replay or /export is already running' });
+    // PR #67: /flow, the Binance order-flow study (flow.js), the same way: replayed over the saved hours.
+    if ((url.pathname === '/replay' || url.pathname === '/export' || url.pathname === '/flow') && request.method === 'POST') {
+      const env = this.env, isFlow = url.pathname === '/flow', isReplay = url.pathname === '/replay' || isFlow;
+      if (this._dataJob) return Response.json({ refused: 'a /replay, /flow or /export is already running' });
       const { hours: raw } = await request.json().catch(() => ({}));
       const hours = parseHours(raw, isReplay ? REPLAY_MAX_HOURS : 2, isReplay ? REPLAY_MAX_HOURS : EXPORT_MAX_HOURS);
       if (isReplay) {
         // The replay is heavy (seconds of computing): only while the bot is paused, so it can never slow real quoting.
         const ctl = await controlCall(env, '').catch(() => ({}));
-        if (!ctl.halted) return Response.json({ refused: 'the bot is not paused: /replay runs only while paused' });
+        if (!ctl.halted) return Response.json({ refused: `the bot is not paused: ${url.pathname} runs only while paused` });
       }
       const { from, to } = window(hours);
       const readMinutes = async (kind, a, b) => {
@@ -307,7 +310,10 @@ export class Engine extends DurableObject {
       };
       const pause = () => new Promise((r) => setTimeout(r, 0));   // lets the live feed run between slices
       const started = Date.now();
-      const job = isReplay
+      const job = isFlow
+        ? flowStored({ readMinutes, from, to, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents, pause })
+          .then((out) => telegram(env, `<pre>${esc(`${describeFlow(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'))
+        : isReplay
         ? replayStored({ readMinutes, from, to, variants: replayVariants(env), pause })
           .then((out) => telegram(env, `<pre>${esc(`${describeReplay(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'))
         : (async () => {
@@ -323,7 +329,7 @@ export class Engine extends DurableObject {
           if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
         })();
       this._dataJob = job
-        .catch((e) => telegram(env, `${isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`))
+        .catch((e) => telegram(env, `${isFlow ? 'Flow study' : isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`))
         .finally(() => { this._dataJob = null; });
       return Response.json({ started: true, hours });
     }
@@ -909,6 +915,7 @@ const COMMANDS = [
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
   { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
+  { command: 'flow', description: 'Binance order-flow study: Retail trend follower + maker alarm (paper), e.g. /flow 12h' },
   { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
@@ -1232,7 +1239,7 @@ export default {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
           await dashboardButton(env, url.origin);                  // PR #63: the Dashboard button next to the message box
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /dashboard.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /flow [hours], /dashboard.');
         }
         if (cmd === '/dashboard') {
           // PR #63: the trade dashboard (read-only). Sets the chat's Dashboard button and sends one to tap.
@@ -1278,11 +1285,12 @@ export default {
           const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
           await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
-        if (cmd === '/replay' || cmd === '/export') {
+        if (cmd === '/replay' || cmd === '/export' || cmd === '/flow') {
           // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
           const arg = (msg.text || '').trim().split(/\s+/)[1] || '';
           const r = await (await engine(env).fetch(`https://engine${cmd}`, { method: 'POST', body: JSON.stringify({ hours: arg }) })).json();
           await telegram(env, r.refused ? `${cmd} refused: ${r.refused}.`
+            : cmd === '/flow' ? `Running the order-flow study over the last ${r.hours} h (paper only). The tables come in about a minute.`
             : cmd === '/replay' ? `Replaying the last ${r.hours} h through step 2 (paper orders only). The table comes in about a minute.`
               : `Preparing the last ${r.hours} h as two files (rows and trades). They come in a moment.`);
         }

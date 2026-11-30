@@ -105,13 +105,27 @@ export class Maker {
     const drop = ((hi - px) / hi) * 10_000, rise = ((px - lo) / lo) * 10_000;
     const side = drop >= this.cfg.fastBps ? 'BUY' : rise >= this.cfg.fastBps ? 'SELL' : null;
     if (!side) return null;
-    const fresh = t >= this.block[side];
-    this.block[side] = t + this.cfg.cooldownMs;
-    let n = 0;
-    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, 'fast'); n++; }
+    const { fresh, n } = this.pullSide(t, side, 'fast');
     if (fresh) this.stats.fastCancels++;
     this.refs = [[t, px]];                // the move is spent: measure the next one from here
     return { side, moveBps: side === 'BUY' ? -drop : rise, cancelled: n };
+  }
+
+  // PR #67: the Binance order-flow alarm (flow.js FlowAlarm), used by /flow's replay only. side = the side to
+  // pull: 'SELL' when buyers rush in on Binance, 'BUY' when sellers do. Same pull and cooldown as a fast cancel.
+  onFlowAlarm(t, side) {
+    const { fresh, n } = this.pullSide(t, side, 'flow');
+    if (fresh) this.stats.flowCancels = (this.stats.flowCancels || 0) + 1;
+    return { side, cancelled: n };
+  }
+
+  // Cancel our resting orders on one side and keep that side out for QUOTE_COOLDOWN_MS.
+  pullSide(t, side, why) {
+    const fresh = t >= this.block[side];
+    this.block[side] = t + this.cfg.cooldownMs;
+    let n = 0;
+    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, why); n++; }
+    return { fresh, n };
   }
 
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------

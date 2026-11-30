@@ -45,6 +45,7 @@ src/profile.js          the scaled-beta order profile: Beta CDF, lots per level 
 src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
 src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
 src/data-jobs.js        /export and /replay from Telegram: hours, windows, gzip CSV files
+src/flow.js             Binance perp order flow: Retail trend follower and maker flow alarm on paper (/flow, PR #67)
 test/quote-replay.mjs   step 2 over a session (synthetic, or /h1/export CSVs): npm run quote-replay [rows.csv trades.csv] [KEY=VALUE]
 test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
 test/executor.test.mjs  executor tests against a simulated exchange with Retail's 300 ms delay (test/fake-paradex.mjs)
@@ -309,6 +310,20 @@ replays rows saved by `/h1/export` (and `/h1/export?trades=1`). From this PR the
 | `/export [hours]` (default 2 h) | two gzip CSV files in the chat: the 100 ms rows and the Paradex trades, same columns as `/h1/export` | at most 12 h; Telegram takes files up to 50 MB |
 
 Both are read-only, answer only the linked chat, and run one at a time in the background.
+
+## Binance order-flow study (`/flow`, PR #67)
+
+Each 100 ms row now also saves `perpBuy` and `perpSell`: Binance perp market buys and sells (BTC) since the row
+before. Order flow (OF) = buys − sells over a window. `/flow [hours]` (paused only, at most 12 h, ~11 s for 12 h
+offline) replays the saved hours through two paper studies, in one message:
+
+| Study | Rule | Compared settings |
+|---|---|---|
+| A. Retail trend follower | every second, OF over 1 min vs its values over the minute before: long when above p75 and up to p90, exit a long above p90 or below p50; short side mirrored (p25, p10, p50). IOC on the Retail book, filled at the Retail best price `FLOW_DELAY_MS` (320) after the signal if within `FLOW_IOC_SLIP_BPS` (3) of the signal price; Retail fees 0; Retail limits 3/s, 30/min, 300/h, 1,000/day obeyed | the rule; no speed bump (20 ms); hold at least 15 s; OF over 30 s; OF over 2 min |
+| B. Pro maker flow alarm | OF over 1 s above its p99 of the last 10 min (one value a second) pulls our asks; below p1 pulls our bids; same cooldown as a fast cancel (`Maker.onFlowAlarm`, replay only via `QUOTE_FLOW_CANCEL`) | today; + alarm p99; + alarm p99.9; alarm only (fast cancel off) |
+
+Rows saved before PR #67 carry no flow, so the study needs a few hours of new recording. Unverified: Retail
+fills at the Retail best price for our size; the 300 ms bump (from Paradex's docs).
 
 ## Trade dashboard: a Telegram Mini App (`/dashboard`, PR #63)
 
