@@ -252,7 +252,7 @@ export class FlowAlarm {
 export async function flowStored({ readMinutes, from, to, env, makerVariants = [], QuoteReplay, rowsToEvents, tradesToEvents, sliceMs = 10 * 60_000, pause = async () => {} }) {
   const trend = trendVariants(env).map((v) => ({ ...v, r: new TrendFollower(v.cfg) }));
   const makers = makerVariants.map((v) => ({ ...v, r: new QuoteReplay(v.env) }));
-  let rows = 0, flowRowsN = 0, trades = 0;
+  let rows = 0, flowRowsN = 0, trades = 0, rpiTrades = 0, rpiKnown = 0;
   for (let a = from; a < to; a += sliceMs) {
     const b = Math.min(to, a + sliceMs);
     const [rm, tm] = await Promise.all([readMinutes('rows', a, b), makers.length ? readMinutes('trades', a, b) : []]);
@@ -263,22 +263,26 @@ export async function flowStored({ readMinutes, from, to, env, makerVariants = [
     if (makers.length) {
       const ev = [];
       for (const m of rm) for (const x of rowsToEvents(m)) ev.push(x);
-      for (const m of tm) { const e = tradesToEvents(m); trades += e.length; for (const x of e) ev.push(x); }
+      for (const m of tm) { const e = tradesToEvents(m); trades += e.length; for (const x of e) { ev.push(x); if (x.rpiKnown) rpiKnown++; if (x.rpi) rpiTrades++; } }
       ev.sort((x, y) => x.at - y.at);
       for (const v of makers) v.r.feed(ev);
     }
     await pause();
   }
-  return { from, to, rows, flowRows: flowRowsN, trades, trend: trend.map((v) => ({ label: v.label, ...v.r.result() })), makers: makers.map((v) => ({ label: v.label, ...v.r.result() })) };
+  return { from, to, rows, flowRows: flowRowsN, trades, rpiTrades, rpiKnown, trend: trend.map((v) => ({ label: v.label, ...v.r.result() })), makers: makers.map((v) => ({ label: v.label, ...v.r.result() })) };
 }
 
-// The maker settings /flow compares: today's, and with the flow alarm at two strengths.
+// The maker settings /flow compares: today's, with the flow alarm at two strengths, and (PR #69) the
+// same quoting posted as RPI orders (Retail book, Retail takers only), with optimistic and strict fills.
 export function makerFlowVariants(env) {
   return [
     { label: 'today', env },
     { label: '+ flow alarm p99', env: { ...env, QUOTE_FLOW_CANCEL: 'on', QUOTE_FLOW_PCT: '99' } },
     { label: '+ flow alarm p99.9', env: { ...env, QUOTE_FLOW_CANCEL: 'on', QUOTE_FLOW_PCT: '99.9' } },
     { label: 'flow alarm only', env: { ...env, QUOTE_FLOW_CANCEL: 'on', QUOTE_FLOW_PCT: '99', QUOTE_FAST_CANCEL_BPS: 'off' } },
+    { label: 'RPI maker', env: { ...env, QUOTE_VENUE: 'rpi' } },
+    { label: 'RPI strict fills', env: { ...env, QUOTE_VENUE: 'rpi', QUOTE_RPI_FILL: 'strict' } },
+    { label: 'RPI + flow p99', env: { ...env, QUOTE_VENUE: 'rpi', QUOTE_FLOW_CANCEL: 'on', QUOTE_FLOW_PCT: '99' } },
   ];
 }
 
@@ -302,15 +306,19 @@ export function describeFlow(out) {
   }
   if (out.makers.length) {
     const m0 = out.makers[0];
-    lines.push('', 'B. Pro maker (paper), with and without the 1 s flow alarm',
+    lines.push('', 'B. Pro maker (paper): with and without the 1 s flow alarm, and as RPI orders',
       `${'setting'.padEnd(19)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'fast'.padStart(6)}${'flow'.padStart(6)}`,
       ...out.makers.map((r) => `${r.label.slice(0, 18).padEnd(19)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}`
         + `${String(r.st.stats.fastCancels).padStart(6)}${String(r.st.stats.flowCancels || 0).padStart(6)}`),
       '',
-      `${out.trades.toLocaleString('en-US')} Paradex trades in the window${m0?.minutes ? `, ${n(m0.minutes / 60, 1)} h replayed` : ''}.`,
+      `${out.trades.toLocaleString('en-US')} Paradex trades in the window${m0?.minutes ? `, ${n(m0.minutes / 60, 1)} h replayed` : ''}`
+        + (out.rpiKnown ? `, ${(out.rpiTrades || 0).toLocaleString('en-US')} of them RPI (Retail takers on RPI liquidity, the only ones RPI rows can fill on).` : '.'),
+      ...(out.makers.some((r) => /^RPI/.test(r.label)) && out.rpiKnown < out.trades
+        ? [`${(out.trades - out.rpiKnown).toLocaleString('en-US')} trades were saved before PR #69 without the RPI mark: they never fill the RPI rows, so run /flow on hours after the deploy.`] : []),
       'mkout = bp the price moved for us 1 s after a fill (below 0 = picked off) · fast = Binance-price cancels · flow = flow-alarm cancels.',
+      'RPI rows: quotes sit against the Retail best bid/ask and spread, fill only on RPI trades, same 0.5 bp maker fee (RPI fee unverified). Strict = the trade must go through our price, since RPI orders are last in line.',
       'The alarm is checked once per saved 100 ms row, so it is up to 100 ms later than it would be live.');
   }
-  lines.push('', 'Unverified: Retail fills assume our small size fills at the Retail best price; the 300 ms bump is taken from Paradex\'s docs.');
+  lines.push('', 'Unverified: Retail fills assume our small size fills at the Retail best price; the bump is ~315-360 ms as measured by /latencytest retail.');
   return lines.join('\n');
 }

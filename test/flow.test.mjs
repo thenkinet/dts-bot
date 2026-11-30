@@ -161,11 +161,58 @@ await t('/flow: both studies over saved minutes, read once; the answer names wha
   const env = { QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' };
   const out = await flowStored({ readMinutes, from: 0, to: 90 * 60_000, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents });
   assert.equal(reads, 18, 'rows and trades read once for all settings (9 slices of 10 min)');
-  assert.equal(out.trend.length, 5); assert.equal(out.makers.length, 4);
+  assert.equal(out.trend.length, 5); assert.equal(out.makers.length, 7);
   const text = describeFlow(out);
-  for (const s of ['A. Retail trend follower', '1-min bars', 'volume bars', 'no bump', 'B. Pro maker', '+ flow alarm p99', 'Unverified']) assert.ok(text.includes(s), s);
+  for (const s of ['A. Retail trend follower', '1-min bars', 'volume bars', 'no bump', 'B. Pro maker', '+ flow alarm p99', 'RPI maker', 'RPI strict fills', 'RPI + flow p99', 'Unverified']) assert.ok(text.includes(s), s);
   const empty = describeFlow(await flowStored({ readMinutes: async () => [], from: 0, to: 3_600_000, env, makerVariants: [], QuoteReplay, rowsToEvents, tradesToEvents }));
   assert.ok(empty.includes('No Binance order flow saved'));
+});
+
+// PR #69: the RPI maker (paper). Same quoting, posted as RPI orders: the Retail book, Retail takers only.
+const resting = (r, at, side) => [...r.oms.orders.values()].filter((o) => o.side === side && at >= o.liveAt && o.cancelAt == null).sort((a, b) => b.price - a.price);
+
+await t('RPI maker: quotes sit against the Retail book; only trades marked RPI fill them; strict needs a trade through our price', () => {
+  const ev = [...minutes({ ms: 3 * 60_000, half: 0.7 }).values()].flatMap((m) => rowsToEvents(m));
+  assert.ok(ev.some((e) => e.kind === 'paradex' && e.rb === 100_000 - 0.7 && e.ra === 100_000 + 0.7), 'Retail best bid/ask carried in the events');
+  const env = { QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' };
+  const mk = (x) => new QuoteReplay({ ...env, ...x }).feed(ev);
+  const pro = mk({}), rpi = mk({ QUOTE_VENUE: 'rpi' }), strict = mk({ QUOTE_VENUE: 'rpi', QUOTE_RPI_FILL: 'strict' });
+  const at = ev.at(-1).at;
+  const [b] = resting(rpi, at, 'BUY'), [s] = resting(rpi, at, 'SELL');
+  assert.ok(b && s, 'the RPI maker quotes both sides');
+  assert.ok(b.price < 100_000 + 0.7 && s.price > 100_000 - 0.7, `post-only against the Retail book (bid ${b.price}, ask ${s.price})`);
+  assert.equal(resting(strict, at, 'BUY')[0].price, b.price, 'strict quotes the same way');
+  // A Pro (non-RPI) taker sell far through every bid: fills the Pro maker, never the RPI maker.
+  const big = { at: at + 1, kind: 'trade', px: 99_000, sz: 0.0001, side: 'SELL', rpi: false };
+  pro.feed([big]); rpi.feed([big]);
+  assert.equal(pro.result().st.counts.fills, 1);
+  assert.equal(rpi.result().st.counts.fills, 0, 'non-RPI trades never reach RPI orders');
+  // A Retail taker on RPI liquidity, exactly at our bid: fills the optimistic RPI row, not the strict one.
+  const atBid = { at: at + 2, kind: 'trade', px: b.price, sz: 0.0001, side: 'SELL', rpi: true };
+  rpi.feed([atBid]); strict.feed([atBid]);
+  assert.equal(rpi.result().st.counts.fills, 1);
+  assert.equal(strict.result().st.counts.fills, 0, 'strict: RPI orders are last in line at their price');
+  strict.feed([{ ...atBid, at: at + 3, px: b.price - 0.1 }]);
+  assert.equal(strict.result().st.counts.fills, 1, 'strict: a trade through our price fills');
+  assert.equal(rpi.result().rpiTrades, 1);
+});
+
+await t('RPI maker: no Retail book, no quotes; trades saved before PR #69 never fill it and /flow says so', async () => {
+  const mins = minutes({ ms: 3 * 60_000 });
+  for (const m of mins.values()) for (const r of m.rows) { r[SNAPSHOT_COLS.indexOf('retailBid')] = null; r[SNAPSHOT_COLS.indexOf('retailAsk')] = null; }
+  const env = { QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' };
+  const r = new QuoteReplay({ ...env, QUOTE_VENUE: 'rpi' }).feed([...mins.values()].flatMap((m) => rowsToEvents(m))).result();
+  assert.equal(r.st.counts.placed, 0, 'nothing placed without the Retail book');
+  assert.deepEqual(tradesToEvents({ rows: [[1, 2, 100, 0.1, -1]] })[0].rpiKnown, false);
+  assert.equal(tradesToEvents({ rows: [[1, 2, 100, 0.1, -1, 1]] })[0].rpi, true);
+  const tr = new Map([[0, { rows: [[1000, 1000, 100_000, 0.001, -1], [2000, 2000, 100_000, 0.001, 1, 0], [3000, 3000, 100_000, 0.001, -1, 1]] }]]);
+  const fm = minutes({ ms: 10 * 60_000, net: () => 0.01 });
+  const readMinutes = async (kind, a, b) => [...(kind === 'trades' ? tr : fm).entries()].filter(([m]) => m >= a && m < b).map(([, v]) => v);
+  const out = await flowStored({ readMinutes, from: 0, to: 10 * 60_000, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents });
+  assert.equal(out.trades, 3); assert.equal(out.rpiKnown, 2); assert.equal(out.rpiTrades, 1);
+  const text = describeFlow(out);
+  assert.ok(text.includes('1 of them RPI'), text);
+  assert.ok(text.includes('saved before PR #69'), text);
 });
 
 await t('No order path: flow.js never sends anything', async () => {

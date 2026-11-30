@@ -16,6 +16,7 @@ import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.j
 import { FeedHealth, describeHealth } from './health.js';
 import { ParadexState, describeState, inReleaseWindow } from './paradex-state.js';
 import { dashboardEntries } from './dashboard.js';
+import { TRADE_COLS, tradeLine } from './trades.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -152,7 +153,7 @@ export class Observer {
     // Dashboard (PR #63): the minute's paper quotes and fills (h1q:) and its one-row summary (h1m:).
     try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs, { orders, marks, act })); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
-    if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: ['t', 'at', 'price', 'size', 'side'], rows: trades };
+    if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: TRADE_COLS, rows: trades };
     return Promise.resolve()
       .then(() => this.save(out))
       .catch((e) => console.log(JSON.stringify({ event: 'h1.save_failed', error: String(e.message || e) })));
@@ -272,8 +273,8 @@ export function snapshotsCsv(minutes) {
 
 // Saved trades as CSV.
 export function tradesCsv(minutes) {
-  const out = ['t,at,price,size,side'];
-  for (const m of minutes) for (const r of m.rows || []) out.push(r.join(','));
+  const out = [TRADE_COLS.join(',')];
+  for (const m of minutes) for (const r of m.rows || []) out.push(tradeLine(r));
   return out.join('\n') + '\n';
 }
 

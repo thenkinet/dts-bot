@@ -69,7 +69,8 @@ export class PaperOms {
     // Best price first: the highest bids for a taker sell, the lowest asks for a taker buy.
     const hit = [...this.orders.values()]
       .filter((o) => t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt)
-        && ((side === 'SELL' && o.side === 'BUY' && tr.px <= o.price) || (side === 'BUY' && o.side === 'SELL' && tr.px >= o.price)))
+        && ((side === 'SELL' && o.side === 'BUY' && (tr.strict ? tr.px < o.price : tr.px <= o.price))
+          || (side === 'BUY' && o.side === 'SELL' && (tr.strict ? tr.px > o.price : tr.px >= o.price))))
       .sort((a, b) => (side === 'SELL' ? b.price - a.price : a.price - b.price));
     const out = [];
     for (const o of hit) {

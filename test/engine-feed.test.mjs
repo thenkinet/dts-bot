@@ -48,7 +48,7 @@ await t('Engine /h1/export: saved 100 ms rows (or trades) of the last hours as C
   assert.equal(lines.length, 4, 'header + 3 rows from the last hour');
   assert.deepEqual(lines.slice(1).map((l) => l.split(',').slice(0, 2).join(',')), ['2,100', '3,101', '4,102']);
   const tr = await (await e.fetch(new Request('https://engine/h1/export?hours=1&trades=1'))).text();
-  assert.equal(tr, 't,at,price,size,side\n4,5,100.5,0.01,1\n');
+  assert.equal(tr, 't,at,price,size,side,rpi\n4,5,100.5,0.01,1,\n');
   const r3 = await e.fetch(new Request('https://engine/h1/export?hours=5'));
   assert.equal(r3.headers.get('x-minutes'), '2', 'capped at 2 hours per call');
 });

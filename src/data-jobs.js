@@ -3,6 +3,7 @@
 //   /replay [hours]  step 2's quoting replayed over the saved hours (replay-quotes.js), answered as a table
 // Read-only: it reads the engine's own storage and sends messages and files to the owner's chat only.
 import { SNAPSHOT_COLS } from './feed.js';
+import { TRADE_COLS, tradeLine } from './trades.js';
 
 export const EXPORT_MAX_HOURS = 12;
 export const REPLAY_MAX_HOURS = 12;
@@ -28,7 +29,7 @@ export function rowLines(minute, cols = SNAPSHOT_COLS) {
   const idx = cols.map((c) => (minute.cols || []).indexOf(c));
   return (minute.rows || []).map((r) => idx.map((i) => (i < 0 || r[i] == null ? '' : r[i])).join(','));
 }
-export const tradeLines = (minute) => (minute.rows || []).map((r) => r.join(','));
+export const tradeLines = (minute) => (minute.rows || []).map(tradeLine);
 
 // One gzip-compressed CSV built a slice at a time, so hours of rows never sit in memory uncompressed.
 // readMinutes(kind, from, to) -> saved minutes in [from, to). Returns { bytes, lines, minutes }.
@@ -38,7 +39,7 @@ export async function gzipCsv({ kind, readMinutes, from, to, pause = async () =>
   const out = new Response(cs.readable).arrayBuffer();
   const w = cs.writable.getWriter();
   let lines = 0, minutes = 0;
-  await w.write(enc.encode(`${kind === 'trades' ? 't,at,price,size,side' : SNAPSHOT_COLS.join(',')}\n`));
+  await w.write(enc.encode(`${kind === 'trades' ? TRADE_COLS.join(',') : SNAPSHOT_COLS.join(',')}\n`));
   for (let a = from; a < to; a += SLICE_MS) {
     const got = await readMinutes(kind, a, Math.min(to, a + SLICE_MS));
     const ls = [];
