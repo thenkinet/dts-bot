@@ -97,6 +97,7 @@ const execConfig = (env) => ({
 const RECONCILE_MS = 60_000;
 const RETRY_MS = 10_000;              // a signal that could not start is retried this soon
 const MAX_START_TRIES = 3;
+const SIGNAL_HOLD_MAX_MS = 20 * 60_000;   // PR #61: a signal waits at most this long for a Paradex release to end
 const SEEN_TTL_MS = 7 * 86_400_000;   // idempotency keys kept 7 days
 const stopBps = (env) => Number(env.DISASTER_STOP_BPS || DEFAULT_STOP_BPS);
 
@@ -148,6 +149,14 @@ export class Engine extends DurableObject {
       relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
       // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
       onAlert: (text) => telegram(env, text).catch((e) => console.log(JSON.stringify({ event: 'h1.alert_failed', error: String(e.message || e) }))),
+      // PR #61: Paradex's system state (public, no key): releases every weekday ~04:30 UTC (paradex-state.js).
+      readState: async () => {
+        const r = await fetch(`${BASES[env.PARADEX_ENV || 'prod'] || BASES.prod}/system/state`, { headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const j = await r.json();
+        if (!j?.status) throw new Error('no status in answer');
+        return j.status;
+      },
       // Our own orders and fills need the login token; without keys, public data only.
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
@@ -221,6 +230,8 @@ export class Engine extends DurableObject {
       if (env.LATENCY_TEST !== 'on') return Response.json({ refused: 'LATENCY_TEST is not "on" in wrangler.toml' });
       if (!looksSet(env.PARADEX_ACCOUNT) || !looksSet(env.PARADEX_PRIVATE_KEY)) return Response.json({ refused: 'no Paradex keys' });
       if (this._latencyTest) return Response.json({ refused: 'a latency test is already running' });
+      const down = this.paradexBlocking();
+      if (down) return Response.json({ refused: `${down} (Paradex release): try again once it is ok` });
       // The test runs whether or not the bot is paused: the pause keeps blocking signals and every other
       // order; only these minimum-size, post-only, far-from-market test orders go through. Any halt request
       // (/killall, the daily-loss stop) sent after it starts stops it before its next order.
@@ -367,6 +378,24 @@ export class Engine extends DurableObject {
 
     const queue = (await st.get('queue')) || [];
     if (!queue.length) return this.reconcile();
+
+    // PR #61: Paradex in a release (cancel_only, post_only, maintenance, or settling after): the signal
+    // waits in the queue (re-checked every 15 s), with one Telegram note. After SIGNAL_HOLD_MAX_MS it is dropped.
+    const down = this.paradexBlocking();
+    if (down) {
+      const q = queue.at(-1), heldAt = q.heldAt || Date.now();
+      if (Date.now() - heldAt > SIGNAL_HOLD_MAX_MS) {
+        await st.put({ queue: [], last: { signalId: q.id, refused: `${down} for over ${SIGNAL_HOLD_MAX_MS / 60_000} min` } });
+        await telegram(env, `Signal ${q.id} (${q.side}) dropped: Paradex has not been ok for ${SIGNAL_HOLD_MAX_MS / 60_000} min (${down}).`);
+        return this.reconcile();
+      }
+      if (!q.heldAt) {
+        await st.put('queue', [...queue.slice(0, -1), { ...q, heldAt }]);
+        await telegram(env, `Signal ${q.id} (${q.side}) waits: ${down}. It runs when Paradex is ok again (dropped after ${SIGNAL_HOLD_MAX_MS / 60_000} min).`);
+      }
+      await st.setAlarm(Date.now() + 15_000);
+      return this.reconcile();
+    }
 
     const sig = queue.at(-1);                                    // latest wins
     const skipped = queue.slice(0, -1).map((q) => q.id);
@@ -547,7 +576,13 @@ export class Engine extends DurableObject {
   // The pause flag and the account value (daily loss) are read at the same time (PR #57): the check
   // takes the slower of the two (~11 ms) instead of both added up. Same answers as before: a pause
   // wins over everything, and any failed read stops the order.
+  // PR #61: why Paradex's own state forbids new orders now (a release, or settling after one), or null.
+  // Known only while the live feed runs (it reads the state every 5 s); without it, no opinion.
+  paradexBlocking() { return this._h1?.paradexState?.blocking() || null; }
+
   async guard() {
+    const down = this.paradexBlocking();                       // PR #61: no new order during a Paradex release
+    if (down) return `${down}: no new orders`;
     const [ctl, loss] = await Promise.allSettled([controlCall(this.env, ''), this.dailyLoss()]);
     if (ctl.status === 'rejected') throw ctl.reason;
     if (ctl.value.halted) return 'HALTED';
@@ -604,12 +639,17 @@ export class Engine extends DurableObject {
       console.log(JSON.stringify({ event: 'engine.reconcile_failed', error: String(e.message || e) }));
     }
     // Every minute: a position without its disaster stop gets one; a stop without a position goes.
-    try {
-      const s = await syncDisasterStop(this.px(), env.MARKET, { bps: stopBps(env) });
-      if (s.action === 'placed' || s.action === 'cancelled') await telegram(env, `RECONCILE: ${describeStop(s)}`);
-    } catch (e) {
-      const msg = String(e.message || e).slice(0, 200);
-      if ((await st.get('stopAlerted')) !== msg) { await st.put('stopAlerted', msg); await telegram(env, `RECONCILE: DISASTER STOP FAILED: ${msg}`); }
+    // PR #61: not while Paradex is not ok (it would refuse, and may itself cancel orders far from its price);
+    // the first check after "ok" puts back any stop Paradex removed, and says so.
+    const ps = this._h1?.paradexState?.status;
+    if (!ps || ps === 'ok') {
+      try {
+        const s = await syncDisasterStop(this.px(), env.MARKET, { bps: stopBps(env) });
+        if (s.action === 'placed' || s.action === 'cancelled') await telegram(env, `RECONCILE: ${describeStop(s)}`);
+      } catch (e) {
+        const msg = String(e.message || e).slice(0, 200);
+        if ((await st.get('stopAlerted')) !== msg) { await st.put('stopAlerted', msg); await telegram(env, `RECONCILE: DISASTER STOP FAILED: ${msg}`); }
+      }
     }
     // Every minute: one Paradex sample for /spread (book, response time), kept 24 hours. Never blocks the rest.
     try {

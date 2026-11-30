@@ -440,7 +440,7 @@ await t('Observer: a snapshot row every 100 ms, saved once a minute with the tra
   const px = f.findFirst('paradex');
   const retail = f.find('paradex');
   assert.notEqual(px, retail, 'the Retail book has its own connection');
-  assert.deepEqual(retail.sent.map((m) => m.params.channel), ['order_book.BTC-USD-PERP.interactive@15@100ms', 'trades.BTC-USD-PERP']);
+  assert.deepEqual(retail.sent.map((m) => m.params.channel), ['order_book.BTC-USD-PERP.interactive@15@100ms', 'trades.BTC-USD-PERP', 'markets_summary.BTC-USD-PERP']);
   px.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.snapshot@15@50ms', data: book([[100, 1000]], [[101, 1000]]) } });
   retail.emit({ method: 'subscription', params: { channel: 'order_book.BTC-USD-PERP.interactive@15@100ms', data: book([[100.4, 5]], [[100.6, 5]]) } });
   px.emit({ method: 'subscription', params: { channel: 'bbo.BTC-USD-PERP', data: { bid: '100', ask: '101', bid_size: '1', ask_size: '1', last_updated_at: 58_990 } } });
