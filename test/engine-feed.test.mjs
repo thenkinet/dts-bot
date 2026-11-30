@@ -68,7 +68,7 @@ await t('Engine /feed with H1 on: starts the feed (public data only without keys
   assert.match(text, /Own orders\/fills: off \(no login\)/);
   const j = await (await e.fetch(new Request('https://engine/feed?json=1'))).json();
   assert.equal(j.snapshotMs, 100);
-  assert.equal(j.sockets.length, 5, 'Paradex, the Paradex Retail book, 3 Binance');
+  assert.equal(j.sockets.length, 4, 'Paradex, the Paradex Retail book, 2 Binance spot (no USDC/USDT since PR #64)');
   assert.deepEqual(j.sockets.map((s) => s.name).slice(0, 2), ['paradex', 'paradex retail book']);
   // The REST check: two public order book reads, shown (here refused) in /feed.
   assert.match(text, /REST check/); assert.match(text, /API book: HTTP 503/); assert.match(text, /Retail book: HTTP 503/);

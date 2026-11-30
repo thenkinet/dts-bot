@@ -62,8 +62,8 @@ console.log(`\n${events.length} messages replayed, ${saved.length} minute(s) sav
 if (!file) {
   assert.ok(Math.abs(lags.binanceVsBbo.lagMs - 25) <= 5, `Binance should lead Paradex best by ~25 ms, got ${lags.binanceVsBbo.lagMs}`);
   assert.ok(lags.binanceVsFair.lagMs >= 25, 'the 50 ms book follows later still');
-  // Paradex is 2 bp above spot in USDT; USDC at 0.99985 USDT lifts spot in USD by 1.5 bp: gap ~0.5 bp.
-  assert.ok(Math.abs(st.gapBps.fairVsBinance - 0.5) < 0.5, `gap ~0.5 bp, got ${st.gapBps.fairVsBinance}`);
+  // Paradex is 2 bp above spot in USDT; 1 USD = 1 USDT = 1 USDC (PR #64): the gap stays ~2 bp.
+  assert.ok(Math.abs(st.gapBps.fairVsBinance - 2) < 0.5, `gap ~2 bp, got ${st.gapBps.fairVsBinance}`);
   assert.ok(saved.length >= 4 && saved.every((s) => Object.keys(s).some((k) => k.startsWith('h1s:'))));
   console.log('\nreplay checks passed');
 }

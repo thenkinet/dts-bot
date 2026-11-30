@@ -139,13 +139,13 @@ await t('Socket: the retry pause resets only once data flows (accept-then-close 
   assert.equal(waits.at(-1), 1000, 'after real data, back to 1 s');
 });
 
-await t('Engine feed: each of the 6 WebSockets reconnects by itself after a drop, and its data flows again', async () => {
+await t('Engine feed: each of the 5 WebSockets reconnects by itself after a drop, and its data flows again', async () => {
   const r = await rig();
   await r.run(1000);
   const names = r.o.sockets.map((s) => s.name);
-  assert.deepEqual(names, ['paradex', 'paradex retail book', 'binance btcusdt@bookTicker', 'binance btcusdt@aggTrade', 'binance usdcusdt@bookTicker', 'binance perp (relay auto)']);
+  assert.deepEqual(names, ['paradex', 'paradex retail book', 'binance btcusdt@bookTicker', 'binance btcusdt@aggTrade', 'binance perp (relay auto)']);   // PR #64: no USDC/USDT stream
   for (const s of r.o.sockets) assert.equal(s.state, 'open', s.name);
-  const which = { paradex: r.ws.paradex, 'paradex retail book': r.ws.retail, 'binance btcusdt@bookTicker': r.ws.spot, 'binance btcusdt@aggTrade': r.ws.spotTrade, 'binance usdcusdt@bookTicker': r.ws.usdc, 'binance perp (relay auto)': r.ws.perp };
+  const which = { paradex: r.ws.paradex, 'paradex retail book': r.ws.retail, 'binance btcusdt@bookTicker': r.ws.spot, 'binance btcusdt@aggTrade': r.ws.spotTrade, 'binance perp (relay auto)': r.ws.perp };
   for (const s of r.o.sockets) {
     const before = which[s.name](), msgs = s.stats.messages;
     before.drop(1006);
@@ -195,8 +195,8 @@ await t('Quote gate: closed until Paradex and a Binance price are both fresh; cl
   await r.run(2_200, ['spot', 'perp']);
   g = r.o.quoteGate();
   assert.equal(g.ok, false); assert.match(g.reasons[0], /perp and spot both stale/);
-  // Retail and USDC are for information: quoting does not depend on them.
-  await r.run(6_000, ['retail', 'usdc']);
+  // Retail is for information: quoting does not depend on it.
+  await r.run(6_000, ['retail']);
   assert.equal(r.o.quoteGate().ok, true);
 });
 

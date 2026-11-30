@@ -31,7 +31,7 @@ src/executor.js         Track A: one signal -> orders (taker or maker method), f
 src/worker.js           staging Worker: /health, /probe, /hello, /check, /alert, /signal, /engine, /telegram
 src/strategy.js         H1: the read-only live feed, the one file to read (wires the modules below; never trades)
 src/paradex-ws.js       Paradex WebSocket (JSON-RPC): best bid/ask, book, trades, market summary; own orders and fills with a login
-src/binance-ws.js       Binance spot WebSocket (public): BTCUSDT best bid/ask and trades, USDCUSDT for the USD conversion
+src/binance-ws.js       Binance spot WebSocket (public): BTCUSDT best bid/ask and trades (1 USD = 1 USDT = 1 USDC: no conversion, PR #64)
 src/socket.js           one outbound WebSocket that reconnects by itself; every message stamped to the ms on arrival
 src/feed.js             the market in memory: book, best prices, mark, Binance, our orders; fair price; price series
 src/lob.js              order book and the fair price (VAMP), our own orders left out
@@ -260,7 +260,6 @@ channels only in its binary format (SBE, schema 1; a plain JSON connection is re
 | Binance perp (relay) | 2 s | best bid/ask | reference; spot + last gap stands in |
 | Binance spot | 2 s | best bid/ask | reference |
 | Paradex Retail connection | 5 s | any message; it subscribes to the market summary as a heartbeat | alert only |
-| Binance USDC/USDT | 60 s | best bid/ask | alert only |
 
 Connections silent past `silentMs` (Paradex 15 s, relay 10 s, spot 15/30/60 s) or with no handshake answer
 in 15 s are reopened. Each connection's longest quiet gap and the gaps over 1/3/15 s show in `/feed`.
@@ -323,6 +322,10 @@ sends a button that opens the page. Nothing to set up in BotFather; it works in 
 | Data (`engine /chart`, `src/dashboard.js`) | ≤ 2 h: the saved 100 ms rows (and the minute not saved yet), one point per second or two. Longer: one summary row per minute (`h1m:`). At most ~4,000 points and 1,000 fills per answer. |
 | Recording (new) | once a second the nearest paper bid/ask, paper position and PnL, and every paper fill (`h1q:`, per minute); a summary row per minute (`h1m:`). Kept `H1_KEEP_DAYS` like the rest. Minutes saved before this PR get their summary in the background (20 minutes of history per engine minute, so 7 days take about 8 h). |
 | Side panel | bot paused or not, paper position, paper PnL after fees, paper fills, quoting now or why not, ω/κ/q* in use, Paradex best, each feed's health, Paradex state. |
+
+PR #64: 1 USD = 1 USDT = 1 USDC everywhere (Thierry's rule: consistent figures over precise ones). Binance prices
+are used as they are, so the perp line equals TradingView's BTCUSDT.P, and the engine's reference price, /feed,
+/quotes and the replays use the same numbers. Rows saved before PR #64 were converted (about 10 bp lower).
 
 Paper position and PnL count from the engine's last start (a deploy restarts them). Real fills will be drawn in
 the same view once a real order manager exists.

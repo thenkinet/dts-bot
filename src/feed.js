@@ -81,7 +81,7 @@ export class Feed {
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
     this.perpRelay = null;     // which relay slot and city the perp comes through (PR #58)
     this.binancePerp = null;   // Binance perp (USDT-M) BTCUSDT best bid/ask, through the relay (PR #52)
-    this.usdc = null;       // USDCUSDT mid: 1 USD in USDT
+    this.usdc = null;       // unused since PR #64 (1 USD = 1 USDT = 1 USDC): kept only if a USDC stream is ever re-added
     this.counts = {};       // messages per feed
     this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
     // Step 2 (PR #60): the quoting loop hears each new Paradex trade and each new Binance price at once,
@@ -213,18 +213,17 @@ export class Feed {
     return null;
   }
 
-  // Binance perp mid in USD, the same way as spot (USDT price / USDCUSDT).
+  // Binance perp mid. PR #64 (Thierry's rule): 1 USD = 1 USDT = 1 USDC, so the USDT price is used as is,
+  // the same number TradingView shows for BTCUSDT.P.
   binancePerpUsd() {
     if (!this.binancePerp) return null;
-    const mid = (this.binancePerp.bid + this.binancePerp.ask) / 2;
-    return this.usdc?.mid > 0 ? mid / this.usdc.mid : mid;
+    return (this.binancePerp.bid + this.binancePerp.ask) / 2;
   }
 
-  // Binance spot mid in USD: BTCUSDT / USDCUSDT (USDC taken as 1 USD). Without USDC yet: the USDT price.
+  // Binance spot mid (BTCUSDT), taken as USD: 1 USD = 1 USDT = 1 USDC (PR #64).
   binanceUsd() {
     if (!this.binance) return null;
-    const mid = (this.binance.bid + this.binance.ask) / 2;
-    return this.usdc?.mid > 0 ? mid / this.usdc.mid : mid;
+    return (this.binance.bid + this.binance.ask) / 2;
   }
 
   // Fair price: VAMP over depthUsd per side, our resting orders taken out of the book.
@@ -256,7 +255,7 @@ export class Feed {
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
       reference: this.reference(now), basisBps: this.basis ? this.basis.v * 10_000 : null,
-      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, perpRelay: this.perpRelay, usdc: this.usdc?.mid ?? null,
+      bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, perpRelay: this.perpRelay,
       gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null,
         fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn) },
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),

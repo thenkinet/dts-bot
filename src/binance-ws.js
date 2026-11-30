@@ -1,17 +1,17 @@
 // binance-ws.js: Binance spot, live, from the public market-data host (PR #23 measured it reaching
 // the engine about 20-30 ms old). Public data only: no key, no account. Never trades.
-// The perp is refused from Cloudflare (HTTP 403), so spot is the cross-check: BTCUSDT, converted to
-// USD with USDCUSDT (Paradex prices are in USD, settled in USDC).
+// The perp is refused from Cloudflare (HTTP 403), so spot is the cross-check: BTCUSDT.
+// PR #64 (Thierry's rule): 1 USD = 1 USDT = 1 USDC everywhere, so no USDC/USDT stream and no conversion.
 import { Socket } from './socket.js';
 
 export const SPOT_HOST = 'https://data-stream.binance.vision/ws/';
 
 // One socket per stream, on the path PR #23 proved works (/ws/<stream>).
 // onEvent({ kind: 'bbo'|'trade', symbol, bid, ask, price, size, exchTs, at })
-export function binanceSockets({ symbol = 'BTCUSDT', usdc = 'USDCUSDT', onEvent, fetchFn, now, setTimer }) {
-  const s = symbol.toLowerCase(), u = usdc.toLowerCase();
+export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setTimer }) {
+  const s = symbol.toLowerCase();
   // silentMs (PR #59): an open stream silent this long is dropped and reopened. BTCUSDT moves many
-  // times a second; USDCUSDT can be quiet longer, so it gets a minute.
+  // times a second.
   const make = (stream, parse, silentMs) => new Socket({
     name: `binance ${stream}`, url: `${SPOT_HOST}${stream}`, fetchFn, now, setTimer, silentMs,
     onText(text, at) { let m; try { m = JSON.parse(text); } catch { return; } const e = parse(m, at); if (e) onEvent(e); },
@@ -24,7 +24,7 @@ export function binanceSockets({ symbol = 'BTCUSDT', usdc = 'USDCUSDT', onEvent,
   const trade = (m, at) => (Number(m.p) > 0
     ? { kind: 'trade', symbol: String(m.s || '').toUpperCase(), price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: Number(m.E ?? m.T) || null, at }
     : null);
-  return [make(`${s}@bookTicker`, book, 15_000), make(`${s}@aggTrade`, trade, 30_000), make(`${u}@bookTicker`, book, 60_000)];
+  return [make(`${s}@bookTicker`, book, 15_000), make(`${s}@aggTrade`, trade, 30_000)];
 }
 
 // Binance PERP (USDT-M), through the relay (PR #52). Binance refuses a Worker's own fetch (403), but
