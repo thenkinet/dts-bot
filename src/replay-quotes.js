@@ -1,0 +1,158 @@
+// replay-quotes.js: step 2's quoting (maker.js) run over recorded market data, on a paper order book.
+// Used by the engine for /replay in Telegram (its own saved hours) and by test/quote-replay.mjs.
+// Read-only: no network, no keys, no orders.
+//
+// Events, time-ordered:
+//   { at, kind: 'ref', px, src }                    Binance reference (perp mid USD, or spot)
+//   { at, kind: 'paradex', level, bid, ask, vamp }  Paradex level (Retail mid, else API VAMP), API best bid/ask, API VAMP
+//   { at, kind: 'trade', px, sz, side, informed? }  a Paradex trade (side = the taker's)
+import { Maker } from './maker.js';
+import { quoteConfig } from './quoter.js';
+import { PaperOms } from './paper-oms.js';
+
+export const MARKOUT_MS = 1000;   // a fill is judged by where the reference is 1 s later
+
+// The Maker over events fed in pieces (so hours of data never sit in memory at once).
+export class QuoteReplay {
+  constructor(env = {}, { signal = () => null } = {}) {
+    const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
+    if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
+    this.cfg = cfg;
+    this.clock = null;
+    const s = this.s = { ref: null, refAt: null, px: null, pxAt: null };
+    const market = {
+      gate: (t) => {
+        const reasons = [];
+        if (s.pxAt == null || t - s.pxAt > 2000) reasons.push('Paradex best/book stale');
+        if (s.refAt == null || t - s.refAt > 2000) reasons.push('no fresh Binance price (perp and spot both stale)');
+        return { ok: !reasons.length, reasons, reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null };
+      },
+      snapshot: () => ({
+        reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null,
+        apiVamp: s.px?.vamp ?? null, apiBid: s.px?.bid ?? null, apiAsk: s.px?.ask ?? null,
+        apiSpreadBps: s.px ? ((s.px.ask - s.px.bid) / ((s.px.ask + s.px.bid) / 2)) * 1e4 : null,
+        retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
+      }),
+    };
+    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps });
+    this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
+    this.fills = [];                        // the last 200 only (hours of data must not pile up)
+    this.pending = [];                      // fills waiting for their 1 s markout
+    this.markSum = 0; this.markN = 0;
+    const onFill = this.oms.onFill;
+    this.oms.onFill = (f) => { const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift(); this.pending.push(x); onFill(f); };
+    this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
+    this.firstAt = null; this.nextTick = null;
+  }
+
+  feed(events) {
+    for (const e of events) {
+      if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.maker.tick(this.clock); this.nextTick += 100; }
+      this.clock = Math.max(this.clock, e.at);
+      this.events++;
+      if (e.kind === 'ref') {
+        // markouts that are due, measured on the reference just before this one
+        while (this.pending.length && e.at >= this.pending[0].at + MARKOUT_MS) this.judge(this.pending.shift(), this.s.ref?.px);
+        this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
+        this.maker.onReference(e.at, e.px);
+      } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
+      else if (e.kind === 'trade') { const n = this.oms.onTrade(e).length; if (e.informed) { this.informed++; if (n) this.informedHit++; } }
+    }
+    return this;
+  }
+
+  judge(f, later) {
+    if (!(f.ref > 0 && later > 0)) return;
+    this.markSum += ((f.side === 'BUY' ? later - f.ref : f.ref - later) / f.ref) * 1e4; this.markN++;   // bp, + = good for us
+  }
+
+  result() {
+    const st = this.maker.status(this.clock ?? 0);
+    return {
+      st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs,
+      markoutBps: this.markN ? this.markSum / this.markN : null,
+      minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000,
+    };
+  }
+}
+
+export function runSession(events, env = {}, opts = {}) { return new QuoteReplay(env, opts).feed(events).result(); }
+
+// One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
+export function rowsToEvents(minute) {
+  const cols = minute?.cols || [], ix = (c) => cols.indexOf(c);
+  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp') };
+  const v = (r, i) => (i < 0 || r[i] == null || r[i] === '' ? null : Number(r[i]));
+  const ev = [];
+  for (const r of minute?.rows || []) {
+    const t = v(r, I.t); if (t == null) continue;
+    const perp = v(r, I.perp), spot = v(r, I.spot), ref = perp ?? spot;
+    if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot' });
+    const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
+    if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv) });
+  }
+  return ev;
+}
+
+// One saved minute of trades ({ rows: [[t, at, price, size, side +1/-1]] }) as events.
+export function tradesToEvents(minute) {
+  return (minute?.rows || []).map(([, at, px, sz, side]) => ({ at: Number(at), kind: 'trade', px: Number(px), sz: Number(sz), side: Number(side) > 0 ? 'BUY' : 'SELL' }));
+}
+
+const byTime = (a, b) => a.at - b.at;
+
+// Replay the engine's own saved hours. readMinutes(prefix, from, to) -> [{ cols, rows }] (saved minutes
+// in [from, to)). variants: [{ label, env }] run side by side over the same data, read once.
+// pause(): called between slices, so the live feed keeps running while this works.
+export async function replayStored({ readMinutes, from, to, variants, sliceMs = 10 * 60_000, pause = async () => {} }) {
+  const runs = variants.map((v) => ({ ...v, r: new QuoteReplay(v.env, v.opts) }));
+  let rows = 0, trades = 0;
+  for (let a = from; a < to; a += sliceMs) {
+    const b = Math.min(to, a + sliceMs);
+    const [rm, tm] = await Promise.all([readMinutes('rows', a, b), readMinutes('trades', a, b)]);
+    const ev = [];
+    for (const m of rm) { const e = rowsToEvents(m); rows += m.rows?.length || 0; for (const x of e) ev.push(x); }
+    for (const m of tm) { const e = tradesToEvents(m); trades += e.length; for (const x of e) ev.push(x); }
+    ev.sort(byTime);
+    for (const run of runs) run.r.feed(ev);
+    await pause();
+  }
+  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })) };
+}
+
+// The /replay answer: one line per setting, then what it means.
+export function describeReplay(out) {
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
+  const first = out.runs[0];
+  if (!out.rows || !first?.st?.stats?.ticks) return `Replay: no saved rows in that window (${n((out.to - out.from) / 3_600_000, 1)} h asked). The feed saves rows only while it runs.`;
+  const hrs = first.minutes / 60, perpPct = first.refs.perp + first.refs.spot ? (100 * first.refs.perp) / (first.refs.perp + first.refs.spot) : 0;
+  const head = `${'setting'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'ord/m'.padStart(7)}${'quot%'.padStart(6)}`;
+  const line = (r) => `${r.label.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}`
+    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${n((100 * r.st.stats.quoting) / Math.max(1, r.st.stats.ticks), 0).padStart(6)}`;
+  const s = first.st.stats;
+  const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1])[0];
+  return [
+    `Replay of ${n(hrs, 1)} h recorded (${out.rows.toLocaleString('en-US')} rows, ${out.trades.toLocaleString('en-US')} Paradex trades), paper orders only`,
+    `Reference: Binance perp ${Math.round(perpPct)}% of the time, spot otherwise (older rows have no perp)`,
+    '',
+    head,
+    ...out.runs.map(line),
+    '',
+    `With today's settings: nearest quote ${n(first.st.avgHalfBps)} bp from centre on average, fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
+    '',
+    'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · ord/m = orders sent + cancelled per minute · quot% = time quoting.',
+    'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
+  ].join('\n');
+}
+
+// The settings /replay compares: today's, and one change at a time.
+export function replayVariants(env) {
+  return [
+    { label: 'today', env },
+    { label: 'fast cancel off', env: { ...env, QUOTE_FAST_CANCEL_BPS: 'off' } },
+    { label: 'nearest 2 bp', env: { ...env, QUOTE_MIN_HALF_BPS: '2', QUOTE_SPREAD_MULT: '0.1' } },
+    { label: 'nearest 6 bp', env: { ...env, QUOTE_MIN_HALF_BPS: '6' } },
+    { label: 'no exits', env: { ...env, QUOTE_HANG_MAX_S: '1' } },
+  ];
+}

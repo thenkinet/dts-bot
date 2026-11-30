@@ -175,5 +175,56 @@ await t('Engine /quotes (PR #60): off unless QUOTING = "shadow"; in shadow it re
   e._h1.stop();
 });
 
+await t('Engine /export and /replay (PR #62): files and a table in the owner\'s chat, read-only, replay only while paused', async () => {
+  const { gunzipSync } = await import('node:zlib');
+  const storage = fakeStorage(), now = Date.now(), m0 = now - (now % 60_000);
+  const key = (p, t) => `${p}${String(t).padStart(15, '0')}`;
+  const { SNAPSHOT_COLS } = await import('../src/feed.js');
+  for (let k = 0; k < 30; k++) {
+    const mt = m0 - k * 60_000, rows = [];
+    for (let i = 0; i < 600; i++) {
+      const px = 90_000 + Math.sin((k * 600 + i) / 300) * 30;
+      const r = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
+      Object.assign(r, { t: mt + i * 100, bid: px * 0.9992, ask: px * 1.0008, fair: px, binanceUsd: px * 0.9997, retailBid: px - 0.6, retailAsk: px + 0.6 });
+      rows.push(SNAPSHOT_COLS.map((c) => r[c]));
+    }
+    storage.m.set(key('h1s:', mt), { cols: SNAPSHOT_COLS, everyMs: 100, rows });
+    storage.m.set(key('h1t:', mt), { cols: ['t', 'at', 'price', 'size', 'side'], rows: [[mt + 500, mt + 500, 89_900, 0.001, -1], [mt + 30_500, mt + 30_500, 90_100, 0.001, 1]] });
+  }
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/sendDocument')) { const fd = init.body; sent.push({ kind: 'file', name: fd.get('document').name, bytes: new Uint8Array(await fd.get('document').arrayBuffer()), caption: fd.get('caption') }); }
+    else if (u.endsWith('/sendMessage')) sent.push({ kind: 'text', text: JSON.parse(init.body).text });
+    return new Response('{"ok":true}');
+  };
+  let halted = false;
+  const CONTROL = { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted: halted ? { at: 1 } : null }) }) };
+  try {
+    const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
+    const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '1h' }) }))).json();
+    assert.deepEqual(ex, { started: true, hours: 1 });
+    assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay or /export is already running');
+    await e._dataJob;
+    const files = sent.filter((x) => x.kind === 'file');
+    assert.equal(files.length, 2);
+    assert.match(files[0].name, /^dts-rows_\d{4}-\d\d-\d\d_\d{4}-\d{4}UTC\.csv\.gz$/);
+    const csv = gunzipSync(files[0].bytes).toString().trim().split('\n');
+    assert.equal(csv[0], SNAPSHOT_COLS.join(',')); assert.equal(csv.length, 1 + 30 * 600, 'every saved row of the window');
+    assert.equal(gunzipSync(files[1].bytes).toString().trim().split('\n').length, 1 + 60);
+    assert.match(files[0].caption, /18,000 lines, 30 min/);
+    // /replay: refused while the bot runs, done while paused
+    assert.match((await (await e.fetch(new Request('https://engine/replay', { method: 'POST', body: '{}' }))).json()).refused, /not paused/);
+    halted = true; sent.length = 0;
+    const rp = await (await e.fetch(new Request('https://engine/replay', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();
+    assert.deepEqual(rp, { started: true, hours: 1 });
+    await e._dataJob;
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Replay of 0\.\d h recorded \(18,000 rows, 60 Paradex trades\), paper orders only/);
+    assert.match(sent[0].text, /today[\s\S]*fast cancel off[\s\S]*nearest 2 bp[\s\S]*nearest 6 bp[\s\S]*no exits/);
+  } finally { globalThis.fetch = realFetch; }
+});
+
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);

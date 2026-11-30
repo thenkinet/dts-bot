@@ -12,6 +12,7 @@
 //   GET  /engine     the Engine's state: last report, target, queue (header x-admin-token required)
 //   GET  /version    which code is live: the Worker's and the engine's (they differ for up to 5 min after a deploy). No key
 //   GET  /feed       H1 live feed: Paradex + Binance spot, fair price, who leads (header x-admin-token; ?json=1). Read-only
+//   (Telegram /replay [hours] and /export [hours]: the recorded data, no Terminal; PR #62. Read-only)
 //   GET  /quotes     step 2 in shadow: what the bot would quote now, with paper fills (header x-admin-token). Never trades
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /quotes (step 2 shadow: what it would quote), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
@@ -34,6 +35,8 @@ import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './
 import { Maker, marketFromFeed, attachMaker, describeMaker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
+import { replayStored, replayVariants, describeReplay } from './replay-quotes.js';
+import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -277,6 +280,45 @@ export class Engine extends DurableObject {
       // (a Worker's clock only moves when a request finishes).
       const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
       return new Response(describeFeed(h.status(), lags, rest, ping, ctrl), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+    // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
+    // in the owner's chat; one at a time.
+    if ((url.pathname === '/replay' || url.pathname === '/export') && request.method === 'POST') {
+      const env = this.env, isReplay = url.pathname === '/replay';
+      if (this._dataJob) return Response.json({ refused: 'a /replay or /export is already running' });
+      const { hours: raw } = await request.json().catch(() => ({}));
+      const hours = parseHours(raw, isReplay ? REPLAY_MAX_HOURS : 2, isReplay ? REPLAY_MAX_HOURS : EXPORT_MAX_HOURS);
+      if (isReplay) {
+        // The replay is heavy (seconds of computing): only while the bot is paused, so it can never slow real quoting.
+        const ctl = await controlCall(env, '').catch(() => ({}));
+        if (!ctl.halted) return Response.json({ refused: 'the bot is not paused: /replay runs only while paused' });
+      }
+      const { from, to } = window(hours);
+      const readMinutes = async (kind, a, b) => {
+        const prefix = kind === 'trades' ? H1_TRADE_PREFIX : H1_SNAP_PREFIX;
+        return [...(await st.list({ prefix, start: h1Key(prefix, a), end: h1Key(prefix, b) })).values()];
+      };
+      const pause = () => new Promise((r) => setTimeout(r, 0));   // lets the live feed run between slices
+      const started = Date.now();
+      const job = isReplay
+        ? replayStored({ readMinutes, from, to, variants: replayVariants(env), pause })
+          .then((out) => telegram(env, `<pre>${esc(`${describeReplay(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'))
+        : (async () => {
+          const sent = [];
+          for (const kind of ['rows', 'trades']) {
+            const f = await gzipCsv({ kind, readMinutes, from, to, pause });
+            if (!f.lines) { sent.push(`${kind}: none saved in that window`); continue; }
+            if (f.bytes.length > TELEGRAM_FILE_MAX) { sent.push(`${kind}: ${mb(f.bytes.length)}, too big for Telegram: ask for fewer hours`); continue; }
+            const ok = await telegramFile(env, fileName(kind, from, to), f.bytes,
+              `${kind === 'rows' ? '100 ms rows' : 'Paradex trades'}: ${f.lines.toLocaleString('en-US')} lines, ${f.minutes} min, ${mb(f.bytes.length)} (gzip CSV)`);
+            sent.push(`${kind}: ${ok ? 'sent' : 'Telegram refused the file'}`);
+          }
+          if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
+        })();
+      this._dataJob = job
+        .catch((e) => telegram(env, `${isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`))
+        .finally(() => { this._dataJob = null; });
+      return Response.json({ started: true, hours });
     }
     if (url.pathname === '/quotes') {
       // Step 2 in shadow (paper orders only): what the bot would quote now. ?json=1 for the raw numbers.
@@ -749,6 +791,17 @@ const paradex = (env, { kill = false } = {}) => new Paradex({
 });
 
 // Every message ends with the bot's version (the pull request it runs), so it is clear which code sent it.
+// A file in the owner's chat (PR #62, /export). bytes: Uint8Array.
+async function telegramFile(env, name, bytes, caption, chatId = env.TELEGRAM_CHAT_ID) {
+  if (!env.TELEGRAM_BOT_TOKEN || !chatId) return false;
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  fd.append('caption', `${caption}\nbot ${VERSION}`);
+  fd.append('document', new Blob([bytes], { type: 'application/gzip' }), name);
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd });
+  return r.ok;
+}
+
 async function telegram(env, text, chatId = env.TELEGRAM_CHAT_ID, parseMode) {
   if (!env.TELEGRAM_BOT_TOKEN || !chatId) return false;
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -783,6 +836,8 @@ const COMMANDS = [
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
+  { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
+  { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -1075,7 +1130,7 @@ export default {
       try {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours].');
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -1113,6 +1168,14 @@ export default {
           // H1, read-only: what the live feed sees now, and who leads.
           const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
           await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/replay' || cmd === '/export') {
+          // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
+          const arg = (msg.text || '').trim().split(/\s+/)[1] || '';
+          const r = await (await engine(env).fetch(`https://engine${cmd}`, { method: 'POST', body: JSON.stringify({ hours: arg }) })).json();
+          await telegram(env, r.refused ? `${cmd} refused: ${r.refused}.`
+            : cmd === '/replay' ? `Replaying the last ${r.hours} h through step 2 (paper orders only). The table comes in about a minute.`
+              : `Preparing the last ${r.hours} h as two files (rows and trades). They come in a moment.`);
         }
         if (cmd === '/quotes') {
           // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).

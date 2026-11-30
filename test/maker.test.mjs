@@ -288,5 +288,40 @@ await t('Replayed 30-minute session: within limits, fast cancel avoids picked-of
   assert.equal(on.st.stats.onDefaults, on.st.stats.quoting, 'no signal: always on the defaults');
 });
 
+await t('Limit holds while orders are replaced: cancelled-but-not-landed orders count (PR #62 fix)', () => {
+  const r = rig();
+  r.mk.tick(r.go(100));
+  const before = r.oms.resting().filter((o) => o.side === 'BUY').reduce((a, o) => a + o.remaining, 0);
+  near(before, 0.0004, 1e-12);
+  r.m.ref = 99_900; r.m.level = 99_930;   // a 10 bp move: every bid is replaced in one tick
+  r.mk.tick(r.go(100));
+  const t0 = r.at();
+  const canFill = [...r.oms.resting(), ...r.oms.inflight(t0)].filter((o) => o.side === 'BUY').reduce((a, o) => a + o.remaining, 0);
+  assert.ok(canFill <= 0.0004 + 1e-12, `bids that can still fill: ${canFill}`);
+  r.mk.tick(r.go(100));   // cancels have landed: the new bids go out in full
+  near(r.oms.resting().filter((o) => o.side === 'BUY').reduce((a, o) => a + o.remaining, 0), 0.0004, 1e-12);
+});
+
+await t('/replay and /export settings: hours parsed and capped, whole-minute windows, file names', async () => {
+  const { parseHours, window, fileName } = await import('../src/data-jobs.js');
+  assert.equal(parseHours('12h', 2, 12), 12); assert.equal(parseHours('6', 2, 12), 6); assert.equal(parseHours('90m', 2, 12), 1.5);
+  assert.equal(parseHours('', 2, 12), 2); assert.equal(parseHours('99h', 2, 12), 12); assert.equal(parseHours('junk', 2, 12), 2);
+  const w = window(2, Date.UTC(2026, 10, 30, 7, 0, 30));
+  assert.equal(w.to, Date.UTC(2026, 10, 30, 7, 1)); assert.equal(w.to - w.from, 2 * 3_600_000);
+  assert.equal(fileName('rows', w.from, w.to), 'dts-rows_2026-11-30_0501-0701UTC.csv.gz');
+});
+
+await t('Stored replay over hours: read a slice at a time, every setting within the limit', async () => {
+  const { replayStored, replayVariants, describeReplay } = await import('../src/replay-quotes.js');
+  const { fakeStore } = await import('./bench-replay.mjs');
+  const { BASE_ENV } = await import('./quote-replay.mjs');
+  let pauses = 0;
+  const out = await replayStored({ ...fakeStore(1), variants: replayVariants(BASE_ENV), pause: async () => { pauses++; } });
+  assert.equal(pauses, 6, '10-minute slices'); assert.equal(out.rows, 36_000);
+  for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);
+  assert.match(describeReplay(out), /Replay of 1\.0 h recorded \(36,000 rows/);
+  assert.match(describeReplay({ rows: 0, trades: 0, from: 0, to: 3_600_000, runs: [{ st: { stats: { ticks: 0 } } }] }), /no saved rows/);
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');
