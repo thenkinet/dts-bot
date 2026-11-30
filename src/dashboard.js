@@ -192,6 +192,60 @@ export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0,
   return out;
 }
 
+// ---------- Bars (PR #65): TradingView-style timeframes ----------
+// Candles of the fair price (VAMP) per bar, with the Binance perp, Paradex best bid/ask and the paper quotes at
+// each bar's close, and the paper fills. Built from the one-row-per-minute summaries (h1m:) plus the minute not
+// saved yet. Bars start on the hour/day in UTC+1 (tzMs), like TradingView set to UTC+1.
+// A minute's open is the previous minute's close (the summaries keep high, low and close).
+export const TIMEFRAMES = { '1m': 60_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1D': 86_400_000 };
+export const TF_WINDOW = { '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 * 86_400_000, '4h': 7 * 86_400_000, '1D': 8 * 86_400_000 };
+export const TZ_MS = 3_600_000;   // UTC+1 (Thierry, Malta)
+export const barStart = (t, bar, tzMs = TZ_MS) => Math.floor((t + tzMs) / bar) * bar - tzMs;
+
+export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null }) {
+  const bar = TIMEFRAMES[tf];
+  if (!bar) throw new Error(`timeframe must be one of ${Object.keys(TIMEFRAMES).join(', ')}`);
+  to = Math.floor(Number(to));
+  from = from != null && Number(from) > 0 ? Math.floor(Number(from)) : to - TF_WINDOW[tf];
+  if (!(to > from)) throw new Error('bad range');
+  if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  from = barStart(from, bar, tzMs);
+  // One minute earlier, for the first open.
+  const got = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, from - 60_000), end: key(H1_MIN_PREFIX, to + 1) });
+  const mins = [...got.values()];
+  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(H1_MIN_PREFIX, live.minute))) {
+    mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length || live.fills?.length ? { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [] } : null));
+  }
+  mins.sort((a, b) => a.row[0] - b.row[0]);
+  const bars = new Map(), fills = [];
+  let prev = null;
+  for (const m of mins) {
+    const r = m.row, t = r[0], close = r[3];
+    if (t >= from) {
+      const b = barStart(t, bar, tzMs);
+      let x = bars.get(b);
+      if (!x) bars.set(b, (x = { o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null }));
+      if (close != null) {
+        if (x.o == null) x.o = prev ?? close;
+        const hi = Math.max(r[5] ?? close, close, x.o), lo = Math.min(r[6] ?? close, close, x.o);
+        x.h = x.h == null ? hi : Math.max(x.h, hi);
+        x.l = x.l == null ? lo : Math.min(x.l, lo);
+        x.c = close;
+      }
+      [['bid', 1], ['ask', 2], ['perp', 4], ['qBid', 7], ['qAsk', 8]].forEach(([k, i]) => { if (r[i] != null) x[k] = r[i]; });
+      for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
+    }
+    if (close != null) prev = close;
+  }
+  const ts = [...bars.keys()].sort((a, b) => a - b);
+  const out = { tf, bar, tzMs, from, to, t: ts };
+  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk']) out[k] = ts.map((t) => bars.get(t)[k]);
+  fills.sort((a, b) => a[0] - b[0]);
+  out.fills = fills.slice(-1000);
+  out.fillCols = FILL_COLS;
+  return out;
+}
+
 // The side panel: the paper book, the gate and each feed's health, now. Read-only.
 export function livePanel(obs, maker, now = Date.now()) {
   const out = { at: now };

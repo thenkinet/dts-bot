@@ -327,6 +327,12 @@ PR #64: 1 USD = 1 USDT = 1 USDC everywhere (Thierry's rule: consistent figures o
 are used as they are, so the perp line equals TradingView's BTCUSDT.P, and the engine's reference price, /feed,
 /quotes and the replays use the same numbers. Rows saved before PR #64 were converted (about 10 bp lower).
 
+PR #65: timeframes 1m, 15m, 1h, 4h, 1D (TradingView style), all times UTC+1. Fair price (VAMP) as candles, built from the
+one-row-per-minute summaries (`h1m:`, plus the minute not saved yet; a minute's open = the previous close); Paradex
+best bid/ask, Binance perp and paper quotes at each bar's close; paper fills grouped per bar. Bars start on the hour
+and at midnight UTC+1. Windows: 1m = 12 h, the others 7 days (1D: at most 8 candles, since 7 days are kept).
+The live view refreshes the last bar every 3 s.
+
 Paper position and PnL count from the engine's last start (a deploy restarts them). Real fills will be drawn in
 the same view once a real order manager exists.
 

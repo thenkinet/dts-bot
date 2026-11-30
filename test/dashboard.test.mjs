@@ -2,7 +2,7 @@
 // Network is mocked. Read-only: nothing here can trade.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-const { checkInitData, readChart, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
+const { readBars, barStart, checkInitData, readChart, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
 const { Observer, h1Config } = await import('../src/strategy.js');
 const { SNAPSHOT_COLS } = await import('../src/feed.js');
 const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
@@ -89,6 +89,32 @@ await t('readChart (7 days): minute summaries only, never the 100 ms rows', asyn
   assert.equal(c.t.length, 3);
   assert.deepEqual(c.fair, [103.5, 102.5, 101.5]);
   assert.equal(c.fills.length, 1);
+});
+
+await t('bars (PR #65): fair-price candles per timeframe, aligned to UTC+1, open = the previous close, with the unsaved minute', async () => {
+  const st = fakeStorage(), H = 3_600_000;
+  const day = Date.UTC(2026, 10, 30) - H;            // 30 Nov 00:00 UTC+1 = 29 Nov 23:00 UTC
+  assert.equal(barStart(day + 5 * 60_000, 86_400_000), day, 'a 1D bar starts at midnight UTC+1');
+  assert.equal(barStart(day + 5 * H + 1, 4 * H), day + 4 * H, '4h bars: 00, 04, 08... UTC+1');
+  const sum = (t, fair, hi, lo, extra = {}) => ({ row: [t, fair - 1, fair + 1, fair, extra.perp ?? fair - 2, hi, lo, extra.qBid ?? null, extra.qAsk ?? null, 0, 0], fills: extra.fills || [] });
+  st.m.set(key(H1_MIN_PREFIX, day - 60_000), sum(day - 60_000, 99, 99, 99));
+  st.m.set(key(H1_MIN_PREFIX, day), sum(day, 100, 102, 98));
+  st.m.set(key(H1_MIN_PREFIX, day + 60_000), sum(day + 60_000, 101, 101.5, 100.5, { qBid: 99, qAsk: 103, fills: [[day + 61_000, 1, 99, 0.0002, 0]] }));
+  st.m.set(key(H1_MIN_PREFIX, day + 15 * 60_000), sum(day + 15 * 60_000, 97, 101, 96));
+  const live = { minute: day + 16 * 60_000, cols: SNAPSHOT_COLS, rows: [row(day + 16 * 60_000, 94, 95, 93), row(day + 16 * 60_000 + 100, 95, 96, 94)], qrows: [], fills: [] };
+  const m1 = await readBars({ list: st.list, tf: '1m', from: day, to: day + 17 * 60_000, live });
+  assert.deepEqual(m1.t, [day, day + 60_000, day + 15 * 60_000, day + 16 * 60_000]);
+  assert.deepEqual([m1.o[0], m1.h[0], m1.l[0], m1.c[0]], [99, 102, 98, 100], 'open = the minute before\'s close');
+  assert.deepEqual([m1.o[1], m1.c[1]], [100, 101]);
+  assert.deepEqual([m1.o[3], m1.h[3], m1.l[3], m1.c[3]], [97, 97, 95, 96], 'the minute not saved yet, from its 100 ms rows');
+  assert.equal(m1.qBid[1], 99); assert.equal(m1.fills.length, 1);
+  const m15 = await readBars({ list: st.list, tf: '15m', from: day, to: day + 17 * 60_000, live });
+  assert.deepEqual(m15.t, [day, day + 15 * 60_000]);
+  assert.deepEqual([m15.o[0], m15.h[0], m15.l[0], m15.c[0]], [99, 102, 98, 101]);
+  assert.deepEqual([m15.o[1], m15.h[1], m15.l[1], m15.c[1]], [101, 101, 95, 96]);
+  const d1 = await readBars({ list: st.list, tf: '1D', to: day + 17 * 60_000 });
+  assert.deepEqual(d1.t, [day - 86_400_000, day], 'the minute before midnight UTC+1 is the previous day');
+  await assert.rejects(readBars({ list: st.list, tf: '5m', to: day }), /timeframe/);
 });
 
 await t('minute summary and backfill: older minutes get their summary, a few per call, from a cursor', async () => {
