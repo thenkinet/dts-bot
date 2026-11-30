@@ -2,7 +2,7 @@
 // refusals, clean-up of anything left open, and the Engine's and Telegram's safety refusals.
 // Nothing here reaches Paradex.
 import assert from 'node:assert/strict';
-import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from '../src/latency-test.js';
+import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from '../src/latency-test.js';
 import { Feed } from '../src/feed.js';
 const { default: worker, Engine } = await import('../src/worker.js');
 
@@ -115,6 +115,36 @@ await t('Latency test: a halt between cycles stops it; a failed order stops it; 
   assert.match(describeLatencyTest(r3), /only the REST legs are timed/);
 });
 
+await t('Retail mode (PR #68): at most 5 cycles, each adds an IOC at the same far price; spaced; the bump is reported', async () => {
+  const v = fakeVenue({ restMs: 310, seenMs: 305 });
+  const sleeps = [];
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 9, listen: v.listen, now: v.now, sleep: async (ms) => { sleeps.push(ms); }, setTimer: v.setTimer,
+    retail: true, ioc: true, spacingMs: 500, gapMs: 3000, account: 'Retail subaccount' });
+  assert.equal(r.cycles, RETAIL_TEST_MAX_CYCLES);
+  const places = v.log.filter(([k]) => k === 'place').map(([, o]) => o);
+  assert.equal(places.length, 2 * RETAIL_TEST_MAX_CYCLES);
+  assert.deepEqual(places.map((o) => o.instruction).slice(0, 4), ['POST_ONLY', 'IOC', 'POST_ONLY', 'IOC']);
+  for (const o of places) assert.deepEqual([o.side, o.price], ['BUY', '81000'], 'every order 10% below the bid: cannot fill');
+  assert.equal(r.stats.iocAck.n, RETAIL_TEST_MAX_CYCLES);
+  assert.ok(sleeps.filter((x) => x === 500).length >= 2 * RETAIL_TEST_MAX_CYCLES, 'a pause before each cancel and each IOC');
+  assert.deepEqual(r.leftOpen, [], 'IOCs that the venue never reported closed are read back and closed');
+  const text = describeLatencyTest(r);
+  assert.match(text, /RETAIL latency test \(interactive token, 300 ms speed bump expected\).*Retail subaccount/);
+  assert.match(text, /IOC -> ack/); assert.match(text, /Speed bump visible: the order rested after ~310 ms/);
+});
+
+await t('Retail mode on a subaccount our feed cannot see: orders are read back over REST', async () => {
+  const v = fakeVenue({ feed: false });
+  const orig = v.px.placeOrder;
+  v.px.placeOrder = async (o) => { const r = await orig(o); const x = v.orders.get(r.id); x.status = o.instruction === 'IOC' ? 'CLOSED' : 'OPEN'; return r; };
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 2, listen: null, now: v.now, sleep: v.sleep, setTimer: v.setTimer, retail: true, ioc: true, pollMs: 20 });
+  assert.equal(r.polled, true);
+  assert.equal(r.stats.placeResting.n, 2); assert.equal(r.stats.cancelGone.n, 2); assert.equal(r.stats.iocDone.n, 2);
+  assert.deepEqual(r.leftOpen, []);
+  assert.match(describeLatencyTest(r), /read back over REST/);
+  assert.match(describeLatencyTest(r), /No speed bump seen/, 'a fake venue with no bump is flagged');
+});
+
 await t('Signing an order takes milliseconds in JavaScript; the figure shown is in the right range', async () => {
   const { bench } = await import('./bench-sign.mjs');
   const { SIGN_MS_OFFLINE } = await import('../src/latency-test.js');
@@ -194,6 +224,29 @@ await t('Running bot: a halt during the test stops it too', async () => {
   assert.equal(v.log.filter(([k]) => k === 'place').length, 1);
 });
 
+await t('Engine /latencytest with retail: a Retail client (subaccount keys when set), IOC legs, at most 5 cycles', async () => {
+  sent.length = 0;
+  const v = fakeVenue({ feed: false });
+  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', CONTROL: ctlSeq(() => ({ halted: { at: 1 }, lastHaltAt: 0 })),
+    PARADEX_RETAIL_ACCOUNT: '0xr', PARADEX_RETAIL_PRIVATE_KEY: '0xrk' }));
+  let asked = null;
+  e.px = () => { throw new Error('the Pro client must not be used'); };
+  e.pxRetail = (sub) => { asked = sub; return v.px; };
+  const r = await post(e, { cycles: 9, retail: true });
+  await e._latencyTest;
+  assert.equal(r.retail, true); assert.equal(r.sub, true); assert.equal(r.cycles, 5); assert.equal(asked, true);
+  assert.ok(v.log.some(([k, o]) => k === 'place' && o.instruction === 'IOC'));
+  assert.match(sent.map((c) => c.body?.text || '').join('\n'), /RETAIL latency test.*Retail subaccount/);
+  // No subaccount keys: the main account, with a Retail token
+  const { Paradex } = await import('../src/paradex-client.js');
+  const main = engineWith(engineEnv({ LATENCY_TEST: 'on' }));
+  const c = main.pxRetail(false);
+  assert.ok(c instanceof Paradex); assert.equal(c.interactive, true); assert.equal(c.account, '0xabc');
+  const sub = engineWith(engineEnv({ LATENCY_TEST: 'on', PARADEX_RETAIL_ACCOUNT: '0xr', PARADEX_RETAIL_PRIVATE_KEY: '0x5' })).pxRetail(true);
+  assert.equal(sub.account, '0xr'); assert.equal(sub.interactive, true);
+  assert.equal(main.px().interactive, false, 'the normal client stays Pro');
+});
+
 await t('Pause flag: every halt request is counted, even when already paused; the pause itself is unchanged', async () => {
   const { Control } = await import('../src/worker.js');
   const m = new Map();
@@ -222,8 +275,15 @@ await t('Telegram /latencytest explains and runs nothing; "/latencytest go 7" st
   sent.length = 0;
   await tg('/latencytest go 7');
   assert.equal(lt().length, 1);
-  assert.deepEqual(lt()[0].body, { cycles: 7 });
+  assert.deepEqual(lt()[0].body, { cycles: 7, retail: false });
   assert.match(sent.find((c) => c.url.endsWith('/sendMessage')).body.text, /Latency test started: 7 cycles/);
+  // PR #68: "/latencytest retail" explains; "/latencytest retail go 4" asks the engine for the Retail version
+  sent.length = 0; engineCalls.length = 0;
+  await tg('/latencytest retail');
+  assert.deepEqual(lt(), []);
+  assert.match(sent.find((c) => c.url.endsWith('/sendMessage')).body.text, /RETAIL latency test.*300 ms speed bump.*main account.*\/latencytest retail go/s);
+  await tg('/latencytest retail go 4');
+  assert.deepEqual(lt()[0].body, { cycles: 4, retail: true });
   engineCalls.length = 0;
   await tg('/latencytest go', 999);
   assert.equal(lt().length, 0, 'only the allowed users');
