@@ -185,7 +185,8 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     for (let i = 0; i < 600; i++) {
       const px = 90_000 + Math.sin((k * 600 + i) / 300) * 30;
       const r = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
-      Object.assign(r, { t: mt + i * 100, bid: px * 0.9992, ask: px * 1.0008, fair: px, binanceUsd: px * 0.9997, retailBid: px - 0.6, retailAsk: px + 0.6 });
+      Object.assign(r, { t: mt + i * 100, bid: px * 0.9992, ask: px * 1.0008, fair: px, binanceUsd: px * 0.9997, retailBid: px - 0.6, retailAsk: px + 0.6,
+        perpBuy: Math.max(0, Math.cos((k * 600 + i) / 300)) * 0.2, perpSell: Math.max(0, -Math.cos((k * 600 + i) / 300)) * 0.2 });   // PR #67
       rows.push(SNAPSHOT_COLS.map((c) => r[c]));
     }
     storage.m.set(key('h1s:', mt), { cols: SNAPSHOT_COLS, everyMs: 100, rows });
@@ -205,7 +206,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
     const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '1h' }) }))).json();
     assert.deepEqual(ex, { started: true, hours: 1 });
-    assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay or /export is already running');
+    assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay, /flow or /export is already running');
     await e._dataJob;
     const files = sent.filter((x) => x.kind === 'file');
     assert.equal(files.length, 2);
@@ -223,6 +224,15 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Replay of 0\.\d h recorded \(18,000 rows, 60 Paradex trades\), paper orders only/);
     assert.match(sent[0].text, /today[\s\S]*fast cancel off[\s\S]*nearest 2 bp[\s\S]*nearest 6 bp[\s\S]*no exits/);
+    // /flow (PR #67): the order-flow study, the same way (paused only, one job at a time)
+    sent.length = 0;
+    const fl = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();
+    assert.deepEqual(fl, { started: true, hours: 1 });
+    await e._dataJob;
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Order-flow study over the last 1\.0 h[\s\S]*A\. Retail trend follower[\s\S]*1-min bars[\s\S]*volume bars[\s\S]*B\. Pro maker[\s\S]*\+ flow alarm p99/);
+    halted = false;
+    assert.match((await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: '{}' }))).json()).refused, /\/flow runs only while paused/);
   } finally { globalThis.fetch = realFetch; }
 });
 

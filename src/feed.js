@@ -81,6 +81,9 @@ export class Feed {
     this.binance = null;    // Binance spot BTCUSDT best bid/ask
     this.perpRelay = null;     // which relay slot and city the perp comes through (PR #58)
     this.binancePerp = null;   // Binance perp (USDT-M) BTCUSDT best bid/ask, through the relay (PR #52)
+    // PR #67: Binance perp market buys and market sells (BTC) since the last 100 ms row, saved in each row
+    // (perpBuy, perpSell) so order flow over any window (1 s, 1 min) can be computed afterwards (flow.js).
+    this.perpFlow = { buy: 0, sell: 0 };
     this.usdc = null;       // unused since PR #64 (1 USD = 1 USDT = 1 USDC): kept only if a USDC stream is ever re-added
     this.counts = {};       // messages per feed
     this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
@@ -164,6 +167,8 @@ export class Feed {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
       this.age.binanceTrades.add(e.at - e.exchTs);
+    } else if (e.kind === 'perpTrade' && e.symbol === this.binanceSymbol) {
+      if (e.size > 0) this.perpFlow[e.side === 'SELL' ? 'sell' : 'buy'] += e.size;   // side = the taker's (m = buyer is maker)
     } else if (e.kind === 'perpRelay') {
       this.perpRelay = { slot: e.slot, where: e.where, at: e.at };
     } else if (e.kind === 'perpBbo' && e.symbol === this.binanceSymbol) {
@@ -239,8 +244,10 @@ export class Feed {
     const sp = this.spreadsNow(t);
     const rb = this.lobRetail.receivedAt != null ? this.lobRetail.best() : null;
     const rv = this.lobRetail.receivedAt != null ? this.lobRetail.vamp({ depthUsd: this.depthUsd }) : null;
+    const pf = this.perpFlow; this.perpFlow = { buy: 0, sell: 0 };   // each row holds the volume since the last one
+    const live = this.binancePerp != null;
     return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail),
-      r(rb?.bid), r(rb?.ask), r(rv?.fair), r(this.binancePerpUsd())];
+      r(rb?.bid), r(rb?.ask), r(rv?.fair), r(this.binancePerpUsd()), live ? r(pf.buy, 4) : null, live ? r(pf.sell, 4) : null];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -273,6 +280,8 @@ export class Feed {
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp', 'perpUsd'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp', 'perpUsd', 'perpBuy', 'perpSell'];
+// perpBuy, perpSell (PR #67): Binance perp market buys and sells in BTC since the previous row (blank when
+// the perp feed has not spoken yet). Order flow = buys - sells over a window (flow.js).
 // perpUsd (PR #60): the Binance perp mid in USD, so exported rows can be replayed through step 2's quoting
 // with the same reference the engine uses live. Older rows have no such column (exported empty).
