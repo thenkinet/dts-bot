@@ -53,6 +53,9 @@ export class Observer {
     // quoteRow(t) and the fills are fed by attachMaker (maker.js) when step 2 runs in shadow.
     this.qrows = [];
     this.fills = [];
+    this.orders = [];   // PR #66: paper orders that ended this minute (dashboard.js ORDER_COLS)
+    this.marks = [];    // PR #66: fills with their 1 s and 10 s prices (MARK_COLS)
+    this.actRow = null; // PR #66: the minute's activity counts (ACT_COLS), set by attachMaker
     this.quoteRow = null;
     this.lastQuoteSec = null;
     this.startedAt = now();
@@ -126,18 +129,28 @@ export class Observer {
   }
 
   // Dashboard (PR #63): one paper fill, [t, side, price, size, exit] (dashboard.js FILL_COLS).
-  recordFill(row) { this.fills.push(row); }
+  recordFill(row) { this.fills.push(row); this.live('fill', row); }
+  recordOrder(row) { if (this.orders.length < 5000) this.orders.push(row); this.live('order', row); }
+  // PR #66: the dashboard's live push (live-push.js) hears each fill and ended order at once.
+  live(kind, row) { try { this.onRecord?.(kind, row); } catch { /* the push never breaks the record */ } }
+  recordMark(row) { this.marks.push(row); }
 
   // The minute not saved yet, for the dashboard's live view.
-  unsaved() { return { minute: this.minute, cols: SNAPSHOT_COLS, rows: this.rows, qrows: this.qrows, fills: this.fills }; }
+  unsaved() {
+    let act = null;
+    try { act = this.actRow ? this.actRow(true) : null; } catch { /* the live view never breaks the engine */ }
+    return { minute: this.minute, cols: SNAPSHOT_COLS, rows: this.rows, qrows: this.qrows, fills: this.fills, orders: this.orders, marks: this.marks, act };
+  }
 
   flush() {
-    const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute, qrows = this.qrows, fills = this.fills;
-    this.rows = []; this.qrows = []; this.fills = [];
-    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length)) return null;
+    const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute, qrows = this.qrows, fills = this.fills, orders = this.orders, marks = this.marks;
+    let act = null;
+    try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
+    this.rows = []; this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length)) return null;
     const out = {};
     // Dashboard (PR #63): the minute's paper quotes and fills (h1q:) and its one-row summary (h1m:).
-    try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs)); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
+    try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs, { orders, marks, act })); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
     if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: ['t', 'at', 'price', 'size', 'side'], rows: trades };
     return Promise.resolve()

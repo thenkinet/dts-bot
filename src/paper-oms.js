@@ -16,8 +16,10 @@
 let seq = 0;
 
 export class PaperOms {
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, onFill = null, now = () => Date.now() } = {}) {
-    Object.assign(this, { ackMs, cancelMs, makerFeeBps, onFill, now });
+  // onDone(order, endTime, how): an order leaves the book (PR #66, for the dashboard's order view).
+  // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, onFill = null, onDone = null, now = () => Date.now() } = {}) {
+    Object.assign(this, { ackMs, cancelMs, makerFeeBps, onFill, onDone, now });
     this.orders = new Map();   // id -> { id, side, price, size, remaining, role, sentAt, liveAt, cancelAt, meta }
     this.position = 0;         // BTC, + long
     this.cash = 0;             // USD
@@ -33,10 +35,12 @@ export class PaperOms {
     return id;
   }
 
-  cancel(id, t = this.now()) {
+  // why: null (re-quote), 'fast' (fast cancel) or 'pull' (gate closed): only recorded, it changes nothing.
+  cancel(id, t = this.now(), why = null) {
     const o = this.orders.get(id);
     if (!o || o.cancelAt != null) return false;
     o.cancelAt = t + this.cancelMs;
+    o.why = why;
     this.counts.cancelled++;
     return true;
   }
@@ -48,7 +52,13 @@ export class PaperOms {
   inflight(t = this.now()) { return [...this.orders.values()].filter((o) => o.cancelAt != null && t < o.cancelAt); }
 
   // Drop the cancelled ones whose cancel has landed.
-  sweep(t = this.now()) { for (const [id, o] of this.orders) if (o.cancelAt != null && t >= o.cancelAt) this.orders.delete(id); }
+  sweep(t = this.now()) {
+    for (const [id, o] of this.orders) {
+      if (o.cancelAt != null && t >= o.cancelAt) { this.orders.delete(id); this.done(o, o.cancelAt, o.why === 'fast' ? 2 : o.why === 'pull' ? 3 : 0); }
+    }
+  }
+
+  done(o, t, how) { try { this.onDone?.(o, t, how); } catch { /* the record never breaks the book */ } }
 
   // One Paradex trade: { at, px, sz, side } with side = the taker's side (BUY = someone bought).
   onTrade(tr) {
@@ -74,7 +84,7 @@ export class PaperOms {
       const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee };
       this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
       this.counts.fills++; this.counts.volume += q * o.price;
-      if (o.remaining <= 1e-12) this.orders.delete(o.id);
+      if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.done(o, t, 1); }
       out.push(f);
     }
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }

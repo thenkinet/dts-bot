@@ -16,7 +16,8 @@
 //   GET  /quotes     step 2 in shadow: what the bot would quote now, with paper fills (header x-admin-token). Never trades
 //   GET  /app        the trade dashboard, a Telegram Mini App (page only, no data). Read-only
 //   GET  /app/data   its data: prices, paper quotes and fills, side panel (header x-telegram-init-data: Telegram's
-//                    signed launch data, owner's Telegram ids only). Read-only
+//                    signed launch data, owner's Telegram ids only). Read-only. ?view=orders|perf (PR #66)
+//   GET  /app/ws     its live push, 4 frames a second (PR #66), WebSocket with a ticket from /app/data. Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /quotes (step 2 shadow: what it would quote), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
 //                    /dashboard (opens the trade dashboard), /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
@@ -40,7 +41,8 @@ import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay } from './replay-quotes.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
-import { checkInitData, readChart, readBars, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
+import { LivePush, makeTicket, checkTicket } from './live-push.js';
+import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -332,6 +334,19 @@ export class Engine extends DurableObject {
       if (url.searchParams.get('json')) return Response.json(st);
       return new Response(describeMaker(st), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
+    // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
+    // through the Worker's /app/ws, which checks the sign-in ticket first.
+    if (url.pathname === '/live') {
+      if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
+      this.ensureFeed();
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+      server.addEventListener('message', () => {});   // the page sends nothing that matters
+      this._push ||= new LivePush(() => ({ obs: this._h1, maker: this._maker }));
+      this._push.add(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     // Dashboard (PR #63), read-only: prices, paper quotes and fills between two times, and the side panel.
     if (url.pathname === '/chart') {
       const h = this.ensureFeed();
@@ -339,6 +354,17 @@ export class Engine extends DurableObject {
       const to = Math.min(now, Number(url.searchParams.get('to')) || now);
       const from = Number(url.searchParams.get('from')) || to - 3_600_000;
       try {
+        // PR #66: ?view=orders = every paper order between from and to (at most 2 h); ?view=perf = the tuning screen.
+        const view = url.searchParams.get('view');
+        const cfg = this._maker ? { maxPosition: this._maker.cfg.maxPosition, lot: this._maker.cfg.lot } : null;
+        if (view === 'orders') {
+          const o = await readOrders({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, resting: this._maker ? this._maker.oms.resting() : [], now });
+          return Response.json({ ...o, lot: cfg?.lot ?? null });
+        }
+        if (view === 'perf') {
+          const p = await readPerf({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, cfg });
+          return Response.json({ ...p, live: livePanel(h, this._maker, now) });
+        }
         // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
         if (url.searchParams.get('tf')) {
           const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live: h ? h.unsaved() : null });
@@ -1157,14 +1183,26 @@ export default {
     if (url.pathname === '/app') {
       return new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
     }
+    // PR #66: the live push, 4 frames a second, for a valid ticket from /app/data. Read-only: what the page
+    // sends is ignored.
+    if (url.pathname === '/app/ws') {
+      if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
+      if (!(await checkTicket(env.TELEGRAM_BOT_TOKEN, url.searchParams.get('ticket'), { allowedIds: allowedUsers(env) }))) return new Response('forbidden', { status: 403 });
+      return engine(env).fetch('https://engine/live', { headers: { upgrade: 'websocket' } });
+    }
     if (url.pathname === '/app/data') {
       const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
       if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
       const q = new URLSearchParams();
-      for (const k of ['from', 'to', 'step', 'tf']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
-      const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), controlCall(env, '').catch(() => null)]);
+      for (const k of ['from', 'to', 'step', 'tf', 'view']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+      // PR #66: the page asks every second; it reads the pause flag on every 10th ask only (lite=1 the others),
+      // and the order view does not need it.
+      const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders';
+      const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), lite ? null : controlCall(env, '').catch(() => null)]);
       const j = await r.json();
-      if (j.live) j.live.paused = ctl ? Boolean(ctl.halted) : null;
+      if (j.live && !lite) j.live.paused = ctl ? Boolean(ctl.halted) : null;
+      // PR #66: a 5-minute ticket for the live push (/app/ws), on the full asks.
+      if (!lite && r.ok) j.ws = await makeTicket(env.TELEGRAM_BOT_TOKEN, who.userId);
       return Response.json(j, { status: r.status, headers: { 'cache-control': 'no-store' } });
     }
 

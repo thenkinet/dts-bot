@@ -2,7 +2,7 @@
 // Network is mocked. Read-only: nothing here can trade.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-const { readBars, barStart, checkInitData, readChart, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
+const { readBars, barStart, checkInitData, readChart, readOrders, readPerf, markRow, orderRow, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
 const { Observer, h1Config } = await import('../src/strategy.js');
 const { SNAPSHOT_COLS } = await import('../src/feed.js');
 const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
@@ -143,16 +143,99 @@ await t('Observer: one paper-quote row a second and the paper fills, saved with 
   await new Promise((r) => setImmediate(r));
   const out = saved[0];
   assert.deepEqual(out[key(H1_QUOTE_PREFIX, m)].rows.map((r) => r[0]), [m, m + 1000, m + 2000]);
-  assert.deepEqual(out[key(H1_QUOTE_PREFIX, m)].fills, [[m + 300, -1, 101, 0.0002, 0]]);
+  assert.deepEqual(out[key(H1_QUOTE_PREFIX, m)].fills, [[m + 300, -1, 101, 0.0002, 0, null, 0]]);
   assert.equal(out[key(H1_MIN_PREFIX, m)].row[7], 99);
   obs.stop();
 });
 
 await t('quoteRow: nearest paper bid and ask, position and PnL from the shadow maker', () => {
   const maker = { oms: { resting: () => [{ side: 'BUY', price: 99 }, { side: 'BUY', price: 98 }, { side: 'SELL', price: 102 }], position: 0.0002, pnl: (px) => px * 0 + 1.5 }, stats: { lastPx: 100, pnlStart: 0.5 } };
-  assert.deepEqual(quoteRow(maker, 5), [5, 99, 102, 0.0002, 1]);
+  assert.deepEqual(quoteRow(maker, 5), [5, 99, 102, 0.0002, 1, null]);
   assert.deepEqual(dashboardEntries(0, [], [], [], 100), {}, 'nothing to save, nothing saved');
   assert.equal(minuteSummary(0, null, null).row.length, 11);
+});
+
+// ---------- PR #66: tuning views ----------
+await t('orders view: every order alive in the window (saved, unsaved, still resting), with fills; at most 2 h', async () => {
+  const st = fakeStorage(), m = 1_800_000_000_000 - (1_800_000_000_000 % 60_000);
+  const o = (placed, end, how, side = 1) => [placed, end, side, 100, 0.0002, how === 1 ? 0.0002 : 0, 0, how];
+  st.m.set(key(H1_QUOTE_PREFIX, m - 3 * 3_600_000), { cols: [], rows: [], fills: [], orders: [o(m - 3 * 3_600_000, m - 3 * 3_600_000 + 5, 0)] });
+  st.m.set(key(H1_QUOTE_PREFIX, m - 60_000), { cols: [], rows: [], fills: [[m - 30_000, 1, 100, 0.0002, 0, 100.02, 0.00001]], orders: [o(m - 61_000, m - 59_000, 0), o(m - 40_000, m - 30_000, 1), o(m - 20_000, m - 10_000, 2, -1)] });
+  const r = await readOrders({ list: st.list, from: m - 5 * 3_600_000, to: m + 30_000, live: { minute: m, orders: [o(m + 1000, m + 2000, 3)], fills: [] },
+    resting: [{ sentAt: m + 5000, side: 'SELL', price: 101, size: 0.0002, remaining: 0.0002, role: 'hang' }] });
+  assert.equal(r.from, m + 30_000 - 2 * 3_600_000, 'clamped to 2 h');
+  assert.deepEqual(r.orders.map((x) => x[7]), [0, 1, 2, 3, -1]);
+  assert.deepEqual(r.orders[4].slice(1, 3), [null, -1]); assert.equal(r.orders[4][6], 1, 'exit');
+  assert.equal(r.fills.length, 1);
+  assert.deepEqual(orderRow({ sentAt: 1, side: 'BUY', price: 2, size: 0.0004, remaining: 0.0001, role: 'ladder' }, 9, 1), [1, 9, 1, 2, 0.0004, 0.0003, 0, 1]);
+  assert.deepEqual(markRow({ at: 1, side: 'SELL', price: 100_000 }, 99_990, 100_020), [1, -1, 100_000, undefined, 1, -2]);
+});
+
+await t('tuning: PnL split (spread + inventory - fees = total) across a restart, position vs limit, fill quality, activity per hour', async () => {
+  const st = fakeStorage(), h0 = 1_800_000_000_000 - (1_800_000_000_000 % 3_600_000) - 3_600_000;   // a whole hour in UTC (= UTC+1)
+  const sum = (t, pnl, run, extra = {}) => ({ row: [t, 99, 101, 100, 100, 100, 100, 99, 101, extra.pos ?? 0, pnl], fills: extra.fills || [], run, pos: [extra.lo ?? 0, extra.hi ?? 0], act: extra.act, marks: extra.marks });
+  st.m.set(key(H1_MIN_PREFIX, h0 - 60_000), { row: [h0 - 60_000, 99, 101, 100, 100, 100, 100, null, null, 0, 5] });   // before PR #66: no run
+  st.m.set(key(H1_MIN_PREFIX, h0), sum(h0, 1, 7, { act: [600, 600, 0, 10, 8, 0, 2400, 600] }));
+  // A buy 0.0002 at 99.9 with the centre at 100 (spread +0.00002), fee 0.00001; PnL 1 -> 1.5 (+0.5).
+  st.m.set(key(H1_MIN_PREFIX, h0 + 60_000), sum(h0 + 60_000, 1.5, 7, { pos: 0.0002, hi: 0.0002, fills: [[h0 + 61_000, 1, 99.9, 0.0002, 0, 100, 0.00001]], act: [600, 300, 2, 10, 8, 1, 1200, 300],
+    marks: [[h0 + 61_000, 1, 99.9, 0.0002, 0.5, 2]] }));
+  // The engine restarted: a new run starts again from 0.2.
+  st.m.set(key(H1_MIN_PREFIX, h0 + 3_600_000), sum(h0 + 3_600_000, 0.2, 9, { act: [600, 0, 0, 0, 0, 0, 0, 0] }));
+  const p = await readPerf({ list: st.list, from: h0 - 120_000, to: h0 + 3_700_000, cfg: { maxPosition: 0.0004, lot: 0.0002 } });
+  assert.deepEqual(p.pnl.total, [0, 0.5, 0.7], 'from 0 at the window start; the restart adds its own PnL');
+  assert.deepEqual(p.pnl.spread, [0, 0.00002, 0.00002]);
+  assert.deepEqual(p.pnl.fees, [0, -0.00001, -0.00001]);
+  p.pnl.t.forEach((_, i) => assert.ok(Math.abs(p.pnl.spread[i] + p.pnl.inventory[i] + p.pnl.fees[i] - p.pnl.total[i]) < 1e-9));
+  assert.equal(p.limit, 0.0004); assert.equal(p.totals.maxAbs, 0.0002);
+  assert.equal(p.pos.t.length, 4, 'position from every minute, older ones too');
+  assert.equal(p.marks.length, 1); assert.equal(p.totals.m10, 2); assert.equal(p.totals.m10Good, 100);
+  const h = p.activity.find((x) => x.t === h0);
+  assert.deepEqual([h.fills, h.fastCancels, h.quotingPct, h.spreadBps, h.m10], [1, 2, 75, 8, 2]);
+  assert.equal(p.totals.quotingPct, 50);
+  // The unsaved minute counts too.
+  const q = await readPerf({ list: st.list, from: h0, to: h0 + 3_800_000, live: { minute: h0 + 3_660_000, cols: SNAPSHOT_COLS, rows: [], qrows: [[h0 + 3_660_000, 99, 101, 0, 0.4, 9]], fills: [], marks: [], act: [10, 10, 0, 0, 0, 0, 40, 10] } });
+  assert.equal(q.pnl.total[q.pnl.total.length - 1], 0.9);
+});
+
+await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
+  assert.match(DASHBOARD_HTML, /}, 1000\);/);
+  assert.match(DASHBOARD_HTML, /data-tab="tune"/);
+  assert.match(DASHBOARD_HTML, /view: 'orders'/);
+  assert.match(DASHBOARD_HTML, /view: 'perf'/);
+  assert.doesNotMatch(DASHBOARD_HTML, /\$\{/);
+});
+
+await t('live push (PR #66): a frame every 250 ms with the newest row, paper quotes, resting orders, and new fills and ended orders once', async () => {
+  const { LivePush, PUSH_MS } = await import('../src/live-push.js');
+  assert.equal(PUSH_MS, 250);
+  const obs = { rows: [row(1000, 100, 100.5, 100.7)], onRecord: null };
+  const maker = { oms: { resting: () => [{ sentAt: 900, side: 'BUY', price: 99, size: 0.0002, remaining: 0.0002, role: 'ladder' }], position: 0, pnl: () => 0 }, stats: { lastPx: 100, pnlStart: 0 }, startedAt: 5, last: { quoting: true, centre: { price: 100.4 } } };
+  let tick = null, stopped = false;
+  const push = new LivePush(() => ({ obs, maker }), { setInterval: (fn, ms) => { assert.equal(ms, 250); tick = fn; return 1; }, clearInterval: () => { stopped = true; }, now: () => 1234 });
+  const got = [];
+  const ws = { send: (m) => got.push(JSON.parse(m)), addEventListener: (ev, fn) => { if (ev === 'close') ws.bye = fn; } };
+  push.add(ws);
+  assert.equal(got.length, 1, 'a first frame at once');
+  assert.deepEqual([got[0].bid, got[0].ask, got[0].fair, got[0].perp, got[0].qBid, got[0].centre], [100, 101, 100.5, 100.7, 99, 100.4]);
+  assert.deepEqual(got[0].resting, [[900, null, 1, 99, 0.0002, 0, 0, -1]]);
+  obs.onRecord('fill', [1100, 1, 99, 0.0002, 0, 100.4, 0.00001]);
+  obs.onRecord('order', [900, 1100, 1, 99, 0.0002, 0.0002, 0, 1]);
+  tick(); tick();
+  assert.equal(got[1].fills.length, 1); assert.equal(got[1].orders.length, 1);
+  assert.equal(got[2].fills.length, 0, 'sent once');
+  ws.bye();
+  assert.ok(stopped, 'no viewer, no timer');
+});
+
+await t('live push ticket: made for a signed-in owner, refused when changed, expired or for another id', async () => {
+  const { makeTicket, checkTicket } = await import('../src/live-push.js');
+  const tk = await makeTicket(BOT, '222', 1000);
+  assert.equal(await checkTicket(BOT, tk, { allowedIds: ['222'], now: 2000 }), true);
+  assert.equal(await checkTicket(BOT, tk, { allowedIds: ['222'], now: 1000 + 5 * 60_000 + 1 }), false, 'expired');
+  assert.equal(await checkTicket(BOT, tk, { allowedIds: ['333'], now: 2000 }), false, 'id no longer allowed');
+  assert.equal(await checkTicket('other-token', tk, { allowedIds: ['222'], now: 2000 }), false);
+  assert.equal(await checkTicket(BOT, tk.replace('222.', '333.'), { allowedIds: ['222', '333'], now: 2000 }), false, 'changed');
+  assert.equal(await checkTicket(BOT, null, { allowedIds: ['222'] }), false);
 });
 
 // ---------- Worker routes ----------
@@ -193,6 +276,24 @@ await t('/app/data: the owner gets the engine\'s chart plus the pause flag; only
   const j = await r.json();
   assert.equal(j.live.paused, true);
   assert.ok(engineCalls.includes('https://engine/chart?from=1&to=2&step=1000'));
+  // PR #66: the 1 s asks (lite=1) skip the pause flag; the views are passed on.
+  const r2 = await worker.fetch(req('/app/data?tf=1m&from=1&to=2&lite=1&view=perf', { headers: { 'x-telegram-init-data': ok } }), env);
+  assert.equal((await r2.json()).live.paused, undefined);
+  assert.ok(engineCalls.includes('https://engine/chart?from=1&to=2&tf=1m&view=perf'));
+});
+
+await t('/app/ws (PR #66): needs a WebSocket and a valid ticket from /app/data; then it is passed to the engine', async () => {
+  engineCalls.length = 0;
+  const ok = initData({ auth_date: String(nowS), user: user(222) });
+  const j = await (await worker.fetch(req('/app/data?tf=1m', { headers: { 'x-telegram-init-data': ok } }), env)).json();
+  assert.match(j.ws, /^222\.\d+\.[0-9a-f]{64}$/);
+  const up = { headers: { upgrade: 'websocket' } };
+  assert.equal((await worker.fetch(req('/app/ws?ticket=' + j.ws), env)).status, 426, 'not a WebSocket');
+  assert.equal((await worker.fetch(req('/app/ws?ticket=bad', up), env)).status, 403);
+  assert.equal((await worker.fetch(req('/app/ws', up), env)).status, 403);
+  engineCalls.length = 0;
+  await worker.fetch(req('/app/ws?ticket=' + encodeURIComponent(j.ws), up), env);
+  assert.deepEqual(engineCalls, ['https://engine/live']);
 });
 
 await t('Telegram /dashboard: sets the chat\'s Dashboard button and sends a button that opens /app', async () => {

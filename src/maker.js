@@ -18,7 +18,7 @@
 //   from the centre, or with everything else when the gate closes.
 import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders } from './quoter.js';
 import { spreadBps } from './feed.js';
-import { quoteRow, fillRow } from './dashboard.js';
+import { quoteRow, fillRow, orderRow, markRow, ACT_COLS } from './dashboard.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -108,7 +108,7 @@ export class Maker {
     const fresh = t >= this.block[side];
     this.block[side] = t + this.cfg.cooldownMs;
     let n = 0;
-    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t); n++; }
+    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, 'fast'); n++; }
     if (fresh) this.stats.fastCancels++;
     this.refs = [[t, px]];                // the move is spent: measure the next one from here
     return { side, moveBps: side === 'BUY' ? -drop : rise, cancelled: n };
@@ -141,7 +141,7 @@ export class Maker {
 
   pullAll(t, why) {
     const live = this.oms.resting();
-    for (const o of live) this.oms.cancel(o.id, t);
+    for (const o of live) this.oms.cancel(o.id, t, 'pull');
     if (live.length) this.log?.({ event: 'maker.pull', why, cancelled: live.length });
   }
 
@@ -186,12 +186,48 @@ export function attachMaker(obs, maker) {
   const trade = (tr) => maker.oms.onTrade(tr);
   obs.feed.refListeners.add(ref);
   obs.feed.tradeListeners.add(trade);
-  obs.onTick = (t) => maker.tick(t);
   // Dashboard (PR #63): the paper quotes once a second and every paper fill are saved with the minute.
+  // PR #66 (tuning views): every paper order's life (placed, until when, how it ended), the centre price at
+  // each fill (spread captured) and 1 s and 10 s later (fill quality), and the minute's activity counts.
+  const pending = [];   // fills waiting for their 1 s and 10 s prices
+  const centreAt = (t) => {
+    if (maker.last?.t === t && maker.last.quoting) return maker.last.centre.price;
+    try { return centre(maker.cfg, maker.market.snapshot(t), maker.premium)?.price ?? null; } catch { return null; }
+  };
+  const markouts = (t) => {
+    if (!pending.length || t < pending[0].at + 1000) return;
+    const c = centreAt(t);
+    while (pending.length && t >= pending[0].at + 10_000) {
+      const f = pending.shift();
+      if (f.c1 === undefined) f.c1 = c;
+      obs.recordMark?.(markRow(f, f.c1, c));
+    }
+    for (const f of pending) if (f.c1 === undefined && t >= f.at + 1000) f.c1 = c;
+  };
+  obs.onTick = (t) => { maker.tick(t); markouts(t); };
   const onFill = maker.oms.onFill;
-  maker.oms.onFill = (f) => { onFill?.(f); obs.recordFill?.(fillRow(f)); };
+  maker.oms.onFill = (f) => {
+    onFill?.(f);
+    const c = maker.last?.quoting ? maker.last.centre.price : null;
+    obs.recordFill?.(fillRow(f, c));
+    pending.push({ at: f.at, side: f.side, price: f.price, size: f.size });
+  };
+  const onDone = maker.oms.onDone;
+  maker.oms.onDone = (o, end, how) => { onDone?.(o, end, how); obs.recordOrder?.(orderRow(o, end, how)); };
   obs.quoteRow = (t) => quoteRow(maker, t);
-  return () => { obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade); obs.onTick = null; obs.quoteRow = null; maker.oms.onFill = onFill; };
+  // Activity counts since the last saved minute (ACT_COLS); peek = do not start a new minute.
+  let prev = ACT_COLS.map(() => 0);
+  obs.actRow = (peek = false) => {
+    const s = maker.stats, c = maker.oms.counts;
+    const cur = [s.ticks, s.quoting, s.fastCancels, c.placed, c.cancelled, c.fills, s.halfSum, s.halfN];
+    const d = cur.map((v, i) => Math.round(((v || 0) - prev[i]) * 1000) / 1000);
+    if (!peek) prev = cur.map((v) => v || 0);
+    return d;
+  };
+  return () => {
+    obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade);
+    obs.onTick = null; obs.quoteRow = null; obs.actRow = null; maker.oms.onFill = onFill; maker.oms.onDone = onDone;
+  };
 }
 
 // The /quotes answer (fixed-width text for Telegram).
