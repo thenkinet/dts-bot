@@ -63,6 +63,16 @@ export class Socket {
       // The pause between retries goes back to 1 s only once data flows, so a server that accepts and
       // then closes at once is not hammered every second.
       if (!this.heard) { this.heard = true; this.backoff = 1000; }
+      // PR #61: the longest quiet gap between two messages on one connection, and how many passed 1/3/15 s,
+      // so /feed shows whether a feed is just quiet or really drops out.
+      const prev = this.stats.lastAt;
+      if (prev != null && prev >= this.stats.connectedAt) {
+        const gap = at - prev, g = (this.stats.gaps ||= { over1s: 0, over3s: 0, over15s: 0, maxMs: 0 });
+        if (gap > g.maxMs) g.maxMs = gap;
+        if (gap > 1000) g.over1s++;
+        if (gap > 3000) g.over3s++;
+        if (gap > 15000) g.over15s++;
+      }
       this.stats.messages++; this.stats.lastAt = at;
       if (typeof ev.data === 'string') this.onText?.(ev.data, at);
       else { this.stats.binary++; this.onBinary?.(ev.data, at); }

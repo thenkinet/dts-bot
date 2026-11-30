@@ -160,7 +160,7 @@ await t('Engine feed: each of the 6 WebSockets reconnects by itself after a drop
   // Paradex subscribes again on the new connection (same channels as the first time).
   const subs = (w) => w.sent.filter((m) => m.method === 'subscribe').map((m) => m.params.channel).sort();
   assert.deepEqual(subs(r.ws.paradex()), subs(r.net.sockets.find((s) => s.url.includes('paradex') && !retailOf(s))));
-  assert.deepEqual(subs(r.ws.retail()), ['order_book.BTC-USD-PERP.interactive@15@100ms', 'trades.BTC-USD-PERP']);
+  assert.deepEqual(subs(r.ws.retail()), ['markets_summary.BTC-USD-PERP', 'order_book.BTC-USD-PERP.interactive@15@100ms', 'trades.BTC-USD-PERP']);
   assert.equal(r.alerts.length, 0, 'a drop that heals within a second or two sends no alert');
 });
 
@@ -189,7 +189,7 @@ await t('Quote gate: closed until Paradex and a Binance price are both fresh; cl
   assert.equal(g.ok, true); assert.equal(g.reference.src, 'perp');
   await r.run(FEEDS.paradex.staleMs + 100, ['paradex']);
   g = r.o.quoteGate();
-  assert.equal(g.ok, false); assert.deepEqual(g.reasons, ['Paradex best/book stale']);
+  assert.equal(g.ok, false); assert.deepEqual(g.reasons, ['Paradex connection stale']);
   await r.run(200);
   assert.equal(r.o.quoteGate().ok, true, 'open again as soon as Paradex is fresh');
   await r.run(2_200, ['spot', 'perp']);
@@ -208,8 +208,8 @@ await t('Alarm: one Telegram message after 10 s stale, nothing more while it las
   assert.equal(r.alerts.length, 0, 'not yet');
   await r.run(1_000, ['paradex']);
   assert.equal(r.alerts.length, 1);
-  assert.match(r.alerts[0], /FEED STALE: Paradex best\/book, nothing for 1\d s \(limit 2 s\)/);
-  assert.match(r.alerts[0], /Quoting: BLOCKED \(Paradex best\/book stale\)/);
+  assert.match(r.alerts[0], /FEED STALE: Paradex connection, nothing for 1\d s \(limit 3 s\)/);
+  assert.match(r.alerts[0], /Quoting: BLOCKED \(Paradex connection stale\)/);
   await r.run(120_000, ['paradex']);
   assert.equal(r.alerts.length, 1, 'no repeat while it stays down');
   // Meanwhile the silent connection was dropped and retried, with a growing pause (at most 30 s).
@@ -223,7 +223,7 @@ await t('Alarm: one Telegram message after 10 s stale, nothing more while it las
   assert.equal(r.alerts.length, 1, 'back, but not yet for 30 s');
   await r.run(1_500);
   assert.equal(r.alerts.length, 2);
-  assert.match(r.alerts[1], /FEED BACK: Paradex best\/book is live again \(was down about 2 min \d+ s\)/);
+  assert.match(r.alerts[1], /FEED BACK: Paradex connection is live again \(was down about 2 min \d+ s\)/);
   assert.match(r.alerts[1], /Quoting: allowed, reference Binance perp\./);
 });
 
@@ -257,13 +257,13 @@ await t('Alarm: after a restart, feeds get 30 s to connect; one that never conne
 
 await t('Alarm: two feeds going down together come in one message', async () => {
   const alerts = [];
-  const lastAt = { a: 0, b: 0 }, now = { t: 0 };
+  const lastAt = { a: -1000, b: 0 }, now = { t: 0 };   // Paradex's limit is 1 s longer: both go stale together
   const h = new FeedHealth({ keys: ['paradex', 'spot'], lastAt: (k) => (k === 'paradex' ? lastAt.a : lastAt.b), reference: () => null, onAlert: (x) => alerts.push(x), startedAt: -60_000 });
   for (now.t = 0; now.t <= 13_000; now.t += 100) h.evaluate(now.t);
   await flush();
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0], /Paradex best\/book[\s\S]*Binance spot/);
-  assert.match(alerts[0], /BLOCKED \(Paradex best\/book stale; no fresh Binance price/);
+  assert.match(alerts[0], /Paradex connection[\s\S]*Binance spot/);
+  assert.match(alerts[0], /BLOCKED \(Paradex connection stale; no fresh Binance price/);
 });
 
 // ---------- 3. Relay down: perp -> spot and back ----------

@@ -13,10 +13,13 @@
 // quotes = quoting stops without it; reference = one of the Binance prices quoting is checked against;
 // info = alert only.
 export const FEEDS = {
-  paradex: { label: 'Paradex best/book', staleMs: 2_000, role: 'quotes' },          // book every 50 ms, bbo on every change
+  // PR #61: Paradex sends book and bbo only when they change, so a quiet market can be still for seconds
+  // (overnight 2026-11-30: 3.8 s seen). Alive = ANY message on the connection: the market summary comes
+  // about once a second and serves as the heartbeat. An unchanged book on a live connection is valid.
+  paradex: { label: 'Paradex connection', staleMs: 3_000, role: 'quotes' },
   perp:    { label: 'Binance perp (relay)', staleMs: 2_000, role: 'reference' },     // ~200 messages/s
   spot:    { label: 'Binance spot', staleMs: 2_000, role: 'reference' },             // bookTicker, many/s
-  retail:  { label: 'Paradex Retail book', staleMs: 5_000, role: 'info' },           // every 100 ms
+  retail:  { label: 'Paradex Retail connection', staleMs: 5_000, role: 'info' },     // its own market summary as heartbeat (PR #61)
   usdc:    { label: 'Binance USDC/USDT', staleMs: 60_000, role: 'info' },            // only converts USDT to USD
 };
 export const ALERT_AFTER_MS = 10_000;        // stale this long before Telegram is told (short blips stay quiet)
@@ -24,14 +27,19 @@ export const RECOVER_AFTER_MS = 30_000;      // fresh this long before "back" is
 export const COOLDOWN_MS = 10 * 60_000;      // within 10 min of a "back" for the same feed...
 export const REALERT_AFTER_MS = 60_000;      // ...a new alert waits 60 s instead of 10 s
 export const START_GRACE_MS = 30_000;        // after a (re)start, feeds get 30 s to connect before any alert
+export const WINDOW_ALERT_AFTER_MS = 5 * 60_000;   // PR #61: in Paradex's weekday release window, wait 5 min
 
 const dur = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s` : `${(ms / 3_600_000).toFixed(1)} h`);
 
 export class FeedHealth {
   // keys: which feeds this engine runs. lastAt(key): our clock (ms) at that feed's last message, or null.
   // reference(now): { src, price, basisBps } or null. onAlert(text): sends one Telegram message.
-  constructor({ keys, lastAt, reference = () => null, onAlert = null, startedAt = Date.now(), limits = FEEDS }) {
-    Object.assign(this, { keys: keys.filter((k) => limits[k]), lastAt, reference, onAlert, startedAt, limits });
+  // PR #61: blockers(now) = more reasons not to quote (Paradex's own state); quiet(now) = true while Paradex
+  // says it is in a release (alarms stay silent: paradex-state.js sends its own message); inWindow(now) =
+  // true in the usual release window (an alert then waits WINDOW_ALERT_AFTER_MS).
+  constructor({ keys, lastAt, reference = () => null, onAlert = null, startedAt = Date.now(), limits = FEEDS,
+    blockers = () => [], quiet = () => false, inWindow = () => false }) {
+    Object.assign(this, { keys: keys.filter((k) => limits[k]), lastAt, reference, onAlert, startedAt, limits, blockers, quiet, inWindow });
     this.state = Object.fromEntries(this.keys.map((k) => [k, { stale: false, since: null, alerted: false, freshSince: null, backAt: null, episodes: 0 }]));
   }
 
@@ -53,6 +61,7 @@ export class FeedHealth {
     for (const k of this.keys) if (this.limits[k].role === 'quotes' && !c[k].fresh) reasons.push(`${this.limits[k].label} stale`);
     const ref = this.reference(now);
     if (!ref) reasons.push('no fresh Binance price (perp and spot both stale)');
+    for (const r of this.blockers(now) || []) if (r) reasons.push(r);
     return { ok: reasons.length === 0, reasons, reference: ref };
   }
 
@@ -60,12 +69,16 @@ export class FeedHealth {
   evaluate(now) {
     const c = this.check(now), down = [], back = [];
     const warm = now - this.startedAt >= START_GRACE_MS;
+    const quiet = this.quiet(now), windowed = this.inWindow(now);
     for (const k of this.keys) {
       const s = this.state[k], fresh = c[k].fresh;
       if (!fresh) {
         if (!s.stale) { s.stale = true; s.since = c[k].sinceMs == null ? this.startedAt : now - c[k].sinceMs + this.limits[k].staleMs; }
         s.freshSince = null;
-        const wait = s.backAt != null && now - s.backAt < COOLDOWN_MS ? REALERT_AFTER_MS : ALERT_AFTER_MS;
+        // Paradex says it is in a release: no alarm; the count starts again when the release ends.
+        if (quiet && !s.alerted) { s.since = now; continue; }
+        let wait = s.backAt != null && now - s.backAt < COOLDOWN_MS ? REALERT_AFTER_MS : ALERT_AFTER_MS;
+        if (windowed) wait = Math.max(wait, WINDOW_ALERT_AFTER_MS);
         if (!s.alerted && warm && now - s.since >= wait) { s.alerted = true; s.episodes++; down.push(k); }
       } else {
         if (s.freshSince == null) s.freshSince = now;

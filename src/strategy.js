@@ -14,6 +14,7 @@ import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
 import { FeedHealth, describeHealth } from './health.js';
+import { ParadexState, describeState, inReleaseWindow } from './paradex-state.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -41,7 +42,8 @@ export class Observer {
   // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
   // onAlert(text): one Telegram message when a feed goes stale or comes back (health.js, PR #59).
-  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
+  // readState(): Paradex's system state ("ok", "cancel_only"...), read every 5 s (paradex-state.js, PR #61).
+  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, readState = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     this.rows = [];
@@ -54,23 +56,40 @@ export class Observer {
       ...(cfg.retailBook ? [paradexSocket({ env: cfg.env, market: cfg.market, fetchFn, now, setTimer, name: 'paradex retail book',
         // trades here too: on the main connection Paradex accepts the subscription but sent none
         // (2026-11-29, 5 min). Duplicates are dropped by id.
-        only: [`order_book.${cfg.market}.${cfg.retailBook}`, `trades.${cfg.market}`],
-        onData: (fam, data, at) => this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at) })] : []),
+        // PR #61: the market summary too, as a heartbeat (about 1 a second): a still Retail book no longer
+        // looks like a dead connection. Its data is left to the main connection.
+        only: [`order_book.${cfg.market}.${cfg.retailBook}`, `trades.${cfg.market}`, `markets_summary.${cfg.market}`],
+        onData: (fam, data, at) => { if (fam !== 'markets_summary') this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at); } })] : []),
       ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
       // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
       ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer, onEvent: (e) => this.feed.onBinance(e) })] : []),
     ];
     // PR #59: which feeds run, so health.js watches exactly those.
     const hasPerp = Boolean(relayFetch && cfg.perpSlot);
+    // PR #61: Paradex's own state (releases every weekday ~04:30 UTC), when a way to read it is given.
+    this.paradexState = readState ? new ParadexState({ read: readState, now, onAlert }) : null;
+    const paradexSock = this.sockets[0], retailSock = cfg.retailBook ? this.sockets[1] : null;
     this.health = new FeedHealth({
       keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : []), 'usdc'],
-      lastAt: (k) => this.feed.lastAt(k), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
+      lastAt: (k) => this.lastAt(k, paradexSock, retailSock), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
+      blockers: (t) => [this.paradexState?.blocking(t)],
+      quiet: (t) => Boolean(this.paradexState?.inRelease(t)),
+      inWindow: inReleaseWindow,
     });
   }
 
   // May the engine quote right now? (health.js) Step 2 asks this before every quote and pulls its quotes
   // when it says no. It can only stop quoting, never start a trade.
   quoteGate(t = this.now()) { return this.health.gate(t); }
+
+  // When a feed last spoke, for health.js. Paradex (PR #61): any message on its connection once a book
+  // has arrived, so a book that does not change on a live connection still counts as fresh.
+  lastAt(k, paradexSock, retailSock) {
+    const f = this.feed, max = (...a) => { const v = Math.max(...a.map((x) => x ?? -Infinity)); return Number.isFinite(v) ? v : null; };
+    if (k === 'paradex') return f.lastAt('paradex') == null ? null : max(f.lastAt('paradex'), paradexSock?.stats.lastAt);
+    if (k === 'retail') return f.lastAt('retail') == null ? null : max(f.lastAt('retail'), retailSock?.stats.lastAt);
+    return f.lastAt(k);
+  }
 
   start() {
     for (const s of this.sockets) s.start();
@@ -82,6 +101,7 @@ export class Observer {
   tick(t = this.now()) {
     // PR #59: drop any silent connection so it reconnects, then follow each feed's health.
     for (const s of this.sockets) { try { s.watch?.(t); } catch { /* a check never breaks the tick */ } }
+    try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
     try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
     const m = t0 - (t0 % 60_000);
@@ -150,6 +170,7 @@ export class Observer {
       sockets: this.sockets.map((s) => ({ name: s.name, state: s.state, ...s.stats })),
       ...this.feed.status(now),
       health: this.health.status(now),
+      paradexState: this.paradexState?.view(now) || null,
     };
   }
 }
@@ -303,6 +324,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
   const k = (x) => (x == null || !Number.isFinite(x) ? '?' : x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : `${Math.round(x / 1000)}k`);
   const sock = st.sockets.map((s) => `${s.state === 'open' ? '✅' : '❌'} ${s.name}: ${s.messages} msgs`
     + (s.drops ? `, reconnected ${s.drops}× (last: ${s.lastDrop || '?'})` : '')
+    + (s.gaps ? `, longest quiet ${(s.gaps.maxMs / 1000).toFixed(1)} s (>1 s ${s.gaps.over1s}×, >3 s ${s.gaps.over3s}×, >15 s ${s.gaps.over15s}×)` : '')
     + (s.binary ? ` (${s.binary} binary: ${s.sbeDecoded || 0} read${s.sbeVersion != null ? `, format 1:${s.sbeVersion}` : ''}${s.sbeSkipped ? `, ${s.sbeSkipped} skipped` : ''}${s.sbeErrors ? `, ${s.sbeErrors} unreadable: ${s.sbeLastError}` : ''})` : '')
     // Frames per channel, so a channel that sends nothing shows as 0.
     + (s.subs ? `\n   · ${Object.keys(s.subs).map((ch) => `${ch.split('.')[0]} ${s.frames?.[ch.split('.')[0]] || 0}`).join(', ')}` : '')
@@ -319,6 +341,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     ...sock,
     `Own orders/fills: ${own}`,
     '',
+    ...describeState(st.paradexState),
     ...describeHealth(st.health),
     ...(st.reference ? [`Reference price ${n(st.reference.price)} USD from ${st.reference.src === 'perp' ? 'Binance perp' : `Binance spot${st.reference.basisBps != null ? ` ${bp(st.reference.basisBps)} (last perp gap)` : ''}`}`] : []),
     '',

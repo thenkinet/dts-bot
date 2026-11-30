@@ -248,6 +248,30 @@ best bid/ask channel is sent on every change and is the one used for timing. Par
 channels only in its binary format (SBE, schema 1; a plain JSON connection is refused with 40301), so
 `src/sbe.js` decodes them into the JSON shape; private channels (our orders, fills) stay JSON.
 
+## Feed health and Paradex releases (PR #59, PR #61)
+
+`src/health.js` decides whether the engine may quote; `src/paradex-state.js` follows Paradex's own state.
+
+| Feed | Stale after | Counts as alive | Role |
+|---|---|---|---|
+| Paradex (main connection) | 3 s | any message once a book has arrived; the market summary (~1/s) is the heartbeat, so a still book is valid | quoting stops without it |
+| Binance perp (relay) | 2 s | best bid/ask | reference; spot + last gap stands in |
+| Binance spot | 2 s | best bid/ask | reference |
+| Paradex Retail connection | 5 s | any message; it subscribes to the market summary as a heartbeat | alert only |
+| Binance USDC/USDT | 60 s | best bid/ask | alert only |
+
+Connections silent past `silentMs` (Paradex 15 s, relay 10 s, spot 15/30/60 s) or with no handshake answer
+in 15 s are reopened. Each connection's longest quiet gap and the gaps over 1/3/15 s show in `/feed`.
+Telegram: one message after 10 s stale, one after 30 s back; 5 min in the release window.
+
+Paradex releases every weekday around 04:30 UTC. `GET /v1/system/state` (public) answers `ok`,
+`maintenance`, `cancel_only` or `post_only`; it is read every 5 s, every 1 s from 04:15 to 05:00 UTC
+(Mon-Fri) and during a release. While it is not `ok`, and for 60 s after `ok` returns: no quotes (resting
+ones pulled), no new order (the guard refuses), signals wait in the queue (dropped after 20 min),
+`/latencytest` refuses, the minute check leaves the disaster stop alone (put back after, if Paradex
+removed it), and the stale-feed alarms stay quiet. Telegram: one message when it starts, one when it has
+settled, with each state's duration. A failed read keeps the last state.
+
 ## Step 2: quoting on the contract's defaults, in shadow (`/quotes`, PR #60)
 
 With `QUOTING = "shadow"` the engine works out, every 100 ms, the quotes it would rest on Paradex, and keeps
@@ -256,7 +280,7 @@ Paradex client, signer or `fetch` (a test checks it). Anything but `"shadow"` tu
 
 | Piece | What it does | Settings |
 |---|---|---|
-| Gate | quotes only while the Paradex book and a Binance reference are fresh (`health.js`); else pulls everything | PR #59 limits |
+| Gate | quotes only while the Paradex connection and a Binance reference are fresh and Paradex's state is `ok` and settled (`health.js`, `paradex-state.js`); else pulls everything | PR #59/#61 limits |
 | Centre | Binance reference (perp, or spot + last gap) × (1 + Paradex premium, smoothed ~1 min; premium from the Retail mid, else API VAMP) | `QUOTE_FAIR` (`reference`, `api-vamp`, `retail-vamp`) |
 | Parameters | ω, κ, q* from a valid signal, else the defaults 0, 5, 0; clamped; the CRO veto can only reduce risk | contract v1 |
 | Width | nearest level = max(floor, vol × expected 1 s move, ¼ × API spread); ladder `QUOTE_DEPTH_BPS` deeper | `QUOTE_MIN_HALF_BPS`, `QUOTE_VOL_MULT`, `QUOTE_SPREAD_MULT`, `QUOTE_DEPTH_BPS` |
