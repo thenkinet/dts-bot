@@ -10,9 +10,18 @@
 //   cancel -> gone     the update saying it is CLOSED
 // Safety: post-only, minimum size, 10% below the best bid (like /check), one order at a time, every
 // order cancelled before the next is placed, and anything left open cancelled and checked at the end.
+//
+// Retail mode (PR #68, "/latencytest retail go"): the same cycle sent with a Retail ("interactive") login
+// token, where Paradex adds a 300 ms speed bump to every order and cancel (docs: Retail and Pro Orders).
+// Each cycle then also sends one IOC BUY at the same far price: it cannot fill and simply expires, which
+// times the order type the Retail trend follower would use. Fewer cycles (Paradex's Retail limits are
+// 3 orders a second and 30 a minute; going over switches the account to Pro behaviour) and a pause
+// between actions. When our orders feed cannot see the account (a separate Retail subaccount), each
+// order is read back every pollMs instead.
 import { floorToTick, ceilToStep } from './paradex-client.js';
 
 export const LATENCY_TEST_MAX_CYCLES = 10;
+export const RETAIL_TEST_MAX_CYCLES = 5;   // 3 orders a cycle (post-only, cancel, IOC) stays far under 30 a minute
 // Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29):
 // about 23-27 ms before PR #56, about 4 ms after (fast Pedersen tables, constant parts hashed once).
 // Cloudflare's clock stands still during computation, so the timings below leave it out: add it.
@@ -32,12 +41,27 @@ function waitFor(listen, match, { timeoutMs, setTimer }) {
   });
 }
 
+// Reads an order back every pollMs until match(order) or timeoutMs; resolves with the time, or null.
+async function pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) {
+  const end = now() + timeoutMs;
+  while (now() < end) {
+    try { const o = await px.getOrder(id); if (match(o)) return now(); } catch { /* not visible yet */ }
+    await sleep(pollMs);
+  }
+  return null;
+}
+
 // px: the Paradex client (with keys). listen: see waitFor, or null when our orders feed is off (then
-// only the REST legs are timed). maxSize: the size limit (MAX_POSITION); the test refuses above it.
+// only the REST legs are timed, unless pollMs is set: then each order is read back every pollMs).
+// maxSize: the size limit (MAX_POSITION); the test refuses above it.
 // stop: optional async check before each order; a truthy answer (e.g. the bot was halted) ends the test.
+// retail: label and limits of Retail mode (px must hold an interactive token); ioc: also time an IOC that
+// cannot fill; spacingMs: pause before each cancel and IOC (Retail: 3 orders a second at most).
 export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, stop = async () => null, now = () => Date.now(),
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), setTimer = (f, ms) => setTimeout(f, ms), timeoutMs = 5000, gapMs = 1000 }) {
-  const n = Math.max(1, Math.min(LATENCY_TEST_MAX_CYCLES, Math.floor(Number(cycles) || 5)));
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), setTimer = (f, ms) => setTimeout(f, ms), timeoutMs = 5000, gapMs = 1000,
+  retail = false, ioc = false, spacingMs = 0, pollMs = null, account = null }) {
+  const n = Math.max(1, Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.floor(Number(cycles) || 5)));
+  const poll = !listen && pollMs > 0 && px.getOrder ? (id, match) => pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) : null;
   const spec = await px.market(market);
   const top = await px.bestPrices(market);
   const anchor = Number(top.bid || top.ask);
@@ -49,7 +73,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
 
   // Log in first, so the first cycle doesn't carry the login's round trips.
   if (px.ensureLogin) await px.ensureLogin();
-  const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [] };
+  const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [], iocAck: [], iocDone: [] };
   const open = new Map();    // id -> clientId, orders not yet confirmed closed
   const errors = [];
   const watch = listen ? (match) => waitFor(listen, match, { timeoutMs, setTimer }) : () => Promise.resolve(null);
@@ -69,16 +93,35 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       const tAck = now();
       open.set(r.id, clientId);
       legs.placeAck.push(tAck - t0);
-      const [tSeen, tResting] = await Promise.all([seen, resting]);
+      const [tSeen, tResting] = poll
+        ? [await poll(r.id, (o) => Boolean(o?.status)), await poll(r.id, (o) => OPEN.has(o?.status))]
+        : await Promise.all([seen, resting]);
       if (tSeen != null) legs.placeSeen.push(tSeen - t0);
       if (tResting != null) legs.placeResting.push(tResting - t0);
 
+      if (spacingMs) await sleep(spacingMs);
       const gone = watch((o) => (o?.id === r.id || isMine(o)) && o.status === 'CLOSED');
       const c0 = now();
       try { await px.cancelOrder(r.id); } catch (e) { errors.push(`cancel ${i + 1}: ${String(e.message || e).slice(0, 100)}`); }
       legs.cancelAck.push(now() - c0);
-      const tGone = await gone;
+      const tGone = poll ? await poll(r.id, (o) => o?.status === 'CLOSED') : await gone;
       if (tGone != null) { legs.cancelGone.push(tGone - c0); open.delete(r.id); }
+
+      // Retail: one IOC BUY at the same far price. It cannot fill; Paradex closes it at once (after the bump).
+      if (ioc) {
+        if (spacingMs) await sleep(spacingMs);
+        const iocId = `dts-ioc-${now()}-${i}`;
+        const done = watch((o) => o?.client_id === iocId && o.status === 'CLOSED');
+        const i0 = now();
+        let ri;
+        try {
+          ri = await px.placeOrder({ market, side: 'BUY', type: 'LIMIT', size, price, instruction: 'IOC', clientId: iocId });
+        } catch (e) { errors.push(`IOC ${i + 1}: ${String(e.message || e).slice(0, 100)}`); break; }
+        legs.iocAck.push(now() - i0);
+        open.set(ri.id, iocId);
+        const tDone = poll ? await poll(ri.id, (o) => o?.status === 'CLOSED') : await done;
+        if (tDone != null) { legs.iocDone.push(tDone - i0); open.delete(ri.id); }
+      }
       if (i < n - 1) await sleep(gapMs);
     }
   } finally {
@@ -93,7 +136,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
     }
   }
   const stats = Object.fromEntries(Object.entries(legs).map(([k, a]) => [k, { n: a.length, p50: pct(a, 0.5), p99: pct(a, 0.99), max: a.length ? Math.max(...a) : null }]));
-  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), stats, errors, leftOpen: [...open.keys()] };
+  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, errors, leftOpen: [...open.keys()] };
 }
 
 // The answer in Telegram.
@@ -102,16 +145,25 @@ export function describeLatencyTest(r) {
   const f = (x) => (x == null ? '-' : String(Math.round(x)));
   const row = (label, s) => `${label.padEnd(17)}${[f(s.p50), f(s.p99), f(s.max)].map((x) => x.padStart(6)).join('')}${s.n < r.cycles ? `  (${s.n}/${r.cycles})` : ''}`;
   const lines = [
-    `Latency test: ${r.cycles}/${r.asked} cycles, post-only BUY ${r.size} @ ${r.price} (10% below, cannot fill)`,
+    `${r.retail ? 'RETAIL latency test (interactive token, 300 ms speed bump expected)' : 'Latency test'}: ${r.cycles}/${r.asked} cycles, post-only BUY ${r.size} @ ${r.price} (10% below, cannot fill)${r.account ? `, ${r.account}` : ''}`,
     `${'ms'.padEnd(17)}${['p50', 'p99', 'max'].map((x) => x.padStart(6)).join('')}`,
     row('place -> ack', r.stats.placeAck),
     row('place -> seen', r.stats.placeSeen),
     row('place -> resting', r.stats.placeResting),
     row('cancel -> ack', r.stats.cancelAck),
     row('cancel -> gone', r.stats.cancelGone),
+    ...(r.ioc ? [row('IOC -> ack', r.stats.iocAck), row('IOC -> closed', r.stats.iocDone)] : []),
   ];
   lines.push(`Not included: our order signing, ~${SIGN_MS_OFFLINE} ms per order (measured offline; Cloudflare's clock doesn't count computation).`);
-  if (!r.feed) lines.push('Our orders feed is off: only the REST legs are timed.');
+  if (r.retail) {
+    const rest = r.stats.placeResting?.p50;
+    lines.push(rest == null ? 'Speed bump: not measured (no resting time).'
+      : rest >= 250 ? `Speed bump visible: the order rested after ~${Math.round(rest)} ms (Pro: ~46 ms, 2026-11-29).`
+        : `No speed bump seen: the order rested after ~${Math.round(rest)} ms. Check that Paradex classed it as Retail.`);
+    if (r.ioc) lines.push('IOC: sent 10% below the bid, so it cannot fill; "closed" = Paradex expired it.');
+  }
+  if (r.polled) lines.push('Seen, resting and gone are read back over REST every few ms (our orders feed cannot see this account): about ±10 ms.');
+  else if (!r.feed) lines.push('Our orders feed is off: only the REST legs are timed.');
   if (r.errors.length) lines.push(`Errors: ${r.errors.join('; ')}`);
   lines.push(r.leftOpen.length ? `⚠️ STILL OPEN: ${r.leftOpen.join(', ')}. Run /killall.` : 'All test orders are cancelled and confirmed closed.');
   return lines.join('\n');

@@ -21,7 +21,7 @@
 //   GET  /app/ws     its live push, 4 frames a second (PR #66), WebSocket with a ticket from /app/data. Read-only
 //   POST /telegram   Telegram webhook, allowed chat only:
 //                    /status, /check, /spread [7d|full] (Paradex health: price vs mark, spread, speed), /latency [7d], /binance (live-feed check), /feed (H1 live prices, who leads), /quotes (step 2 shadow: what it would quote), /version (what is live), /killall (halt + cancel all + verify + re-protect), /flatten (capped reduce-only IOC, needs halt), /resume,
-//                    /dashboard (opens the trade dashboard), /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
+//                    /dashboard (opens the trade dashboard), /latencytest (explains) then /latencytest go [n] (real-order latency test, run only by Thierry; /latencytest retail [go n]: the same with a Retail token, PR #68), /placeprobe (where would a new engine land; read-only), /egress (seen-from country, Binance perp, other perps; read-only)
 //                    (allowed chat AND allowed sender ids)
 import { DurableObject } from 'cloudflare:workers';
 import { Paradex, BASES } from './paradex-client.js';
@@ -36,7 +36,7 @@ import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 import { egressProbe, describeEgress } from './egress-probe.js';
-import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES } from './latency-test.js';
+import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
@@ -140,6 +140,9 @@ export class Engine extends DurableObject {
     const s = [...ms].sort((a, b) => a - b);
     return { n: ms.length, median: s.length ? s[Math.floor(s.length / 2)] : null, min: s.length ? s[0] : null, engineWhere: this._where, controlWhere: this._controlWhere };
   }
+
+  // PR #68: a fresh Retail (interactive-token) client for "/latencytest retail go" (see retailParadex).
+  pxRetail(sub) { warmPedersen(); return retailParadex(this.env, sub); }
 
   px() {
     // Fast order signing (PR #56): build the Pedersen tables once, with the client. px() is first used
@@ -250,10 +253,17 @@ export class Engine extends DurableObject {
       const ctl = await controlCall(env, '');
       const haltSeenAt = ctl.lastHaltAt || 0, paused = Boolean(ctl.halted);
       if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
-      const { cycles } = await request.json().catch(() => ({}));
+      const { cycles, retail } = await request.json().catch(() => ({}));
       const h = this.ensureFeed();
-      const listen = h?.status().sockets?.[0]?.private ? (fn) => h.feed.listenOrders(fn) : null;
-      this._latencyTest = runLatencyTest({ px: this.px(), market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION,
+      // PR #68, Retail mode: a separate client logged in with an interactive (Retail) token, on the Retail
+      // subaccount when its keys are set (PARADEX_RETAIL_ACCOUNT, PARADEX_RETAIL_PRIVATE_KEY), else on the
+      // main account. Our orders feed follows the main account only: on a subaccount, orders are read back.
+      const sub = Boolean(retail) && looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY);
+      const feedSees = !sub && h?.status().sockets?.[0]?.private;
+      const listen = feedSees ? (fn) => h.feed.listenOrders(fn) : null;
+      const px = retail ? this.pxRetail(sub) : this.px();
+      const retailOpts = retail ? { retail: true, ioc: true, spacingMs: 500, gapMs: 3000, pollMs: 20, account: sub ? 'Retail subaccount' : 'main account' } : {};
+      this._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, ...retailOpts,
         stop: async () => {
           const c = await controlCall(env, '');
           if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
@@ -264,7 +274,7 @@ export class Engine extends DurableObject {
         .catch((e) => telegram(env, `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
         .finally(() => { this._latencyTest = null; });
       this.ctx.waitUntil(this._latencyTest);
-      return Response.json({ started: true, paused, cycles: Math.min(LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+      return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
     }
     if (url.pathname === '/feed') {
       const h = this.ensureFeed();
@@ -848,6 +858,16 @@ const paradex = (env, { kill = false } = {}) => new Paradex({
   interactive: env.PARADEX_INTERACTIVE === 'true',
 });
 
+// PR #68: a Retail (interactive-token) client for "/latencytest retail go". sub: the Retail subaccount's own
+// keys (secrets PARADEX_RETAIL_ACCOUNT, PARADEX_RETAIL_PRIVATE_KEY, a trade-only subkey); else the main ones.
+// Paradex classes each order by its login token, so the same account can send Retail and Pro orders.
+const retailParadex = (env, sub) => new Paradex({
+  env: env.PARADEX_ENV,
+  account: sub ? env.PARADEX_RETAIL_ACCOUNT : env.PARADEX_ACCOUNT,
+  privateKey: sub ? env.PARADEX_RETAIL_PRIVATE_KEY : env.PARADEX_PRIVATE_KEY,
+  interactive: true,
+});
+
 // Every message ends with the bot's version (the pull request it runs), so it is clear which code sent it.
 // A file in the owner's chat (PR #62, /export). bytes: Uint8Array.
 async function telegramFile(env, name, bytes, caption, chatId = env.TELEGRAM_CHAT_ID) {
@@ -911,7 +931,7 @@ const COMMANDS = [
   { command: 'resume', description: 'Lift the halt' },
   { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
-  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm)' },
+  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode' },
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
   { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
@@ -1324,13 +1344,22 @@ export default {
         }
         if (cmd === '/latencytest') {
           // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
-          const args = (msg.text || '').trim().toLowerCase().split(/\s+/).slice(1);
-          if (args[0] !== 'go') {
+          let args = (msg.text || '').trim().toLowerCase().split(/\s+/).slice(1);
+          // PR #68: "/latencytest retail" explains, "/latencytest retail go [cycles]" runs the Retail version.
+          const retail = args[0] === 'retail';
+          if (retail) args = args.slice(1);
+          if (retail && args[0] !== 'go') {
+            await telegram(env, `RETAIL latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}, sent with a Retail (interactive) login token: Paradex adds a 300 ms speed bump to each order and cancel, charges 0 fees, and allows 3 orders a second, 30 a minute, 300 an hour, 1,000 a day (more switches the account to Pro behaviour). `
+              + `Account: ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount (PARADEX_RETAIL_ACCOUNT)' : 'the main account (no Retail subaccount keys set)'}.\n`
+              + `Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill, timed until it rests, then cancelled; then one IOC BUY at the same price, which cannot fill and expires. 3 orders a cycle, 3 s apart, at most ${RETAIL_TEST_MAX_CYCLES} cycles. It runs even while the bot is paused; /killall stops it.\n`
+              + 'Send "/latencytest retail go" for 3 cycles, or "/latencytest retail go 5".');
+          } else if (args[0] !== 'go') {
             await telegram(env, `Latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill; timed from sending to Paradex's answer, to our feed seeing it rest, then cancelled and timed until our feed sees it gone. One order at a time; anything left open is cancelled at the end. It runs even while the bot is paused (the pause still blocks everything else); /killall stops it.\n`
               + `Send "/latencytest go" for 5 cycles, or "/latencytest go 10" (at most ${LATENCY_TEST_MAX_CYCLES}). Results in about 3 s per cycle.`);
           } else {
-            const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cycles: Number(args[1]) || 5 }) })).json();
-            await telegram(env, r.refused ? `Latency test refused: ${r.refused}` : `Latency test started: ${r.cycles} cycles${r.paused ? ' (bot paused: only these test orders go out)' : ''}${r.feed ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * 3} s.`);
+            const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cycles: Number(args[1]) || (retail ? 3 : 5), retail }) })).json();
+            await telegram(env, r.refused ? `Latency test refused: ${r.refused}`
+              : `${r.retail ? 'RETAIL latency test' : 'Latency test'} started: ${r.cycles} cycles${r.retail ? ` on the ${r.sub ? 'Retail subaccount' : 'main account'}` : ''}${r.paused ? ' (bot paused: only these test orders go out)' : ''}${r.feed || r.retail ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * (r.retail ? 6 : 3)} s.`);
           }
         }
       } catch (e) {

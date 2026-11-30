@@ -142,6 +142,14 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      `LATENCY_TEST = "on"`, the keys are set, no signal is running and no test is running. It runs even while
      the bot is paused: the pause still blocks signals and every other order. Any halt request sent after it
      starts (`/killall`, the daily-loss stop) stops it before the next order. Only the owner runs it; Claude never does.
+   - `/latencytest retail` explains, `/latencytest retail go [n]` runs the same test with a **Retail** login token
+     (`/auth?token_usage=interactive`; Paradex classes each order by its token): 0 fees, a 300 ms speed bump on
+     every order and cancel, limits 3/s, 30/min, 300/h, 1,000/day (over them the account switches to Pro behaviour).
+     3 cycles by default, at most 5; each cycle adds one IOC BUY at the same far price (cannot fill, expires), 0.5 s
+     between actions and 3 s between cycles (3 orders a cycle). On the Retail subaccount when the optional secrets
+     `PARADEX_RETAIL_ACCOUNT` and `PARADEX_RETAIL_PRIVATE_KEY` (its trade-only subkey) are set, else on the main
+     account. Our orders feed follows the main account only, so on the subaccount each order is read back over
+     REST every 20 ms. PR #68.
    - `PARADEX_KILL_PRIVATE_KEY`: a second trade-only subkey used only by the kill switch, so it still works if
      the engine's key is revoked. **Required on prod**: the Engine refuses to trade there without it.
 5. Commands are accepted only from `TELEGRAM_CHAT_ID` **and** from a sender listed in `TELEGRAM_USER_IDS`

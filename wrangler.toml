@@ -67,6 +67,9 @@ QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fe
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
 LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses
+# PR #68: "/latencytest retail go" runs it with a Retail (interactive) token. It uses the Retail subaccount when
+# the optional secrets PARADEX_RETAIL_ACCOUNT and PARADEX_RETAIL_PRIVATE_KEY (its trade-only subkey) are set in the
+# Cloudflare dashboard, else the main account.
 
 # Risk limits: the bot refuses to trade if either is missing
 MAX_POSITION = "0.0004"          # hard cap on |position| (~$25), checked before every order
@@ -105,3 +108,4 @@ enabled = true
 
 # Secrets are never written here. The Deploy to Cloudflare form asks for them (see .dev.vars.example);
 # later changes go through the Cloudflare dashboard: Workers > dts-bot > Settings > Variables and Secrets.
+# Optional (PR #68): PARADEX_RETAIL_ACCOUNT and PARADEX_RETAIL_PRIVATE_KEY, the Retail subaccount and its trade-only subkey.
