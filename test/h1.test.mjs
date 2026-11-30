@@ -95,8 +95,9 @@ await t('Spreads: API and Retail books in bp, now and p50/p99/max over the last 
   assert.doesNotMatch(text, /Paradex's best/, 'Paradex leaves its own best prices blank on these feeds: no line');
   const row = f.snapshot(now);
   assert.deepEqual(SNAPSHOT_COLS.slice(9, 14), ['apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp']);
-  assert.equal(SNAPSHOT_COLS.at(-1), 'perpUsd');   // PR #60
-  assert.equal(row.at(-1), null, 'no perp yet: empty');   // PR #60
+  assert.equal(SNAPSHOT_COLS[14], 'perpUsd');   // PR #60 (PR #67 adds perpBuy, perpSell after it)
+  assert.equal(row[14], null, 'no perp yet: empty');   // PR #60
+  assert.deepEqual(row.slice(15), [null, null], 'no perp yet: no flow either');   // PR #67
   assert.deepEqual(row.slice(9, 14), [17.04, 0.12, 58430.1, 58430.8, 58430.45], 'the Retail book is saved too, for offline analysis');
   assert.equal(row.length, SNAPSHOT_COLS.length);
   // a Retail book silent for over 5 s counts as missing

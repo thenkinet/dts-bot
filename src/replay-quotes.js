@@ -9,6 +9,7 @@
 import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
+import { FlowAlarm } from './flow.js';
 
 export const MARKOUT_MS = 1000;   // a fill is judged by where the reference is 1 s later
 
@@ -43,6 +44,8 @@ export class QuoteReplay {
     this.oms.onFill = (f) => { const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift(); this.pending.push(x); onFill(f); };
     this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
     this.firstAt = null; this.nextTick = null;
+    // PR #67: the Binance order-flow alarm, when QUOTE_FLOW_CANCEL = "on" (replay only, for /flow).
+    this.flow = env.QUOTE_FLOW_CANCEL === 'on' ? new FlowAlarm({ pct: Number(env.QUOTE_FLOW_PCT || 99), windowMs: Number(env.QUOTE_FLOW_WINDOW_MS || 1000) }) : null;
   }
 
   feed(events) {
@@ -57,6 +60,7 @@ export class QuoteReplay {
         this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
         this.maker.onReference(e.at, e.px);
       } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
+      else if (e.kind === 'flow') { const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
       else if (e.kind === 'trade') { const n = this.oms.onTrade(e).length; if (e.informed) { this.informed++; if (n) this.informedHit++; } }
     }
     return this;
@@ -82,7 +86,7 @@ export function runSession(events, env = {}, opts = {}) { return new QuoteReplay
 // One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
 export function rowsToEvents(minute) {
   const cols = minute?.cols || [], ix = (c) => cols.indexOf(c);
-  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp') };
+  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp'), buy: ix('perpBuy'), sell: ix('perpSell') };
   const v = (r, i) => (i < 0 || r[i] == null || r[i] === '' ? null : Number(r[i]));
   const ev = [];
   for (const r of minute?.rows || []) {
@@ -91,6 +95,9 @@ export function rowsToEvents(minute) {
     if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot' });
     const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
     if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv) });
+    // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)
+    const buy = v(r, I.buy), sell = v(r, I.sell);
+    ev.push({ at: t, kind: 'flow', net: buy == null || sell == null ? null : buy - sell });
   }
   return ev;
 }
