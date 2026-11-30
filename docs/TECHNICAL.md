@@ -311,6 +311,22 @@ replays rows saved by `/h1/export` (and `/h1/export?trades=1`). From this PR the
 
 Both are read-only, answer only the linked chat, and run one at a time in the background.
 
+## Trade dashboard: a Telegram Mini App (`/dashboard`, PR #63)
+
+Read-only. In the bot chat, `/dashboard` (or `/start`) sets a **Dashboard** button next to the message box and
+sends a button that opens the page. Nothing to set up in BotFather; it works in a private chat with the bot.
+
+| Piece | What it does |
+|---|---|
+| Page (`GET /app`, `src/dashboard-page.js`) | Lightweight Charts 4.2.0 (pinned, unpkg): Paradex best bid/ask, fair (VAMP), Binance perp; paper quotes (nearest paper bid/ask) as a dashed band; paper fills as ▲ buy / ▼ sell / ● exit. Live 15 min and 1 h refresh every 3 s; 6 h, 24 h, 7 days and ◀ ▶ page through the recorded days. Times in the phone's time zone. No button that trades. |
+| Sign-in (`GET /app/data`) | the page sends Telegram's signed launch data (`initData`); the Worker checks its HMAC with the bot token (Telegram's documented check), its age (< 24 h) and that the user is in `TELEGRAM_USER_IDS` (a secret). Anything else: 403, and the engine is not asked. No token for the user to handle. |
+| Data (`engine /chart`, `src/dashboard.js`) | ≤ 2 h: the saved 100 ms rows (and the minute not saved yet), one point per second or two. Longer: one summary row per minute (`h1m:`). At most ~4,000 points and 1,000 fills per answer. |
+| Recording (new) | once a second the nearest paper bid/ask, paper position and PnL, and every paper fill (`h1q:`, per minute); a summary row per minute (`h1m:`). Kept `H1_KEEP_DAYS` like the rest. Minutes saved before this PR get their summary in the background (20 minutes of history per engine minute, so 7 days take about 8 h). |
+| Side panel | bot paused or not, paper position, paper PnL after fees, paper fills, quoting now or why not, ω/κ/q* in use, Paradex best, each feed's health, Paradex state. |
+
+Paper position and PnL count from the engine's last start (a deploy restarts them). Real fills will be drawn in
+the same view once a real order manager exists.
+
 ## 7. Acceptance tests on the testnet (Quant 2)
 
 Before any signal runs on the testnet, and again before A2 (real money):

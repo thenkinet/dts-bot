@@ -15,6 +15,7 @@ import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
 import { FeedHealth, describeHealth } from './health.js';
 import { ParadexState, describeState, inReleaseWindow } from './paradex-state.js';
+import { dashboardEntries } from './dashboard.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -48,6 +49,12 @@ export class Observer {
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     this.rows = [];
     this.minute = null;
+    // Dashboard (PR #63): the paper quotes once a second and the paper fills of the minute, saved with it.
+    // quoteRow(t) and the fills are fed by attachMaker (maker.js) when step 2 runs in shadow.
+    this.qrows = [];
+    this.fills = [];
+    this.quoteRow = null;
+    this.lastQuoteSec = null;
     this.startedAt = now();
     this.sockets = [
       paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
@@ -110,13 +117,27 @@ export class Observer {
     if (this.feed.bbo || this.feed.binance) this.rows.push(this.feed.snapshot(t0));
     // Step 2 (PR #60): the shadow quoting loop (maker.js), when QUOTING = "shadow". Paper orders only.
     if (this.onTick) { try { this.onTick(t); } catch (e) { console.log(JSON.stringify({ event: 'maker.tick_failed', error: String(e.message || e) })); } }
+    // Dashboard (PR #63): one paper-quote row a second.
+    const sec = t0 - (t0 % 1000);
+    if (this.quoteRow && sec !== this.lastQuoteSec) {
+      this.lastQuoteSec = sec;
+      try { this.qrows.push(this.quoteRow(sec)); } catch { /* the record never breaks the tick */ }
+    }
   }
 
+  // Dashboard (PR #63): one paper fill, [t, side, price, size, exit] (dashboard.js FILL_COLS).
+  recordFill(row) { this.fills.push(row); }
+
+  // The minute not saved yet, for the dashboard's live view.
+  unsaved() { return { minute: this.minute, cols: SNAPSHOT_COLS, rows: this.rows, qrows: this.qrows, fills: this.fills }; }
+
   flush() {
-    const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute;
-    this.rows = [];
-    if (!this.save || m == null || (!rows.length && !trades.length)) return null;
+    const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute, qrows = this.qrows, fills = this.fills;
+    this.rows = []; this.qrows = []; this.fills = [];
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length)) return null;
     const out = {};
+    // Dashboard (PR #63): the minute's paper quotes and fills (h1q:) and its one-row summary (h1m:).
+    try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs)); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
     if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: ['t', 'at', 'price', 'size', 'side'], rows: trades };
     return Promise.resolve()

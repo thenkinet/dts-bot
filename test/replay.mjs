@@ -57,7 +57,7 @@ const file = process.argv[2];
 const events = file ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : synthetic();
 const { st, lags, saved } = await replay(events);
 console.log(describeFeed(st, lags));
-console.log(`\n${events.length} messages replayed, ${saved.length} minute(s) saved, ${saved.reduce((n, s) => n + Object.values(s).reduce((m, v) => m + v.rows.length, 0), 0)} rows.`);
+console.log(`\n${events.length} messages replayed, ${saved.length} minute(s) saved, ${saved.reduce((n, s) => n + Object.values(s).reduce((m, v) => m + (v.rows?.length || 0), 0), 0)} rows.`);
 
 if (!file) {
   assert.ok(Math.abs(lags.binanceVsBbo.lagMs - 25) <= 5, `Binance should lead Paradex best by ~25 ms, got ${lags.binanceVsBbo.lagMs}`);

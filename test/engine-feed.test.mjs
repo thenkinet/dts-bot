@@ -226,5 +226,20 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
   } finally { globalThis.fetch = realFetch; }
 });
 
+await t('Engine /chart (PR #63): the dashboard data and side panel, read-only, with the paper quote recorder hooked', async () => {
+  calls.length = 0;
+  const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
+  const now = Date.now();
+  const j = await (await e.fetch(new Request(`https://engine/chart?from=${now - 3_600_000}&to=${now}`))).json();
+  assert.equal(j.stepMs, 1000); assert.ok(Array.isArray(j.t) && Array.isArray(j.fills));
+  assert.ok(e._h1.quoteRow, 'the paper quotes are recorded once a second');
+  assert.equal(j.live.paper.quoting, false);
+  assert.ok(j.live.feeds.paradex && j.live.feeds.paradex.label);
+  const bad = await e.fetch(new Request('https://engine/chart?from=5&to=1'));
+  assert.equal(bad.status, 400);
+  assert.equal(calls.filter((c) => /\/v1\/(orders|auth)/.test(c.url)).length, 0, 'no order or login route');
+  e._h1.stop();
+});
+
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);
