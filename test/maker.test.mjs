@@ -261,6 +261,42 @@ await t('Live wiring: the Observer ticks the Maker; Binance prices and Paradex t
   obs.stop();
 });
 
+await t('Tuning record (PR #66): each order\'s life and how it ended, the centre at each fill, its 1 s and 10 s moves, the minute\'s activity', () => {
+  let clock = 2_000_000;
+  const obs = new Observer(h1Config({ H1_FEED: 'on' }), { now: () => clock, fetchFn: async () => ({ status: 503 }), setTimer: () => {}, every: () => 0, stopEvery: () => {} });
+  const oms = new PaperOms({ now: () => clock });
+  const mk = new Maker(quoteConfig(ENV), { market: marketFromFeed(obs), oms, now: () => clock });
+  attachMaker(obs, mk);
+  const f = obs.feed;
+  const feedAll = (px = 100_000) => {
+    f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: px - 1, ask: px + 1, at: clock });
+    f.onParadex('bbo', { bid: String(px - 50), ask: String(px + 110), bid_size: '1', ask_size: '1', last_updated_at: clock }, clock);
+    f.onParadex('order_book', { update_type: 's', inserts: [{ side: 'BUY', price: String(px - 50), size: '1' }, { side: 'SELL', price: String(px + 110), size: '1' }], last_updated_at: clock }, clock);
+    f.onParadex('order_book_retail', { update_type: 's', inserts: [{ side: 'BUY', price: String(px + 29), size: '1' }, { side: 'SELL', price: String(px + 31), size: '1' }], last_updated_at: clock }, clock);
+  };
+  feedAll(); clock += 100; feedAll(); obs.tick(clock);
+  const c0 = mk.last.centre.price;
+  const bid = oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
+  clock += 50;
+  f.onParadex('trades', { id: 't1', price: String(bid.price), size: String(bid.size), side: 'SELL', created_at: clock }, clock);
+  const fill = obs.fills[0];
+  assert.equal(fill.length, 7); assert.equal(fill[5], c0, 'centre at the fill'); assert.ok(fill[6] > 0, 'fee');
+  const filled = obs.orders.find((o) => o[7] === 1);
+  assert.ok(filled && filled[3] === bid.price && filled[5] === bid.size, 'the filled order, how = 1');
+  // 12 s of ticks with the price up 5 bp after 2 s (a fast cancel on the asks), then flat.
+  for (let i = 0; i < 120; i++) { clock += 100; feedAll(i >= 20 ? 100_050 : 100_000); obs.tick(clock); }
+  assert.equal(obs.marks.length, 1, 'one fill, one mark row after 10 s');
+  const [at, side, price, , m1, m10] = obs.marks[0];
+  assert.equal(at, fill[0]); assert.equal(side, 1); assert.equal(price, bid.price);
+  assert.ok(m1 != null && m10 > m1, `a bid filled before the price rose: the 10 s move is in our favour (${m1}, ${m10})`);
+  assert.ok(obs.orders.some((o) => o[7] === 2 && o[2] === -1), 'asks pulled by the fast cancel, how = 2');
+  const act = obs.actRow(true);
+  assert.equal(act.length, 8); assert.ok(act[0] >= 121 && act[2] >= 1 && act[5] === 1, String(act));
+  const u = obs.unsaved();
+  assert.ok(u.orders.length && u.marks.length && u.act);
+  obs.stop();
+});
+
 await t('Replay of exported rows: the /h1/export CSV runs through the same loop', () => {
   const rows = [];
   for (let i = 0; i < 600; i++) {

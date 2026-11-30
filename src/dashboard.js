@@ -15,8 +15,20 @@ import { FEEDS } from './health.js';
 
 export const H1_QUOTE_PREFIX = 'h1q:';   // paper quotes, one row a second, and paper fills, saved per minute
 export const H1_MIN_PREFIX = 'h1m:';     // one summary row per minute (long ranges)
-export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl'];
-export const FILL_COLS = ['t', 'side', 'price', 'size', 'exit'];   // side +1 = paper buy, -1 = paper sell; exit 1 = a hanging (exit) order
+export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run'];   // run: when the paper book started (a deploy restarts it)
+// side +1 = paper buy, -1 = paper sell; exit 1 = a hanging (exit) order; centre = our fair price at the fill (PR #66),
+// fee in USD (PR #66). Fills saved before PR #66 have only the first five.
+export const FILL_COLS = ['t', 'side', 'price', 'size', 'exit', 'centre', 'fee'];
+// PR #66 (tuning views). One row per paper order once it has left the book: sent, ended, side, price, size,
+// filled, exit, how it ended (ORDER_HOW). Orders still resting are sent live with end = null and how = -1.
+export const ORDER_COLS = ['placed', 'end', 'side', 'price', 'size', 'filled', 'exit', 'how'];
+export const ORDER_HOW = { '-1': 'resting', 0: 'cancelled', 1: 'filled', 2: 'fast cancel', 3: 'pulled (gate closed)' };
+// Fill quality: how far our centre price moved 1 s and 10 s after each fill, in bp, + = in our favour.
+export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10'];
+// The minute's activity: 100 ms ticks, ticks quoting, fast cancels, orders placed, cancelled, fills, and the
+// sum and count of the nearest half-width (bp) while quoting.
+export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN'];
+export const ORDERS_MAX_SPAN_MS = 2 * 3_600_000;   // the order view reads at most 2 h at a time (about 120 one-minute bars)
 export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl'];
 export const FINE_MAX_MS = 2 * 3_600_000;     // up to 2 h: read the 100 ms rows; beyond: the minute summaries
 export const MAX_SPAN_MS = 8 * 24 * 3_600_000;
@@ -76,10 +88,18 @@ export function quoteRow(maker, t) {
   }
   const s = maker.stats, px = s.lastPx;
   const pnl = px ? maker.oms.pnl(px) - (s.pnlStart || 0) : 0;
-  return [t, qBid, qAsk, maker.oms.position, Math.round(pnl * 10_000) / 10_000];
+  return [t, qBid, qAsk, maker.oms.position, Math.round(pnl * 10_000) / 10_000, maker.startedAt ?? null];
 }
 
-export const fillRow = (f) => [f.at, f.side === 'BUY' ? 1 : -1, f.price, f.size, f.role === 'hang' ? 1 : 0];
+const r6 = (x) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 1e6) / 1e6);
+const r2 = (x) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 100) / 100);
+export const fillRow = (f, centre = null) => [f.at, f.side === 'BUY' ? 1 : -1, f.price, f.size, f.role === 'hang' ? 1 : 0, centre ?? null, r6(f.fee ?? 0)];
+export const orderRow = (o, end, how) => [o.sentAt, end, o.side === 'BUY' ? 1 : -1, o.price, o.size, Math.round((o.size - o.remaining) * 1e8) / 1e8, o.role === 'hang' ? 1 : 0, how];
+// f: { at, side, price, size }; c1, c10: the centre price 1 s and 10 s later (null when unknown).
+export function markRow(f, c1, c10) {
+  const sg = f.side === 'BUY' ? 1 : -1, bp = (c) => (c > 0 && f.price > 0 ? r2((sg * (c - f.price) / f.price) * 10_000) : null);
+  return [f.at, sg, f.price, f.size, bp(c1), bp(c10)];
+}
 
 // The minute's summary row (MIN_COLS) and its fills, from its 100 ms rows and its quote rows.
 // snap: { cols, rows } (h1s:), quotes: { cols, rows, fills } (h1q:) or null.
@@ -95,17 +115,34 @@ export function minuteSummary(m, snap, quotes) {
   const fi = col(snap, 'fair');
   if (fi >= 0) for (const r of snap.rows || []) { const v = r[fi]; if (v == null) continue; if (hi == null || v > hi) hi = v; if (lo == null || v < lo) lo = v; }
   const perp = last(snap, 'perpUsd') ?? null;
-  return {
+  const out = {
     row: [m, last(snap, 'bid'), last(snap, 'ask'), last(snap, 'fair'), perp, hi, lo,
       last(quotes, 'qBid'), last(quotes, 'qAsk'), last(quotes, 'position'), last(quotes, 'pnl')],
     fills: quotes?.fills || [],
   };
+  // PR #66: what the tuning screen needs, per minute.
+  const run = last(quotes, 'run');
+  if (run != null) out.run = run;
+  const pi = col(quotes, 'position');
+  if (pi >= 0 && quotes.rows?.length) {
+    let a = null, b = null;
+    for (const r of quotes.rows) { const v = r[pi]; if (v == null) continue; if (a == null || v < a) a = v; if (b == null || v > b) b = v; }
+    if (a != null) out.pos = [a, b];
+  }
+  if (quotes?.act) out.act = quotes.act;
+  if (quotes?.marks?.length) out.marks = quotes.marks;
+  return out;
 }
 
 // What the Observer saves for the dashboard at the end of a minute (added to the minute's other keys).
-export function dashboardEntries(m, rows, qrows, fills, snapshotMs) {
+// extra (PR #66): { orders, marks, act } for the tuning views.
+export function dashboardEntries(m, rows, qrows, fills, snapshotMs, { orders = [], marks = [], act = null } = {}) {
   const out = {};
-  const quotes = qrows.length || fills.length ? { cols: QUOTE_COLS, rows: qrows, fills } : null;
+  const busy = act && act.some((v) => v);
+  const quotes = qrows.length || fills.length || orders.length || marks.length || busy ? { cols: QUOTE_COLS, rows: qrows, fills } : null;
+  if (quotes && orders.length) quotes.orders = orders;
+  if (quotes && marks.length) quotes.marks = marks;
+  if (quotes && act) quotes.act = act;
   if (quotes) out[key(H1_QUOTE_PREFIX, m)] = quotes;
   if (rows.length || quotes) out[key(H1_MIN_PREFIX, m)] = minuteSummary(m, { cols: SNAPSHOT_COLS, everyMs: snapshotMs, rows }, quotes);
   return out;
@@ -244,6 +281,113 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   out.fills = fills.slice(-1000);
   out.fillCols = FILL_COLS;
   return out;
+}
+
+// ---------- Tuning views (PR #66) ----------
+// Every paper order on the chart: the orders alive at any time between from and to (at most 2 h), with
+// the paper fills. Saved orders come from h1q:, the minute not saved yet from live, the ones still
+// resting from resting (the paper book now). Returns { from, to, cols, orders, fills, fillCols, truncated }.
+export async function readOrders({ list, from, to, live = null, resting = [], now = Date.now(), maxRows = 30_000 }) {
+  to = Math.floor(Number(to)); from = Math.floor(Number(from));
+  if (!(to > from)) throw new Error('bad range');
+  if (to - from > ORDERS_MAX_SPAN_MS) from = to - ORDERS_MAX_SPAN_MS;
+  const orders = [], fills = [];
+  const take = (os, fs) => {
+    for (const o of os || []) if (o[1] != null && o[1] >= from && o[0] <= to) orders.push(o);
+    for (const f of fs || []) if (f[0] >= from && f[0] <= to) fills.push(f);
+  };
+  // An order ends in the minute it is saved with; one placed before `from` can end after it, so read from `from`.
+  const m0 = from - (from % 60_000);
+  const got = await list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, m0), end: key(H1_QUOTE_PREFIX, to + 60_000) });
+  for (const q of got.values()) take(q.orders, q.fills);
+  if (live && live.minute != null) take(live.orders, live.fills);
+  for (const o of resting || []) if (o.sentAt <= to) orders.push([o.sentAt, null, o.side === 'BUY' ? 1 : -1, o.price, o.size, Math.round((o.size - o.remaining) * 1e8) / 1e8, o.role === 'hang' ? 1 : 0, -1]);
+  orders.sort((a, b) => a[0] - b[0]);
+  fills.sort((a, b) => a[0] - b[0]);
+  const truncated = orders.length > maxRows;
+  return { from, to, now, cols: ORDER_COLS, how: ORDER_HOW, orders: truncated ? orders.slice(-maxRows) : orders, fills: fills.slice(-2000), fillCols: FILL_COLS, truncated };
+}
+
+// The tuning screen, from the one-row-per-minute summaries (h1m:) plus the minute not saved yet:
+//   - PnL per minute split in three: spread captured (each fill's distance to our centre price x size),
+//     fees, and inventory (the rest: what holding the position won or lost). Total = spread + inventory - fees.
+//     Counted from `from` (0 at the start of the window), across engine restarts. Only minutes recorded from
+//     PR #66 on carry what the split needs (earlier minutes are left out of it).
+//   - position (low and high in each minute) against the limit;
+//   - fill quality: each fill's centre move 1 s and 10 s later (bp, + = in our favour);
+//   - activity per hour (UTC+1): fills, fast cancels, % of the time quoting, quoted spread (2 x the nearest half-width).
+export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg = null }) {
+  to = Math.floor(Number(to)); from = Math.floor(Number(from));
+  if (!(to > from)) throw new Error('bad range');
+  if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  const got = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, from - (from % 60_000)), end: key(H1_MIN_PREFIX, to + 1) });
+  const mins = [...got.values()];
+  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(H1_MIN_PREFIX, live.minute))) {
+    const q = { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [], marks: live.marks || [], act: live.act || null };
+    mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, q));
+  }
+  mins.sort((a, b) => a.row[0] - b.row[0]);
+  const A = ACT_COLS.length;
+  const pnl = { t: [], total: [], spread: [], inventory: [], fees: [] };
+  const pos = { t: [], position: [], lo: [], hi: [] };
+  const marks = [], hours = new Map();
+  let run, prevP = null, total = 0, spread = 0, fees = 0, started = false, volume = 0, maxAbs = 0;
+  const hour = (t) => {
+    const h = barStart(t, 3_600_000, tzMs);
+    let x = hours.get(h);
+    if (!x) hours.set(h, (x = { t: h, act: new Array(A).fill(0), fills: 0, volume: 0, pnl: 0, m10: [], maxAbs: 0 }));
+    return x;
+  };
+  for (const v of mins) {
+    const r = v.row, t = r[0];
+    if (t < from - 60_000 || t > to) continue;
+    const p = r[10], q = r[9];
+    if (q != null) {
+      pos.t.push(t); pos.position.push(q); pos.lo.push(v.pos ? v.pos[0] : q); pos.hi.push(v.pos ? v.pos[1] : q);
+      const a = Math.max(Math.abs(q), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
+      if (a > maxAbs) maxAbs = a;
+      const h = hour(t); if (a > h.maxAbs) h.maxAbs = a;
+    }
+    if (v.act) { const h = hour(t); for (let i = 0; i < A; i++) h.act[i] += v.act[i] || 0; }
+    for (const m of v.marks || []) if (m[0] >= from && m[0] <= to) { marks.push(m); if (m[5] != null) hour(m[0]).m10.push(m[5]); }
+    if (v.run == null || p == null) continue;   // before PR #66: no split
+    let dTotal;
+    if (!started) { started = true; dTotal = 0; } else dTotal = v.run === run ? p - prevP : p;
+    run = v.run; prevP = p;
+    let dSpread = 0, dFees = 0;
+    for (const f of v.fills || []) {
+      if (f[0] < from) continue;
+      if (f[5] != null) dSpread += f[1] * (f[5] - f[2]) * f[3];
+      dFees += f[6] || 0;
+      volume += f[2] * f[3];
+      const h = hour(f[0]); h.fills++; h.volume += f[2] * f[3];
+    }
+    if (dTotal === 0 && !pnl.t.length) { dSpread = 0; dFees = 0; }   // the window starts here
+    total += dTotal; spread += dSpread; fees += dFees;
+    hour(t).pnl += dTotal;
+    pnl.t.push(t); pnl.total.push(r6(total)); pnl.spread.push(r6(spread)); pnl.fees.push(r6(0 - fees) || 0); pnl.inventory.push(r6(total - spread + fees));
+  }
+  const avg = (xs) => (xs.length ? r2(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+  const share = (xs) => (xs.length ? Math.round((100 * xs.filter((x) => x > 0).length) / xs.length) : null);
+  const activity = [...hours.values()].sort((a, b) => a.t - b.t).map((h) => {
+    const [ticks, quoting, fast, placed, cancelled, nFills, halfSum, halfN] = h.act;
+    return { t: h.t, fills: nFills || h.fills, fastCancels: fast, placed, cancelled, quotingPct: ticks ? Math.round((100 * quoting) / ticks) : null,
+      spreadBps: halfN ? r2((2 * halfSum) / halfN) : null, pnl: r6(h.pnl), volume: r2(h.volume), m10: avg(h.m10), maxAbs: h.maxAbs };
+  });
+  const sum = (k) => activity.reduce((a, h) => a + (h[k] || 0), 0);
+  const act = ACT_COLS.map((_, i) => [...hours.values()].reduce((a, h) => a + h.act[i], 0));
+  const hoursSeen = Math.max(1, activity.filter((h) => h.quotingPct != null).length);
+  const m1s = marks.map((m) => m[4]).filter((x) => x != null), m10s = marks.map((m) => m[5]).filter((x) => x != null);
+  return {
+    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity,
+    limit: cfg?.maxPosition ?? null, lot: cfg?.lot ?? null,
+    totals: {
+      pnl: r6(total), spread: r6(spread), inventory: r6(total - spread + fees), fees: r6(fees), volume: r2(volume), maxAbs,
+      fills: sum('fills'), fastCancels: sum('fastCancels'), fillsPerHour: r2(sum('fills') / hoursSeen), fastPerHour: r2(sum('fastCancels') / hoursSeen),
+      quotingPct: act[0] ? Math.round((100 * act[1]) / act[0]) : null, spreadBps: act[7] ? r2((2 * act[6]) / act[7]) : null,
+      m1: avg(m1s), m10: avg(m10s), m1Good: share(m1s), m10Good: share(m10s), marked: marks.length,
+    },
+  };
 }
 
 // The side panel: the paper book, the gate and each feed's health, now. Read-only.

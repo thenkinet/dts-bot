@@ -1,4 +1,5 @@
-// dashboard-page.js: the trade dashboard page (PR #63; timeframes and UTC+1 in PR #65), a Telegram Mini App served at /app. READ-ONLY.
+// dashboard-page.js: the trade dashboard page (PR #63; timeframes and UTC+1 in PR #65; paper orders, the Tuning
+// screen and a 1 s refresh in PR #66), a Telegram Mini App served at /app. READ-ONLY.
 // The page holds no data and no secret: it asks /app/data with Telegram's signed launch data, which only the
 // owner's Telegram account can produce. It has no button that trades.
 // Scripts: Telegram's own Mini App script, and Lightweight Charts 4.2.0 (pinned) from unpkg.
@@ -11,9 +12,11 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{color-scheme:light;--bg:#ffffff;--card:#f5f5f4;--text:#191919;--muted:#666666;--grid:#ececec;--line:#d6d6d6;
-  --book:#9a9a9a;--fair:#257de0;--perp:#f47230;--paper:#00a383;--buy:#008a17;--sell:#ec4647;--ok:#008a17;--bad:#c62d2e}
+  --book:#9a9a9a;--fair:#257de0;--perp:#f47230;--paper:#00a383;--buy:#008a17;--sell:#ec4647;--ok:#008a17;--bad:#c62d2e;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--fast:#f2a600}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#191919;--card:#242424;--text:#efefef;--muted:#9c9c9c;--grid:#2b2b2b;--line:#3a3a3a;
-  --book:#7d7d7d;--fair:#338ced;--perp:#e76624;--paper:#00a888;--buy:#0aac23;--sell:#eb6263;--ok:#0aac23;--bad:#eb6263}
+  --book:#7d7d7d;--fair:#338ced;--perp:#e76624;--paper:#00a888;--buy:#0aac23;--sell:#eb6263;--ok:#0aac23;--bad:#eb6263;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--fast:#d28e05}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,sans-serif}
 .wrap{max-width:1100px;margin:0 auto;padding:10px 16px 24px}
@@ -38,11 +41,29 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 .feeds div{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 .note{color:var(--muted);font-size:12px;margin-top:10px}
+.tabs{display:flex;gap:6px;margin-bottom:8px}
+.tabs button{font:inherit;font-weight:600;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+.tabs button.on{background:var(--text);color:var(--bg);border-color:var(--text)}
+#ov{position:absolute;left:0;top:0;z-index:2;pointer-events:none}
+.hidden{display:none!important}
+h3{font-size:14px;margin:14px 0 4px}
+.sub{color:var(--muted);font-size:12px;margin:0 0 4px}
+.small{height:220px;position:relative}
+.hist{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hist svg{width:100%;height:150px;display:block}
+.hist .cap{font-size:12px;color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+th,td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--grid);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:500}
+.tblwrap{overflow-x:auto;background:var(--card);border-radius:10px;padding:4px 6px}
 #msg{padding:24px 0;text-align:center;color:var(--muted)}
 #msg:empty{display:none}
 </style>
 </head><body>
 <div class="wrap">
+  <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="tune">Tuning</button></div>
+  <div id="chartView">
   <div class="bar" id="tfs">
     <button data-tf="1m" class="on">1m</button>
     <button data-tf="15m">15m</button>
@@ -53,7 +74,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     <button id="back" title="Earlier">◀</button>
     <button id="fwd" title="Later">▶</button>
   </div>
-  <div class="when" id="when"></div>
+  <div class="when"><span id="when"></span> <span id="push"></span></div>
   <div class="legend">
     <span><i class="sw" style="border-color:var(--buy)"></i><i class="sw" style="border-color:var(--sell);margin-left:-4px"></i>Fair price (VAMP) candles</span>
     <span><i class="sw" style="border-color:var(--book)"></i>Paradex best bid / ask</span>
@@ -61,11 +82,41 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     <span><i class="sw dash" style="border-color:var(--paper)"></i>Paper quotes (nearest bid / ask)</span>
     <span style="color:var(--buy)">▲ paper buy</span><span style="color:var(--sell)">▼ paper sell</span><span>● exit fill</span>
   </div>
-  <div id="chart"><div id="hover"></div></div>
+  <div class="legend" id="olegend">
+    <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>Each paper order while it rests (thicker = bigger; dashed = exit)</span>
+    <span>a bar ends = cancelled or filled</span><span style="color:var(--fast)">× fast cancel</span><span>× pulled (quoting blocked)</span><span>● fill</span>
+    <span id="onote"></span>
+  </div>
+  <div id="chart"><canvas id="ov"></canvas><div id="hover"></div></div>
   <div id="msg"></div>
   <div class="grid" id="tiles"></div>
   <div class="feeds" id="feeds"></div>
-  <div class="note">Times in UTC+1. Read-only. Paper orders only: nothing on this page reaches Paradex. Paper fills assume any trade through our price would have hit us (a rough guide). Paper position and PnL count from the engine's last start; a deploy restarts them. Real fills will show in this same view later. History: 7 days are kept, so 1D shows at most 8 candles.</div>
+  </div>
+  <div id="tuneView" class="hidden">
+    <div class="bar" id="wins">
+      <button data-win="6">6 h</button><button data-win="24" class="on">24 h</button><button data-win="168">7 days</button>
+      <span class="sp"></span><span class="when" id="twhen"></span>
+    </div>
+    <div class="grid" id="ttiles"></div>
+    <h3>Paper PnL, split</h3>
+    <p class="sub">From the start of the window, in $. Total = spread captured + inventory − fees. Spread captured: each fill's distance to our centre price × size. Inventory: what holding the position won or lost.</p>
+    <div class="legend">
+      <span><i class="sw" style="border-color:var(--text);border-top-width:3px"></i>Total</span>
+      <span><i class="sw" style="border-color:var(--s1)"></i>Spread captured</span>
+      <span><i class="sw" style="border-color:var(--s2)"></i>Inventory</span>
+      <span><i class="sw" style="border-color:var(--s3)"></i>Fees (as a cost)</span>
+    </div>
+    <div class="small" id="pnlChart"></div>
+    <h3>Position vs limit</h3>
+    <p class="sub">Paper position in BTC each minute; dashed lines = MAX_POSITION either way.</p>
+    <div class="small" id="posChart"></div>
+    <h3>Fill quality</h3>
+    <p class="sub">How far our centre price moved after each fill, in bp. Right of 0 = in our favour (we bought before a rise or sold before a drop); left = picked off.</p>
+    <div class="hist"><div><div class="cap" id="h1cap"></div><svg id="h1"></svg></div><div><div class="cap" id="h10cap"></div><svg id="h10"></svg></div></div>
+    <h3>Activity per hour</h3>
+    <div class="tblwrap"><table id="acts"></table></div>
+  </div>
+  <div class="note">Times in UTC+1. Read-only. Paper orders only: nothing on this page reaches Paradex. Paper fills assume any trade through our price would have hit us (a rough guide). Paper position and PnL count from the engine's last start; a deploy restarts them. Real fills will show in this same view later. History: 7 days are kept, so 1D shows at most 8 candles. Paper orders and the Tuning numbers are recorded from PR #66 on; each paper order shows on the 1m chart.</div>
 </div>
 <script>
 (function () {
@@ -106,7 +157,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
   };
   var lines = ['bid', 'ask', 'perp', 'qBid', 'qAsk'];
 
-  var state = { tf: '1m', live: true, to: null, data: null, busy: false };
+  var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0 };
 
   function api(params) {
     var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
@@ -132,7 +183,8 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
       var x = g[k];
       return { time: toChart(x.b), position: x.buy ? 'belowBar' : 'aboveBar', color: x.buy ? C('buy') : C('sell'),
         shape: x.exit ? 'circle' : (x.buy ? 'arrowUp' : 'arrowDown'), size: 1,
-        text: x.n > 1 ? String(x.n) : (x.buy ? 'B ' : 'S ') + x.px.toFixed(1) };
+        // On 1m the order layer draws each fill at its price: the arrows carry no text there.
+        text: x.n > 1 ? String(x.n) : d.bar === 60000 ? '' : (x.buy ? 'B ' : 'S ') + x.px.toFixed(1) };
     });
     m.sort(function (a, b) { return a.time - b.time; });
     return m;
@@ -150,9 +202,10 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     var n = d.t.length;
     if (n > 120) chart.timeScale().setVisibleLogicalRange({ from: n - 120, to: n + 3 }); else chart.timeScale().fitContent();
     msg(d.t.length ? '' : 'No recorded data in this window yet.');
+    O.list = []; O.from = null; O.to = null; loadOrdersSoon(); drawOrders();
   }
 
-  // Live: the last bar (and any new one) again, every 3 s.
+  // Live: the last bar (and any new one) again, every second (PR #66; was 3 s).
   function append(d) {
     var base = state.data;
     if (!base || d.bar !== base.bar) return draw(d);
@@ -168,6 +221,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     var seen = {}; base.fills.forEach(function (f) { seen[f[0] + ':' + f[2]] = 1; });
     (d.fills || []).forEach(function (f) { if (!seen[f[0] + ':' + f[2]]) base.fills.push(f); });
     S.fair.setMarkers(markers(base));
+    drawOrders();
   }
 
   function load() {
@@ -175,7 +229,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     state.busy = true;
     var to = state.live ? Date.now() : state.to, from = to - WINDOW[state.tf];
     $('when').textContent = state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(to) + ' (UTC+1)';
-    api({ tf: state.tf, from: from, to: to }).then(function (d) { draw(d); panel(d.live); })
+    api({ tf: state.tf, from: from, to: to }).then(function (d) { draw(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
       .catch(function (e) { msg('Could not load: ' + e.message); })
       .then(function () { state.busy = false; buttons(); });
   }
@@ -183,8 +237,11 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     if (!state.live || state.busy || !state.data) return;
     state.busy = true;
     var t = state.data.t, from = t.length ? t[t.length - 1] : Date.now() - BAR[state.tf];
-    api({ tf: state.tf, from: from, to: Date.now() })
-      .then(function (d) { append(d); panel(d.live); })
+    // PR #66: every second; the pause flag is read every 10th time only (one request less).
+    var p = { tf: state.tf, from: from, to: Date.now() };
+    if (++state.polls % 10) p.lite = 1;
+    api(p)
+      .then(function (d) { append(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
       .catch(function () {})
       .then(function () { state.busy = false; });
   }
@@ -202,6 +259,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 
   function panel(L) {
     if (!L) return;
+    if (L.paused === undefined) L.paused = state.paused; else state.paused = L.paused;
     var p = L.paper, t = [];
     t.push(tile('Bot', L.paused == null ? '?' : L.paused ? 'Paused' : 'Running', L.paused ? 'no real orders' : 'signals can trade', L.paused ? '' : 'ok'));
     if (p) {
@@ -228,7 +286,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     $('fwd').disabled = state.live;
   }
   [].forEach.call(document.querySelectorAll('#tfs button[data-tf]'), function (b) {
-    b.onclick = function () { state.tf = b.dataset.tf; state.live = true; state.data = null; load(); };
+    b.onclick = function () { state.tf = b.dataset.tf; state.live = true; state.data = null; load(); orderLegend(); };
   });
   $('back').onclick = function () { state.to = (state.live ? Date.now() : state.to) - WINDOW[state.tf]; state.live = false; state.data = null; load(); };
   $('fwd').onclick = function () {
@@ -247,8 +305,238 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
     h.style.display = 'block';
   });
 
+  // ---------- PR #66: every paper order on the 1m chart ----------
+  // A bar per order from when it was sent to when it left the book, at its price; thickness = size in lots.
+  // × at a fast cancel (amber) or when quoting was blocked (grey), ● at a fill. Drawn on a layer over the chart, redrawn as it moves.
+  var O = { list: [], fills: [], lot: null, from: null, to: null, busy: false, timer: null, truncated: false };
+  var ov = $('ov'), octx = ov.getContext('2d');
+  var BUYC = C('buy'), SELLC = C('sell'), FASTC = C('fast'), MUTEDC = C('muted'), BGC = C('bg');
+  function orderLegend() {
+    var on = state.tf === '1m';
+    $('olegend').style.opacity = on ? '1' : '.5';
+    $('onote').textContent = on ? (O.truncated ? '(newest 30,000 orders shown: zoom in for all)' : '') : '(switch to 1m to see each order)';
+  }
+  // Time (ms) -> x on the chart, inside its minute bar.
+  function xOf(ms) {
+    var d = state.data, t = d && d.t;
+    if (!t || !t.length) return null;
+    var lo = 0, hi = t.length - 1;
+    if (ms < t[0]) lo = 0; else { while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (t[mid] <= ms) lo = mid; else hi = mid - 1; } }
+    // The library places whole bars only: interpolate between this bar's centre and the next one's.
+    var ts = chart.timeScale(), x0 = ts.logicalToCoordinate(lo), x1 = ts.logicalToCoordinate(lo + 1);
+    if (x0 == null || x1 == null) return null;
+    return x0 + (x1 - x0) * ((ms - t[lo]) / d.bar - 0.5);
+  }
+  function drawOrders() {
+    var ts = chart.timeScale(), w = ts.width(), h = Math.max(0, $('chart').clientHeight - ts.height()), r = window.devicePixelRatio || 1;
+    if (ov.width !== Math.round(w * r) || ov.height !== Math.round(h * r)) { ov.width = Math.round(w * r); ov.height = Math.round(h * r); ov.style.width = w + 'px'; ov.style.height = h + 'px'; }
+    octx.setTransform(r, 0, 0, r, 0, 0);
+    octx.clearRect(0, 0, w, h);
+    if (state.tf !== '1m' || !state.data || !O.list.length && !O.fills.length) return;
+    var now = Date.now(), lot = O.lot || 0.0002;
+    octx.lineCap = 'butt';
+    O.list.forEach(function (o) {
+      var x0 = xOf(o[0]), x1 = xOf(o[1] == null ? now : o[1]), y = S.fair.priceToCoordinate(o[3]);
+      if (x0 == null || x1 == null || y == null || x1 < 0 || x0 > w || y < -5 || y > h + 5) return;
+      var buy = o[2] > 0, th = Math.max(1.5, Math.min(10, 2.5 * o[4] / lot));
+      octx.globalAlpha = o[1] == null ? 0.9 : 0.6;
+      octx.strokeStyle = buy ? BUYC : SELLC; octx.lineWidth = th;
+      octx.setLineDash(o[6] === 1 ? [4, 3] : []);
+      octx.beginPath(); octx.moveTo(x0, y); octx.lineTo(Math.max(x1, x0 + 2), y); octx.stroke();
+      octx.setLineDash([]);
+      if (o[7] === 2 || o[7] === 3) {   // a plain re-quote cancel just ends its bar
+        var k = o[7] === 2 ? 4 : 2.5;
+        octx.globalAlpha = 1; octx.strokeStyle = o[7] === 2 ? FASTC : MUTEDC; octx.lineWidth = o[7] === 2 ? 2 : 1;
+        octx.beginPath(); octx.moveTo(x1 - k, y - k); octx.lineTo(x1 + k, y + k); octx.moveTo(x1 + k, y - k); octx.lineTo(x1 - k, y + k); octx.stroke();
+      }
+    });
+    octx.globalAlpha = 1;
+    O.fills.forEach(function (f) {
+      var x = xOf(f[0]), y = S.fair.priceToCoordinate(f[2]);
+      if (x == null || y == null || x < 0 || x > w) return;
+      octx.beginPath(); octx.arc(x, y, 4, 0, 2 * Math.PI);
+      octx.fillStyle = f[1] > 0 ? BUYC : SELLC; octx.strokeStyle = BGC; octx.lineWidth = 2; octx.fill(); octx.stroke();
+    });
+  }
+  // The orders of the bars in view (at most 2 h), read again when the view moves; the newest every second.
+  function visibleSpan() {
+    var d = state.data, r = chart.timeScale().getVisibleLogicalRange();
+    if (!d || !d.t.length || !r) return null;
+    var a = Math.max(0, Math.floor(r.from)), b = Math.min(d.t.length - 1, Math.ceil(r.to));
+    var to = b >= d.t.length - 1 ? Date.now() : d.t[b] + d.bar;
+    return { from: Math.max(d.t[a], to - 7200000), to: to };
+  }
+  function loadOrders() {
+    if (state.tf !== '1m' || O.busy) return;
+    var v = visibleSpan();
+    if (!v) return;
+    if (O.from != null && v.from >= O.from && v.to <= O.to + 5000) return;
+    O.busy = true;
+    api({ view: 'orders', from: v.from, to: v.to }).then(function (j) {
+      O.list = j.orders || []; O.fills = j.fills || []; O.lot = j.lot; O.from = j.from; O.to = j.to; O.truncated = !!j.truncated;
+      orderLegend(); drawOrders();
+    }).catch(function () {}).then(function () { O.busy = false; });
+  }
+  function loadOrdersSoon() { clearTimeout(O.timer); O.timer = setTimeout(loadOrders, 300); }
+  // Live: the last 2 minutes again (orders that ended, the ones resting now, new fills).
+  function pollOrders() {
+    if (state.tf !== '1m' || !state.live || O.busy || O.from == null || tab !== 'chart') return;
+    var from = Date.now() - 120000;
+    O.busy = true;
+    api({ view: 'orders', from: from, to: Date.now() }).then(function (j) {
+      O.list = O.list.filter(function (o) { return o[1] != null && o[1] < from; }).concat(j.orders || []);
+      O.fills = O.fills.filter(function (f) { return f[0] < from; }).concat(j.fills || []);
+      O.to = j.to; drawOrders();
+    }).catch(function () {}).then(function () { O.busy = false; });
+  }
+  chart.timeScale().subscribeVisibleLogicalRangeChange(function () { drawOrders(); loadOrdersSoon(); });
+  setInterval(drawOrders, 500);   // follows the price scale as it rescales
+  orderLegend();
+
+  // ---------- PR #66: the Tuning screen ----------
+  var tab = 'chart', T = { win: 24, charts: null, busy: false };
+  function small(el) {
+    return LightweightCharts.createChart(el, {
+      autoSize: true, layout: { background: { color: C('bg') }, textColor: C('muted'), fontSize: 11 },
+      grid: { vertLines: { color: C('grid') }, horzLines: { color: C('grid') } },
+      rightPriceScale: { borderColor: C('line') }, timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal }, handleScroll: false, handleScale: false,
+    });
+  }
+  function makeTuneCharts() {
+    var a = small($('pnlChart')), b = small($('posChart'));
+    var l = function (c, color, w, title) { return c.addLineSeries({ color: color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, title: title, crosshairMarkerVisible: true, priceFormat: { type: 'price', precision: 3, minMove: 0.001 } }); };
+    T.charts = { pnl: a, pos: b,
+      total: l(a, C('text'), 3, 'total'), spread: l(a, C('s1'), 2, 'spread'), inventory: l(a, C('s2'), 2, 'inventory'), fees: l(a, C('s3'), 2, 'fees'),
+      position: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, title: 'BTC', priceFormat: { type: 'price', precision: 5, minMove: 0.00001 } }) };
+  }
+  var sgn = function (x, d) { return x == null ? '–' : (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(d == null ? 2 : d); };
+  function series(t, v) { var out = []; for (var i = 0; i < t.length; i++) if (v[i] != null) out.push({ time: toChart(t[i]), value: v[i] }); return out; }
+  function hist(svgId, capId, vals, label) {
+    var svg = $(svgId), lo = -10, hi = 10, n = hi - lo, bins = [];
+    for (var i = 0; i < n; i++) bins.push(0);
+    vals.forEach(function (v) { var k = Math.floor(Math.max(lo, Math.min(hi - 0.001, v))) - lo; bins[k]++; });
+    var max = Math.max.apply(null, bins.concat([1])), W = 300, H = 150, bw = W / n, good = vals.filter(function (v) { return v > 0; }).length;
+    var avg = vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : null;
+    $(capId).textContent = label + ': ' + (vals.length ? 'average ' + sgn(avg, 2) + ' bp, ' + Math.round(100 * good / vals.length) + '% in our favour, ' + vals.length + ' fills' : 'no fills yet');
+    var g = ['<line x1="' + (W / 2) + '" y1="0" x2="' + (W / 2) + '" y2="' + (H - 14) + '" stroke="' + C('muted') + '" stroke-dasharray="3 3"/>'];
+    bins.forEach(function (c, k) {
+      if (!c) return;
+      var bh = Math.max(2, (H - 18) * c / max), x = k * bw + 1, from = lo + k;
+      g.push('<rect x="' + x + '" y="' + (H - 14 - bh) + '" width="' + (bw - 2) + '" height="' + bh + '" rx="2" fill="' + C('s1') + '"><title>' + (k === 0 ? '≤ ' + (from + 1) : k === n - 1 ? '≥ ' + from : from + ' to ' + (from + 1)) + ' bp: ' + c + ' fills</title></rect>');
+    });
+    [-10, -5, 0, 5, 10].forEach(function (v) { g.push('<text x="' + ((v - lo) * bw) + '" y="' + (H - 2) + '" font-size="10" fill="' + C('muted') + '" text-anchor="' + (v === lo ? 'start' : v === hi ? 'end' : 'middle') + '">' + v + '</text>'); });
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.innerHTML = g.join('');
+  }
+  function drawTune(d) {
+    if (!T.charts) makeTuneCharts();
+    var c = T.charts, P = d.pnl, X = d.totals;
+    c.total.setData(series(P.t, P.total)); c.spread.setData(series(P.t, P.spread)); c.inventory.setData(series(P.t, P.inventory)); c.fees.setData(series(P.t, P.fees));
+    c.position.setData(series(d.pos.t, d.pos.position));
+    (c.lines || []).forEach(function (l) { c.position.removePriceLine(l); });
+    c.lines = d.limit ? [d.limit, -d.limit].map(function (v) { return c.position.createPriceLine({ price: v, color: C('bad'), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'limit' }); }) : [];
+    c.position.applyOptions({ autoscaleInfoProvider: d.limit ? function (orig) { var r = orig(); var m = Math.max(d.limit * 1.15, r ? Math.max(Math.abs(r.priceRange.minValue), Math.abs(r.priceRange.maxValue)) : 0); return { priceRange: { minValue: -m, maxValue: m } }; } : undefined });
+    c.pnl.timeScale().fitContent(); c.pos.timeScale().fitContent();
+    var t = [];
+    t.push(tile('Paper PnL', sgn(X.pnl) + ' $', 'spread ' + sgn(X.spread) + ' · inventory ' + sgn(X.inventory) + ' · fees −' + n(X.fees, 2), X.pnl >= 0 ? 'ok' : 'bad'));
+    t.push(tile('Fills per hour', n(X.fillsPerHour, 1), X.fills + ' fills, $' + n(X.volume, 0) + ' traded'));
+    t.push(tile('Fast cancels per hour', n(X.fastPerHour, 1), X.fastCancels + ' in the window'));
+    t.push(tile('Time quoting', X.quotingPct == null ? '–' : X.quotingPct + '%', 'of the time'));
+    t.push(tile('Quoted spread', X.spreadBps == null ? '–' : n(X.spreadBps, 1) + ' bp', 'nearest bid to nearest ask, average'));
+    t.push(tile('Fill quality', X.m10 == null ? '–' : sgn(X.m10, 1) + ' bp', '10 s after a fill; 1 s: ' + (X.m1 == null ? '–' : sgn(X.m1, 1) + ' bp'), X.m10 == null ? '' : X.m10 >= 0 ? 'ok' : 'bad'));
+    t.push(tile('Largest position', n(X.maxAbs, 5) + ' BTC', d.limit ? 'limit ' + n(d.limit, 5) + ' BTC (' + Math.round(100 * X.maxAbs / d.limit) + '%)' : 'limit unknown'));
+    $('ttiles').innerHTML = t.join('');
+    hist('h1', 'h1cap', d.marks.map(function (m) { return m[4]; }).filter(function (v) { return v != null; }), 'After 1 s');
+    hist('h10', 'h10cap', d.marks.map(function (m) { return m[5]; }).filter(function (v) { return v != null; }), 'After 10 s');
+    var rows = ['<tr><th>Hour (UTC+1)</th><th>Fills</th><th>Fast cancels</th><th>Quoting</th><th>Quoted spread</th><th>10 s move</th><th>PnL $</th><th>Max position</th></tr>'];
+    d.activity.slice().reverse().forEach(function (h) {
+      if (h.quotingPct == null && !h.fills) return;   // hours with nothing recorded (before PR #66, engine off)
+      rows.push('<tr><td>' + fmt(h.t) + '</td><td>' + h.fills + '</td><td>' + h.fastCancels + '</td><td>' + (h.quotingPct == null ? '–' : h.quotingPct + '%') + '</td><td>' + (h.spreadBps == null ? '–' : n(h.spreadBps, 1) + ' bp') + '</td><td>' + (h.m10 == null ? '–' : sgn(h.m10, 1) + ' bp') + '</td><td>' + sgn(h.pnl, 3) + '</td><td>' + n(h.maxAbs, 5) + '</td></tr>');
+    });
+    if (rows.length === 1) rows.push('<tr><td colspan="8">Nothing recorded in this window yet.</td></tr>');
+    $('acts').innerHTML = rows.join('');
+    $('twhen').textContent = fmt(d.from) + ' → ' + fmt(d.to) + ' (UTC+1)';
+  }
+  function loadTune() {
+    if (T.busy) return;
+    T.busy = true;
+    var to = Date.now();
+    api({ view: 'perf', from: to - T.win * 3600000, to: to }).then(function (d) { drawTune(d); panel(d.live); msg(''); })
+      .catch(function (e) { msg('Could not load: ' + e.message); }).then(function () { T.busy = false; });
+  }
+  [].forEach.call(document.querySelectorAll('#wins button'), function (b) {
+    b.onclick = function () { T.win = Number(b.dataset.win); [].forEach.call(document.querySelectorAll('#wins button'), function (x) { x.classList.toggle('on', x === b); }); loadTune(); };
+  });
+  [].forEach.call(document.querySelectorAll('#tabs button'), function (b) {
+    b.onclick = function () {
+      tab = b.dataset.tab;
+      [].forEach.call(document.querySelectorAll('#tabs button'), function (x) { x.classList.toggle('on', x === b); });
+      $('chartView').classList.toggle('hidden', tab !== 'chart');
+      $('tuneView').classList.toggle('hidden', tab !== 'tune');
+      if (tab === 'tune') loadTune(); else drawOrders();
+    };
+  });
+
+  // ---------- PR #66: the live push, 4 frames a second (250 ms) ----------
+  // One WebSocket to the engine, opened with a short ticket from /app/data. Each frame moves the last candle,
+  // the lines, the paper orders resting now, and adds new fills and ended orders. If it drops or goes quiet,
+  // the page polls every second until it is back.
+  var W = { ws: null, ticket: null, open: false, retry: 0, last: 0, timer: null };
+  function wsTicket(t) { W.ticket = t; if (!W.ws && !W.timer) connect(); }
+  function pushing() { return W.open && Date.now() - W.last < 3000; }
+  function pushBadge() { $('push').textContent = state.live ? (pushing() ? '· 4 updates a second' : '· updates every second') : ''; }
+  function connect() {
+    W.timer = null;
+    if (W.ws || !W.ticket || !window.WebSocket) return;
+    var ws;
+    try { ws = new WebSocket((location.protocol === 'http:' ? 'ws://' : 'wss://') + location.host + '/app/ws?ticket=' + encodeURIComponent(W.ticket)); } catch (e) { return; }
+    W.ws = ws;
+    ws.onopen = function () { W.open = true; W.retry = 0; };
+    ws.onmessage = function (e) { W.last = Date.now(); try { onPush(JSON.parse(e.data)); } catch (x) {} };
+    ws.onclose = function () { W.ws = null; W.open = false; pushBadge(); W.retry = Math.min(W.retry + 1, 5); W.timer = setTimeout(connect, 2000 * W.retry); };
+  }
+  function onPush(p) {
+    if (!p || p.k !== 'p' || tab !== 'chart' || !state.live || !state.data) return;
+    var d = state.data, bar = d.bar, t = p.at || p.t, n = d.t.length;
+    var b = Math.floor((t + TZ * 1000) / bar) * bar - TZ * 1000, last = n ? d.t[n - 1] : -Infinity;
+    if (b >= last && t <= Date.now() + 5000) {
+      var j = n - 1;
+      if (b > last) {
+        d.t.push(b); ['o', 'h', 'l', 'c'].concat(lines).forEach(function (k) { d[k].push(null); });
+        j = n; d.o[j] = n ? d.c[n - 1] : null;
+      }
+      var f = p.fair;
+      if (f != null) {
+        if (d.o[j] == null) d.o[j] = f;
+        d.h[j] = Math.max(d.h[j] == null ? f : d.h[j], f, d.o[j]);
+        d.l[j] = Math.min(d.l[j] == null ? f : d.l[j], f, d.o[j]);
+        d.c[j] = f;
+      }
+      if (p.bid != null) d.bid[j] = p.bid;
+      if (p.ask != null) d.ask[j] = p.ask;
+      if (p.perp != null) d.perp[j] = p.perp;
+      if ('qBid' in p) { d.qBid[j] = p.qBid; d.qAsk[j] = p.qAsk; }
+      try { S.fair.update(candle(d, j)); lines.forEach(function (k) { S[k].update(pt(d, k, j)); }); } catch (e) {}
+    }
+    if (p.fills && p.fills.length) {
+      p.fills.forEach(function (x) { d.fills.push(x); O.fills.push(x); });
+      S.fair.setMarkers(markers(d));
+    }
+    if (p.resting) O.list = O.list.filter(function (o) { return o[1] != null; }).concat(p.orders || [], p.resting);
+    drawOrders();
+    pushBadge();
+  }
+
   load();
-  setInterval(poll, 3000);
+  var sec = 0;
+  setInterval(function () {
+    if (tab !== 'chart') return;
+    pushBadge();
+    if (!pushing() || ++sec % 5 === 0) { poll(); pollOrders(); }   // with the push on: every 5 s (panel, checks)
+  }, 1000);
+  setInterval(function () { if (tab === 'tune') loadTune(); }, 15000);
 })();
 </script>
 </body></html>`;
