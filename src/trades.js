@@ -1,6 +1,11 @@
 // trades.js: Paradex trades as they print, every one kept, then saved one minute at a time
 // (for volume, dollar and tick bars later). Read-only market data.
 
+// Saved trade rows (h1t:). rpi added by PR #69: rows saved before it have 5 columns.
+export const TRADE_COLS = ['t', 'at', 'price', 'size', 'side', 'rpi'];
+// One saved trade row as a CSV line; older rows get an empty rpi field.
+export const tradeLine = (r) => (r.length < TRADE_COLS.length ? [...r, ...Array(TRADE_COLS.length - r.length).fill('')] : r).join(',');
+
 export class Trades {
   constructor({ keepMs = 10 * 60_000 } = {}) {
     this.keepMs = keepMs;
@@ -29,9 +34,10 @@ export class Trades {
 
   last() { return this.recent.at(-1) || null; }
 
-  // Everything since the last call, as compact rows [t, at, price, size, side(+1 buy / -1 sell)].
+  // Everything since the last call, as compact rows [t, at, price, size, side(+1 buy / -1 sell), rpi].
+  // PR #69: rpi = 1 when Paradex marks the trade RPI (a Retail taker filled by RPI liquidity), else 0.
   drain() {
-    const rows = this.unsaved.map((x) => [x.t, x.at, x.px, x.sz, String(x.side).toUpperCase() === 'BUY' ? 1 : -1]);
+    const rows = this.unsaved.map((x) => [x.t, x.at, x.px, x.sz, String(x.side).toUpperCase() === 'BUY' ? 1 : -1, x.kind === 'RPI' ? 1 : 0]);
     this.unsaved = [];
     return rows;
   }

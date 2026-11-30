@@ -176,7 +176,8 @@ await t('CSV export: rows of every saved minute under the newest columns; older 
   assert.equal(lines[1], ['1', '100', '101', ...Array(SNAPSHOT_COLS.length - 3).fill('')].join(','));
   assert.equal(lines[2].split(',').length, SNAPSHOT_COLS.length);
   assert.equal(lines[2].split(',')[SNAPSHOT_COLS.indexOf('retailVamp')], '', 'a null is an empty cell');
-  assert.equal(tradesCsv([{ rows: [[5, 6, 100.5, 0.01, 1]] }]), 't,at,price,size,side\n5,6,100.5,0.01,1\n');
+  // PR #69: rpi column; rows saved before it get a blank there
+  assert.equal(tradesCsv([{ rows: [[5, 6, 100.5, 0.01, 1]] }, { rows: [[7, 8, 100.6, 0.02, -1, 1]] }]), 't,at,price,size,side,rpi\n5,6,100.5,0.01,1,\n7,8,100.6,0.02,-1,1\n');
   const f = new Feed({ market: 'BTC-USD-PERP' });
   const st = { ...f.status(1), sockets: [], depthUsd: 25_000, upMs: 0, snapshotMs: 100 };
   assert.doesNotMatch(describeFeed(st, { hour: { spanMs: 5 * 60_000 } }), /Last \d+ min \(100 ms/, 'under 11 min: same as the 10 min block, not shown');
@@ -233,8 +234,8 @@ await t('Trades: every trade kept and drained once per save, stale ones leave me
   const tr = new Trades({ keepMs: 1000 });
   tr.onTrade({ id: 1, price: '100', size: '0.1', side: 'BUY', created_at: 10 }, 12);
   tr.onTrade({ id: 2, price: '0', size: '1', side: 'SELL' }, 13);             // bad: ignored
-  tr.onTrade({ id: 3, price: '101', size: '0.2', side: 'SELL', created_at: 2000 }, 2005);
-  assert.deepEqual(tr.drain(), [[10, 12, 100, 0.1, 1], [2000, 2005, 101, 0.2, -1]]);
+  tr.onTrade({ id: 3, price: '101', size: '0.2', side: 'SELL', created_at: 2000, trade_type: 'RPI' }, 2005);
+  assert.deepEqual(tr.drain(), [[10, 12, 100, 0.1, 1, 0], [2000, 2005, 101, 0.2, -1, 1]], 'last column: 1 = RPI trade (PR #69)');
   assert.deepEqual(tr.drain(), []);
   assert.equal(tr.recent.length, 1);
 });

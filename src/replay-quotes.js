@@ -4,8 +4,13 @@
 //
 // Events, time-ordered:
 //   { at, kind: 'ref', px, src }                    Binance reference (perp mid USD, or spot)
-//   { at, kind: 'paradex', level, bid, ask, vamp }  Paradex level (Retail mid, else API VAMP), API best bid/ask, API VAMP
-//   { at, kind: 'trade', px, sz, side, informed? }  a Paradex trade (side = the taker's)
+//   { at, kind: 'paradex', level, bid, ask, vamp, rb, ra }  Paradex level (Retail mid, else API VAMP), API best bid/ask, API VAMP, Retail best bid/ask
+//   { at, kind: 'trade', px, sz, side, rpi, informed? }  a Paradex trade (side = the taker's; rpi = filled by RPI liquidity)
+//
+// PR #69, RPI maker (env QUOTE_VENUE = "rpi", replay only): the same quoting, but posted as RPI orders from the Pro
+// account. They rest only in the Retail book and fill only against Retail takers, so quotes are placed against
+// the Retail best bid/ask and spread, and only trades Paradex marks RPI can fill them. QUOTE_RPI_FILL = "strict":
+// the trade must go through our price (RPI orders are last in line at their price).
 import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
@@ -21,19 +26,27 @@ export class QuoteReplay {
     this.cfg = cfg;
     this.clock = null;
     const s = this.s = { ref: null, refAt: null, px: null, pxAt: null };
+    const rpi = this.rpi = env.QUOTE_VENUE === 'rpi';
+    this.rpiStrict = rpi && env.QUOTE_RPI_FILL === 'strict';
+    const bookOf = (p) => (!p ? null : rpi ? (p.rb > 0 && p.ra > p.rb ? { bid: p.rb, ask: p.ra } : null) : { bid: p.bid, ask: p.ask });
     const market = {
       gate: (t) => {
         const reasons = [];
         if (s.pxAt == null || t - s.pxAt > 2000) reasons.push('Paradex best/book stale');
+        else if (rpi && !bookOf(s.px)) reasons.push('no Retail book (RPI orders rest there)');
         if (s.refAt == null || t - s.refAt > 2000) reasons.push('no fresh Binance price (perp and spot both stale)');
         return { ok: !reasons.length, reasons, reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null };
       },
-      snapshot: () => ({
-        reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null,
-        apiVamp: s.px?.vamp ?? null, apiBid: s.px?.bid ?? null, apiAsk: s.px?.ask ?? null,
-        apiSpreadBps: s.px ? ((s.px.ask - s.px.bid) / ((s.px.ask + s.px.bid) / 2)) * 1e4 : null,
-        retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
-      }),
+      // For the RPI maker the "book we post into" is the Retail one: clamp and spread come from it.
+      snapshot: () => {
+        const b = bookOf(s.px);
+        return {
+          reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null,
+          apiVamp: s.px?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
+          apiSpreadBps: b ? ((b.ask - b.bid) / ((b.ask + b.bid) / 2)) * 1e4 : null,
+          retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
+        };
+      },
     };
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps });
     this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
@@ -43,6 +56,7 @@ export class QuoteReplay {
     const onFill = this.oms.onFill;
     this.oms.onFill = (f) => { const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift(); this.pending.push(x); onFill(f); };
     this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
+    this.rpiTrades = 0;   // trades marked RPI seen (the only ones an RPI maker can be filled by)
     this.firstAt = null; this.nextTick = null;
     // PR #67: the Binance order-flow alarm, when QUOTE_FLOW_CANCEL = "on" (replay only, for /flow).
     this.flow = env.QUOTE_FLOW_CANCEL === 'on' ? new FlowAlarm({ pct: Number(env.QUOTE_FLOW_PCT || 99), windowMs: Number(env.QUOTE_FLOW_WINDOW_MS || 1000) }) : null;
@@ -61,7 +75,12 @@ export class QuoteReplay {
         this.maker.onReference(e.at, e.px);
       } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
       else if (e.kind === 'flow') { const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
-      else if (e.kind === 'trade') { const n = this.oms.onTrade(e).length; if (e.informed) { this.informed++; if (n) this.informedHit++; } }
+      else if (e.kind === 'trade') {
+        if (e.rpi) this.rpiTrades++;
+        if (this.rpi && !e.rpi) continue;   // RPI orders only meet Retail takers
+        const n = this.oms.onTrade(this.rpiStrict ? { ...e, strict: true } : e).length;
+        if (e.informed) { this.informed++; if (n) this.informedHit++; }
+      }
     }
     return this;
   }
@@ -74,7 +93,7 @@ export class QuoteReplay {
   result() {
     const st = this.maker.status(this.clock ?? 0);
     return {
-      st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs,
+      st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs, rpiTrades: this.rpiTrades,
       markoutBps: this.markN ? this.markSum / this.markN : null,
       minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000,
     };
@@ -94,7 +113,7 @@ export function rowsToEvents(minute) {
     const perp = v(r, I.perp), spot = v(r, I.spot), ref = perp ?? spot;
     if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot' });
     const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
-    if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv) });
+    if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv), rb, ra });
     // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)
     const buy = v(r, I.buy), sell = v(r, I.sell);
     ev.push({ at: t, kind: 'flow', net: buy == null || sell == null ? null : buy - sell });
@@ -102,9 +121,10 @@ export function rowsToEvents(minute) {
   return ev;
 }
 
-// One saved minute of trades ({ rows: [[t, at, price, size, side +1/-1]] }) as events.
+// One saved minute of trades ({ rows: [[t, at, price, size, side +1/-1, rpi]] }) as events. rpi from PR #69
+// (rpiKnown false on older rows, which never fill an RPI maker).
 export function tradesToEvents(minute) {
-  return (minute?.rows || []).map(([, at, px, sz, side]) => ({ at: Number(at), kind: 'trade', px: Number(px), sz: Number(sz), side: Number(side) > 0 ? 'BUY' : 'SELL' }));
+  return (minute?.rows || []).map(([, at, px, sz, side, rpi]) => ({ at: Number(at), kind: 'trade', px: Number(px), sz: Number(sz), side: Number(side) > 0 ? 'BUY' : 'SELL', rpi: Number(rpi) === 1, rpiKnown: rpi != null && rpi !== '' }));
 }
 
 const byTime = (a, b) => a.at - b.at;
