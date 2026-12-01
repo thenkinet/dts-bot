@@ -10,7 +10,7 @@ import { quoteRow, orderRow } from './dashboard.js';
 
 export const PUSH_MS = 250;
 export const PUSH_MAX_CLIENTS = 4;
-const IX = Object.fromEntries(['t', 'bid', 'ask', 'fair', 'perpUsd'].map((c) => [c, SNAPSHOT_COLS.indexOf(c)]));
+const IX = Object.fromEntries(['t', 'bid', 'ask', 'fair', 'perpUsd', 'lastTrade'].map((c) => [c, SNAPSHOT_COLS.indexOf(c)]));
 
 export class LivePush {
   // source(): { obs, maker } now (the engine can restart them). timers: for tests.
@@ -56,10 +56,11 @@ export class LivePush {
     const rows = obs.rows || [];
     if (rows.length) this.lastRow = rows[rows.length - 1];
     const r = this.lastRow;
-    const f = { k: 'p', t, at: r ? r[IX.t] : null, bid: r?.[IX.bid] ?? null, ask: r?.[IX.ask] ?? null, fair: r?.[IX.fair] ?? null, perp: r?.[IX.perpUsd] ?? null };
+    const f = { k: 'p', t, at: r ? r[IX.t] : null, bid: r?.[IX.bid] ?? null, ask: r?.[IX.ask] ?? null, fair: r?.[IX.fair] ?? null, perp: r?.[IX.perpUsd] ?? null, last: r?.[IX.lastTrade] ?? null };   // last: PR #82 (Monitor)
     if (maker) {
       const q = quoteRow(maker, t);
-      Object.assign(f, { qBid: q[1], qAsk: q[2], position: q[3], pnl: q[4], centre: maker.last?.quoting ? maker.last.centre.price : null,
+      // PR #82: exit and entry too, so the Monitor moves live
+      Object.assign(f, { qBid: q[1], qAsk: q[2], position: q[3], pnl: q[4], exit: q[6] ?? null, entry: q[8] ?? null, centre: maker.last?.quoting ? maker.last.centre.price : null,
         resting: maker.oms.resting().map((o) => orderRow(o, null, -1)) });
     }
     f.orders = this.orders; f.fills = this.fills;
