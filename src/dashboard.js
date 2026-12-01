@@ -31,6 +31,14 @@ export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10'];
 // sum and count of the nearest half-width (bp) while quoting.
 export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN'];
 export const ORDERS_MAX_SPAN_MS = 2 * 3_600_000;   // the order view reads at most 2 h at a time (about 120 one-minute bars)
+// PR #81 (risk block): the real Paradex account, read once a minute (GET /account, read-only), one row per minute:
+// account value (equity), initial and maintenance margin in use, free collateral. USD (1 USD = 1 USDC).
+export const H1_ACCT_PREFIX = 'h1a:';
+export const ACCT_COLS = ['t', 'value', 'imr', 'mmr', 'free'];
+export function acctRow(info, t) {
+  const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
+  return [t, n(info?.account_value), n(info?.initial_margin_requirement), n(info?.maintenance_margin_requirement), n(info?.free_collateral)];
+}
 export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl', 'exit', 'centre', 'entry'];   // the last three from PR #77
 export const FINE_MAX_MS = 2 * 3_600_000;     // up to 2 h: read the 100 ms rows; beyond: the minute summaries
 export const MAX_SPAN_MS = 8 * 24 * 3_600_000;
@@ -392,8 +400,9 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
   const act = ACT_COLS.map((_, i) => [...hours.values()].reduce((a, h) => a + h.act[i], 0));
   const hoursSeen = Math.max(1, activity.filter((h) => h.quotingPct != null).length);
   const m1s = marks.map((m) => m[4]).filter((x) => x != null), m10s = marks.map((m) => m[5]).filter((x) => x != null);
+  const risk = await readRisk({ list, from, to, mins, pnl, cfg });
   return {
-    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity,
+    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity, risk,
     limit: cfg?.maxPosition ?? null, lot: cfg?.lot ?? null,
     totals: {
       pnl: r6(total), spread: r6(spread), inventory: r6(total - spread + fees), fees: r6(fees), volume: r2(volume), maxAbs,
@@ -404,9 +413,67 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
   };
 }
 
+// PR #81: what is at risk against the performance, over the same window.
+//   - the real account (h1a: rows): equity and margin in use at the start of the window and now;
+//   - leverage = the paper position's value (largest |position| in each minute x fair price) / the account's
+//     equity at that minute: average and maximum over the window;
+//   - drawdown of the paper PnL per UTC day (the same days as MAX_DAILY_LOSS): the worst full day, once a
+//     full day is in the window, and today so far.
+async function readRisk({ list, from, to, mins, pnl, cfg }) {
+  const got = list ? await list({ prefix: H1_ACCT_PREFIX, start: key(H1_ACCT_PREFIX, from - (from % 60_000) - 600_000), end: key(H1_ACCT_PREFIX, to + 1) }) : new Map();
+  const acct = [...got.values()].filter((r) => Array.isArray(r) && r[1] != null).sort((a, b) => a[0] - b[0]);
+  const inWin = acct.filter((r) => r[0] >= from - 60_000);
+  const at = (r) => (r ? { t: r[0], value: r[1], imr: r[2], mmr: r[3], free: r[4] } : null);
+  // leverage per minute, with the latest equity known at that minute (or the first one after)
+  const levs = [];
+  let j = 0;
+  for (const v of mins) {
+    const r = v.row, t = r[0];
+    if (t < from - 60_000 || t > to || r[9] == null || r[3] == null) continue;
+    while (j + 1 < acct.length && acct[j + 1][0] <= t) j++;
+    const eq = acct.length ? acct[j][1] : null;
+    if (!(eq > 0)) continue;
+    const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
+    levs.push((q * r[3]) / eq);
+  }
+  // paper PnL drawdown per UTC day
+  const DAY = 86_400_000, days = new Map();
+  for (let i = 0; i < pnl.t.length; i++) {
+    const d = pnl.t[i] - (pnl.t[i] % DAY), x = pnl.total[i];
+    let s = days.get(d);
+    if (!s) days.set(d, (s = { d, first: pnl.t[i], last: pnl.t[i], peak: i ? pnl.total[i - 1] : x, dd: 0 }));
+    s.last = pnl.t[i];
+    if (x > s.peak) s.peak = x;
+    if (s.peak - x > s.dd) s.dd = s.peak - x;
+  }
+  const list_ = [...days.values()];
+  const full = list_.filter((s) => s.first - s.d <= 5 * 60_000 && s.d + DAY - s.last <= 5 * 60_000);
+  const today = list_.at(-1);
+  const lastMin = mins.length ? mins[mins.length - 1].row : null;
+  const price = lastMin ? lastMin[3] : null;
+  const limitUsd = cfg?.maxPosition != null && price ? cfg.maxPosition * price : null;
+  const eqNow = acct.length ? acct.at(-1)[1] : null;
+  return {
+    cols: ACCT_COLS, start: at(inWin[0] || null), now: at(acct.at(-1) || null),
+    leverage: { avg: levs.length ? r2(levs.reduce((a, b) => a + b, 0) / levs.length) : null, max: levs.length ? r2(Math.max(...levs)) : null, minutes: levs.length },
+    atLimit: { usd: r2(limitUsd), leverage: limitUsd != null && eqNow > 0 ? r2(limitUsd / eqNow) : null },
+    daily: { fullDays: full.length, worst: full.length ? r6(Math.max(...full.map((s) => s.dd))) : null, today: today ? r6(today.dd) : null, todayHours: today ? r2((today.last - today.d) / 3_600_000) : null },
+  };
+}
+
 // The side panel: the paper book, the gate and each feed's health, now. Read-only.
-export function livePanel(obs, maker, now = Date.now()) {
+export function livePanel(obs, maker, now = Date.now(), risk = null) {
   const out = { at: now };
+  // PR #81: the real account and the risk limits in force (read-only). risk = { acct: acctRow, day, maxDailyLoss, maxDrawdown }
+  if (risk) {
+    const a = risk.acct;
+    out.risk = {
+      account: a ? { at: a[0], value: a[1], imr: a[2], mmr: a[3], free: a[4] } : null,
+      maxDailyLoss: Number(risk.maxDailyLoss) > 0 ? Number(risk.maxDailyLoss) : null,
+      maxDrawdown: Number(risk.maxDrawdown) > 0 ? Number(risk.maxDrawdown) : null,   // no such limit in the engine yet: null = "not set"
+      today: risk.day ? { date: risk.day.date, start: risk.day.start, loss: a && a[1] != null ? r2(risk.day.start - a[1]) : null, breached: Boolean(risk.day.breached) } : null,
+    };
+  }
   if (obs) {
     const st = obs.status();
     out.feeds = Object.fromEntries(Object.entries(st.health?.feeds || {}).map(([k, f]) => [k, { fresh: Boolean(f.fresh), sinceMs: f.sinceMs ?? null, label: FEEDS[k]?.label || k }]));

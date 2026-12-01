@@ -2,7 +2,7 @@
 // Network is mocked. Read-only: nothing here can trade.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-const { readBars, barStart, checkInitData, readChart, readOrders, readPerf, markRow, orderRow, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
+const { readBars, barStart, checkInitData, readChart, readOrders, readPerf, markRow, orderRow, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, acctRow, livePanel, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX } = await import('../src/dashboard.js');
 const { Observer, h1Config } = await import('../src/strategy.js');
 const { SNAPSHOT_COLS } = await import('../src/feed.js');
 const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
@@ -227,6 +227,29 @@ await t('tuning: PnL split (spread + inventory - fees = total) across a restart,
   // The unsaved minute counts too.
   const q = await readPerf({ list: st.list, from: h0, to: h0 + 3_800_000, live: { minute: h0 + 3_660_000, cols: SNAPSHOT_COLS, rows: [], qrows: [[h0 + 3_660_000, 99, 101, 0, 0.4, 9]], fills: [], marks: [], act: [10, 10, 0, 0, 0, 0, 40, 10] } });
   assert.equal(q.pnl.total[q.pnl.total.length - 1], 0.9);
+});
+
+await t('risk block (PR #81): account rows, margin at the start, leverage avg/max, drawdown per UTC day, limits', async () => {
+  const st = fakeStorage(), D = 86_400_000, d0 = 1_800_000_000_000 - (1_800_000_000_000 % D) - D;   // two whole UTC days
+  assert.deepEqual(acctRow({ account_value: '200', initial_margin_requirement: '5', maintenance_margin_requirement: '2.5', free_collateral: '195' }, 7), [7, 200, 5, 2.5, 195]);
+  assert.deepEqual(acctRow({}, 7), [7, null, null, null, null], 'missing fields stay empty, never invented');
+  st.m.set(key(H1_ACCT_PREFIX, d0), [d0, 100, 1, 0.5, 99]);
+  st.m.set(key(H1_ACCT_PREFIX, d0 + D), [d0 + D, 200, 4, 2, 196]);
+  // day 1: PnL 0 -> 3 -> 1 (drawdown 2); day 2: 1 -> 0.5 (drawdown 0.5). Position 0.001 BTC at 100,000 = $100.
+  const pnls = [[d0, 0], [d0 + 60_000, 3], [d0 + D - 60_000, 1], [d0 + D, 1], [d0 + D + 60_000, 0.5]];
+  for (const [t0, x] of pnls) { const tm = t0 - (t0 % 60_000); st.m.set(key(H1_MIN_PREFIX, tm), { row: [tm, 1, 1, 100_000, 1, 1, 1, 1, 1, 0.001, x], fills: [], run: 1, pos: [0, 0.001] }); }
+  const p = await readPerf({ list: st.list, from: d0, to: d0 + D + 120_000, cfg: { maxPosition: 0.002, lot: 0.0002 } });
+  const R = p.risk;
+  assert.deepEqual(R.start, { t: d0, value: 100, imr: 1, mmr: 0.5, free: 99 }, 'margin at the start of the window');
+  assert.equal(R.now.value, 200);
+  assert.equal(R.leverage.max, 1, '$100 on $100 equity'); assert.equal(R.leverage.avg, 0.8, '1, 1, 1 on $100, then 0.5, 0.5 on $200');
+  assert.deepEqual([R.daily.fullDays, R.daily.worst, R.daily.today], [1, 2, 0.5]);
+  assert.deepEqual(R.atLimit, { usd: 200, leverage: 1 });
+  // the live panel: limits in force; no drawdown limit exists -> null ("not set")
+  const L = livePanel(null, null, 1, { acct: [1, 200, 4, 2, 196], day: { date: 'x', start: 203 }, maxDailyLoss: '10', maxDrawdown: null });
+  assert.deepEqual(L.risk, { account: { at: 1, value: 200, imr: 4, mmr: 2, free: 196 }, maxDailyLoss: 10, maxDrawdown: null, today: { date: 'x', start: 203, loss: 3, breached: false } });
+  assert.equal(livePanel(null, null, 1).risk, undefined);
+  for (const k of ['Margin used at start', 'Leverage avg · max', 'Daily loss limit', 'Drawdown limit from start', 'Worst day drawdown', 'Max leverage']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
