@@ -51,7 +51,7 @@ th,td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--grid);white
 th:first-child,td:first-child{text-align:left}
 th{color:var(--muted);font-weight:500}
 .tblwrap{overflow-x:auto;background:var(--card);border-radius:10px;padding:4px 6px}
-#top .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:6px 0}
+#top .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:6px 0}
 .kpi{background:var(--card);border-radius:10px;padding:6px 8px;min-width:0}
 .kpi .k{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -101,6 +101,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <div id="monPos" class="mid"><div class="empty" id="mnote"></div></div>
   </div>
   <div id="tuneView" class="hidden">
+    <h3>Risk</h3>
+    <div class="tblwrap"><table id="risk" class="kv"></table></div>
     <h3>PnL, $</h3>
     <div class="legend">
       <span><i class="sw" style="border-color:var(--text);border-top-width:3px"></i>total</span>
@@ -123,7 +125,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   <div id="helpView" class="hidden help">
     <h3>Every tab</h3>
     <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
-    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Per month</b>: the PnL per day in the window × 30. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Position</b>: now.</p>
+    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Per month</b>: the PnL per day in the window × 30. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Position</b>: now.</p>
     <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
@@ -131,6 +133,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <p>Candles as on the Chart. Blue = Paradex Pro best bid, red = best ask, at each bar's close. The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). A dot = an exit hit, at its price inside its bar. Below: how far the price (Paradex mid) still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Zoom and scroll move both charts. The exit is recorded from PR #77 on.</p>
     <h3>Stats</h3>
     <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
+    <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
     <p><b>Quoting now</b>: width = bp from our centre to the nearest level each side; κ = concentration (high = bunched near the centre); skew +1 = buy side favoured, −1 = sell side; fill rate vs its target moves κ and the width. <b>Since the engine restarted</b>: these counters restart with each deploy (orders placed and how they ended, positions closed and how long they stayed open, average lots per level vs the beta profile when flat).</p>
     <p>History: 7 days are kept. Paper orders and the Stats numbers are recorded from PR #66 on.</p>
   </div>
@@ -347,8 +350,34 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     k('Max drawdown', dd == null ? '–' : (dd ? '−' : '') + n(dd, 2) + ' $', dd ? 'bad' : '');
     k('Per month', perDay == null ? '–' : sgn(perDay * 30) + ' $', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
     k('APR' + (cap ? ' on $' + n(cap, 0) : ''), perDay == null || !cap ? '–' : sgn(100 * perDay * 365 / cap, 0) + '%', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
+    var lev = P && P.risk ? P.risk.leverage.max : null;
+    k('Max leverage', lev == null ? '–' : n(lev, 2) + '×');
     k('Position', p ? n(p.position, 4) + ' BTC' : '–');
     $('kpis').innerHTML = out.join('');
+    risk();
+  }
+
+  // PR #81 (Thierry): what is at risk next to the performance. Real account read-only; leverage = paper position / equity.
+  function risk() {
+    var P = T.perf, R = P && P.risk, L = state.L, LR = L && L.risk, out = [];
+    var row = function (k, v, cls) { out.push('<tr><td>' + k + '</td><td class="' + (cls || '') + '">' + v + '</td></tr>'); };
+    var usd = function (x, d) { return x == null ? '–' : '$' + n(x, d == null ? 2 : d); };
+    var A = (LR && LR.account) || (R && R.now), S0 = R && R.start;
+    var pct = function (a, b) { return a != null && b > 0 ? ' (' + n(100 * a / b, 1) + '%)' : ''; };
+    row('Equity', A ? usd(A.value) : 'not read yet');
+    row('Margin used', A ? usd(A.imr) + pct(A.imr, A.value) : '–');
+    row('Margin used at start', S0 ? usd(S0.imr) + pct(S0.imr, S0.value) + ' of ' + usd(S0.value) : 'no reading yet');
+    row('Free margin', A ? usd(A.free) : '–');
+    row('Leverage avg · max', R && R.leverage.max != null ? n(R.leverage.avg, 2) + '× · ' + n(R.leverage.max, 2) + '×' : '–');
+    var p = L && L.paper;
+    if (p && p.limit != null) row('Max position', n(p.limit, 4) + ' BTC' + (R && R.atLimit.usd != null ? ' = ' + usd(R.atLimit.usd, 0) + (R.atLimit.leverage != null ? ' · ' + n(R.atLimit.leverage, 2) + '×' : '') : ''));
+    var dl = LR && LR.maxDailyLoss, td = LR && LR.today;
+    row('Daily loss limit', dl == null ? 'not set' : usd(dl, 0) + (td && td.loss != null ? ' · today ' + (td.loss > 0 ? '−' : '') + usd(Math.abs(td.loss)) : ''), td && td.breached ? 'bad' : '');
+    row('Drawdown limit from start', LR && LR.maxDrawdown != null ? usd(LR.maxDrawdown, 0) : 'not set');
+    var D = R && R.daily;
+    row('Worst day drawdown', !D ? '–' : D.worst != null ? '−' + usd(D.worst) + ' (' + D.fullDays + ' d)' : 'after 1 full day', D && D.worst ? 'bad' : '');
+    row('Today drawdown', D && D.today != null ? (D.today ? '−' : '') + usd(D.today) : '–', D && D.today ? 'bad' : '');
+    $('risk').innerHTML = out.join('');
   }
 
   function buttons() {

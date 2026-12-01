@@ -45,7 +45,7 @@ import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
-import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
+import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -177,7 +177,7 @@ export class Engine extends DurableObject {
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
         await st.put(entries);
-        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX]) {
+        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX]) {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
@@ -380,15 +380,15 @@ export class Engine extends DurableObject {
         }
         if (view === 'perf') {
           const p = await readPerf({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, cfg });
-          return Response.json({ ...p, live: livePanel(h, this._maker, now) });
+          return Response.json({ ...p, live: livePanel(h, this._maker, now, await this.riskPanel()) });
         }
         // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
         if (url.searchParams.get('tf')) {
           const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live: h ? h.unsaved() : null });
-          return Response.json({ ...bars, live: livePanel(h, this._maker, now) });
+          return Response.json({ ...bars, live: livePanel(h, this._maker, now, await this.riskPanel()) });
         }
         const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live: h ? h.unsaved() : null });
-        return Response.json({ ...chart, live: livePanel(h, this._maker, now) });
+        return Response.json({ ...chart, live: livePanel(h, this._maker, now, await this.riskPanel()) });
       } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
@@ -445,7 +445,7 @@ export class Engine extends DurableObject {
       }
       if (!retiredAt) {
         console.log(JSON.stringify({ event: 'engine.retired', id: this.ctx.id.toString() }));
-        const keep = (k) => [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX].some((p) => k.startsWith(p));
+        const keep = (k) => [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX].some((p) => k.startsWith(p));
         const drop = [...(await st.list()).keys()].filter((k) => !keep(k));
         for (let i = 0; i < drop.length; i += 128) await st.delete(drop.slice(i, i + 128));
         await st.put('retiredAt', Date.now());
@@ -708,8 +708,13 @@ export class Engine extends DurableObject {
   // On a breach: persistent HALT and one Telegram alert.
   async dailyLoss() {
     const st = this.ctx.storage, env = this.env;
-    const value = Number((await this.px().accountInfo()).account_value);
+    const info = await this.px().accountInfo();
+    const value = Number(info.account_value);
     if (!Number.isFinite(value)) throw new Error('no account_value in /account');
+    // PR #81 (dashboard risk block): one account row per minute, kept as long as the other dashboard rows.
+    const now = Date.now(), m = now - (now % 60_000), row = acctRow(info, now);
+    this._acct = row;
+    if (this._acctMin !== m) { this._acctMin = m; await st.put(`${H1_ACCT_PREFIX}${String(m).padStart(15, '0')}`, row); }
     const date = new Date().toISOString().slice(0, 10);
     let day = await st.get('day');
     if (!day || day.date !== date) { day = { date, start: value }; await st.put('day', day); }
@@ -721,6 +726,15 @@ export class Engine extends DurableObject {
       await telegram(env, `MAX_DAILY_LOSS: account value ${day.start.toFixed(2)} -> ${value.toFixed(2)} today. Engine HALTED. Positions untouched; /flatten to close.`);
     }
     return { date, start: day.start, value, loss, breached };
+  }
+
+  // PR #81: the dashboard's account and limits (read-only; the account row is the last minute's reading).
+  async riskPanel() {
+    const st = this.ctx.storage;
+    const day = await st.get('day').catch(() => null);
+    if (!this._acct) this._acct = [...(await st.list({ prefix: H1_ACCT_PREFIX, reverse: true, limit: 1 }).catch(() => new Map())).values()][0] || null;
+    // No drawdown limit (from the start) exists in the engine yet: sent as null, shown as "not set".
+    return { acct: this._acct, day: day || null, maxDailyLoss: this.env.MAX_DAILY_LOSS, maxDrawdown: null };
   }
 
   // Every minute: position vs target, daily loss (even with no signal), and old idempotency keys.
