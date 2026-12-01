@@ -553,7 +553,7 @@ await t('PR #75 martingale sized to the position (x QUOTE_MARTI_MULT), within MA
   assert.ok(oms.position + bids <= 0.002 + 1e-12, `within MAX_POSITION: ${oms.position} + ${bids}`);
 });
 
-await t('PR #75 dashboard: live settings and counters in the side panel', async () => {
+await t('PR #75 dashboard: live settings and counters (PR #77: in the Tuning table)', async () => {
   const { livePanel } = await import('../src/dashboard.js');
   const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
   const r = runSession(synthetic({ minutes: 20, tradeRate: 0.3 }), {});
@@ -561,7 +561,9 @@ await t('PR #75 dashboard: live settings and counters in the side panel', async 
   assert.ok(L.paper.track && L.paper.track.orders.placed > 0);
   assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti); assert.equal(L.paper.marti.levels, 0, 'martingale off by default (PR #76)');
   assert.ok(L.paper.now == null || (L.paper.now.kappas && L.paper.now.width));
-  for (const k of ['Quotes now', 'Position limit', 'Martingale', 'Orders (paper)', 'Positions closed', 'Lots per level']) assert.ok(DASHBOARD_HTML.includes(k), k);
+  // PR #77: these sit in the 'Quoting now' table on the Tuning tab, no longer as tiles under the chart.
+  for (const k of ['Quoting now', 'id="settings"', 'Width (bp from centre)', 'κ (concentration)', 'Skew', 'Fill rate', 'MAX_POSITION', 'Martingale', 'Orders placed', 'Positions closed', 'Lots per level']) assert.ok(DASHBOARD_HTML.includes(k), k);
+  assert.ok(!DASHBOARD_HTML.includes("tile('Quotes now'"), 'no settings tiles under the chart');
   const { trackLine } = await import('../src/replay-quotes.js');
   assert.match(trackLine(r), /placed \d+, filled \d+, cancelled \d+ new cycle \+ \d+ toxic flow/);
 });

@@ -15,7 +15,9 @@ import { FEEDS } from './health.js';
 
 export const H1_QUOTE_PREFIX = 'h1q:';   // paper quotes, one row a second, and paper fills, saved per minute
 export const H1_MIN_PREFIX = 'h1m:';     // one summary row per minute (long ranges)
-export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run'];   // run: when the paper book started (a deploy restarts it)
+export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run', 'exit', 'centre', 'entry'];   // run: when the paper book started (a deploy restarts it)
+// PR #77 (monitor): exit = the price of the resting exit (size-weighted if several), centre = our centre price,
+// entry = the open position's average entry. Rows saved before PR #77 have only the first six.
 // side +1 = paper buy, -1 = paper sell; exit 1 = a hanging (exit) order; centre = our fair price at the fill (PR #66),
 // fee in USD (PR #66). Fills saved before PR #66 have only the first five.
 export const FILL_COLS = ['t', 'side', 'price', 'size', 'exit', 'centre', 'fee'];
@@ -29,7 +31,7 @@ export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10'];
 // sum and count of the nearest half-width (bp) while quoting.
 export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN'];
 export const ORDERS_MAX_SPAN_MS = 2 * 3_600_000;   // the order view reads at most 2 h at a time (about 120 one-minute bars)
-export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl'];
+export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl', 'exit', 'centre', 'entry'];   // the last three from PR #77
 export const FINE_MAX_MS = 2 * 3_600_000;     // up to 2 h: read the 100 ms rows; beyond: the minute summaries
 export const MAX_SPAN_MS = 8 * 24 * 3_600_000;
 export const TARGET_POINTS = 4000;
@@ -88,7 +90,14 @@ export function quoteRow(maker, t) {
   }
   const s = maker.stats, px = s.lastPx;
   const pnl = px ? maker.oms.pnl(px) - (s.pnlStart || 0) : 0;
-  return [t, qBid, qAsk, maker.oms.position, Math.round(pnl * 10_000) / 10_000, maker.startedAt ?? null];
+  // PR #77: the exit's price, our centre and the average entry, for the monitor view
+  let xs = 0, xv = 0;
+  for (const o of maker.oms.resting()) if (o.role === 'hang') { xs += o.remaining; xv += o.remaining * o.price; }
+  const exit = xs > 0 ? Math.round((xv / xs) * 100) / 100 : null;
+  const c = maker.last?.quoting ? maker.last.centre?.price ?? null : null;
+  const e = maker.entry && maker.entry.qty ? maker.entry.px : null;
+  return [t, qBid, qAsk, maker.oms.position, Math.round(pnl * 10_000) / 10_000, maker.startedAt ?? null, exit,
+    c == null ? null : Math.round(c * 100) / 100, e == null ? null : Math.round(e * 100) / 100];
 }
 
 const r6 = (x) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 1e6) / 1e6);
@@ -111,13 +120,16 @@ export function minuteSummary(m, snap, quotes) {
     for (let j = (o.rows || []).length - 1; j >= 0; j--) if (o.rows[j][i] != null) return o.rows[j][i];
     return null;
   };
+  // The value in the minute's last row, even when null (no exit resting = no exit line).
+  const lastRow = (o, c) => { const i = col(o, c), rs = o?.rows || []; return i < 0 || !rs.length ? null : rs[rs.length - 1][i] ?? null; };
   let hi = null, lo = null;
   const fi = col(snap, 'fair');
   if (fi >= 0) for (const r of snap.rows || []) { const v = r[fi]; if (v == null) continue; if (hi == null || v > hi) hi = v; if (lo == null || v < lo) lo = v; }
   const perp = last(snap, 'perpUsd') ?? null;
   const out = {
     row: [m, last(snap, 'bid'), last(snap, 'ask'), last(snap, 'fair'), perp, hi, lo,
-      last(quotes, 'qBid'), last(quotes, 'qAsk'), last(quotes, 'position'), last(quotes, 'pnl')],
+      last(quotes, 'qBid'), last(quotes, 'qAsk'), last(quotes, 'position'), last(quotes, 'pnl'),
+      lastRow(quotes, 'exit'), last(quotes, 'centre'), lastRow(quotes, 'entry')],
     fills: quotes?.fills || [],
   };
   // PR #66: what the tuning screen needs, per minute.
@@ -306,6 +318,67 @@ export async function readOrders({ list, from, to, live = null, resting = [], no
   fills.sort((a, b) => a[0] - b[0]);
   const truncated = orders.length > maxRows;
   return { from, to, now, cols: ORDER_COLS, how: ORDER_HOW, orders: truncated ? orders.slice(-maxRows) : orders, fills: fills.slice(-2000), fillCols: FILL_COLS, truncated };
+}
+
+// ---------- Monitor (PR #77, Thierry): price, exit price and position on the same time axis ----------
+// One point per step (the last value in it): bid, ask = Paradex's Pro (API) best bid and ask (Thierry: the DEX
+// price; with a ~15 bp spread, the two lines show whether the exit is in reach), centre = our centre price,
+// exit = the resting exit's price (null = none), entry = average entry (null = flat), position in BTC; the fills.
+// Up to 2 h from the per-second rows, beyond from the minute summaries. Rows before PR #77 have no exit.
+export async function readMonitor({ list, snapPrefix, from, to, live = null }) {
+  to = Math.floor(Number(to)); from = Math.floor(Number(from));
+  if (!(to > from)) throw new Error('bad range');
+  if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  const { fine, stepMs } = chartStep(to - from);
+  const B = new Map();   // bucket -> [centre, bid, ask, exit, entry, position, hasQuote]
+  const at = (t) => { if (t < from || t > to) return null; const b = t - (t % stepMs); let r = B.get(b); if (!r) B.set(b, (r = [null, null, null, null, null, null, false])); return r; };
+  const fills = [];
+  const addFills = (fs) => { for (const f of fs || []) if (f[0] >= from && f[0] <= to) fills.push(f); };
+  const m0 = from - (from % 60_000);
+  const quoteIn = (cols, rows) => {
+    const ix = ['centre', 'exit', 'entry', 'position'].map((c) => (cols || QUOTE_COLS).indexOf(c));
+    for (const r of rows || []) {
+      const x = at(r[0]); if (!x) continue;
+      if (ix[0] >= 0 && r[ix[0]] != null) x[0] = r[ix[0]];
+      x[3] = ix[1] >= 0 ? r[ix[1]] ?? null : null; x[4] = ix[2] >= 0 ? r[ix[2]] ?? null : null;
+      if (ix[3] >= 0 && r[ix[3]] != null) x[5] = r[ix[3]];
+      x[6] = true;
+    }
+  };
+  if (fine) {
+    const snaps = await list({ prefix: snapPrefix, start: key(snapPrefix, m0), end: key(snapPrefix, to + 1) });
+    const quotes = await list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, m0), end: key(H1_QUOTE_PREFIX, to + 1) });
+    const snapIn = (cols, rows) => {
+      const b = (cols || []).indexOf('bid'), a = (cols || []).indexOf('ask');
+      for (const r of rows || []) { const x = at(r[0]); if (!x) continue; if (b >= 0 && r[b] != null) x[1] = r[b]; if (a >= 0 && r[a] != null) x[2] = r[a]; }
+    };
+    for (const v of snaps.values()) snapIn(v.cols, v.rows);
+    for (const q of quotes.values()) { quoteIn(q.cols, q.rows); addFills(q.fills); }
+    if (live && live.minute != null && live.minute + 60_000 > from) { snapIn(live.cols, live.rows); quoteIn(QUOTE_COLS, live.qrows); addFills(live.fills); }
+  } else {
+    const mins = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, m0), end: key(H1_MIN_PREFIX, to + 1) });
+    const rows = [...mins.values()];
+    if (live && live.minute != null && !mins.has(key(H1_MIN_PREFIX, live.minute))) rows.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length ? { cols: QUOTE_COLS, rows: live.qrows, fills: live.fills || [] } : null));
+    for (const v of rows) {
+      const r = v.row, x = at(r[0]); if (!x) continue;
+      if (r[12] != null) x[0] = r[12];
+      if (r[1] != null) x[1] = r[1];
+      if (r[2] != null) x[2] = r[2];
+      if (r[9] != null) { x[5] = r[9]; x[6] = true; x[3] = r[11] ?? null; x[4] = r[13] ?? null; }
+      addFills(v.fills);
+    }
+  }
+  const ts = [...B.keys()].sort((a, b) => a - b);
+  const out = { from, to, stepMs, fine, t: ts, bid: [], ask: [], centre: [], exit: [], entry: [], position: [] };
+  for (const t of ts) {
+    const r = B.get(t);
+    out.bid.push(r[1]); out.ask.push(r[2]); out.centre.push(r[0]);
+    out.exit.push(r[6] ? r[3] : null); out.entry.push(r[6] ? r[4] : null); out.position.push(r[5]);
+  }
+  fills.sort((a, b) => a[0] - b[0]);
+  out.fills = fills.slice(-2000);
+  out.fillCols = FILL_COLS;
+  return out;
 }
 
 // The tuning screen, from the one-row-per-minute summaries (h1m:) plus the minute not saved yet:
