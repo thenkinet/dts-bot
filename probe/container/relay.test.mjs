@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 const fake = new WebSocketServer({ port: 9101 });
 const paths = [];
 fake.on('connection', (ws, req) => {
@@ -10,7 +11,10 @@ fake.on('connection', (ws, req) => {
   // A burst like Binance's: 50 best bid/ask updates at once, or 5 trades.
   setTimeout(() => { for (let u = 0; u < (e === 'bookTicker' ? 50 : 5); u++) ws.send(JSON.stringify({ e, u, s: 'BTCUSDT', E: Date.now(), b: '1', a: '2', p: '1.5' })); }, 50);
 });
-const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101' }, stdio: 'inherit' });
+// PR #70: a fake Binance REST on port 9102 that records what reaches it.
+const restSeen = [];
+const fakeRest = http.createServer((req, res) => { restSeen.push({ url: req.url, key: req.headers['x-mbx-apikey'] || null }); res.writeHead(200, { 'content-type': 'application/json', 'x-mbx-used-weight-1m': '7' }); res.end(JSON.stringify({ symbol: 'BTCUSDT', openInterest: '81234.5', time: 1 })); }).listen(9102);
+const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101', BINANCE_REST: 'http://127.0.0.1:9102', REST_PER_S: '3' }, stdio: 'inherit' });
 await new Promise((r) => setTimeout(r, 400));
 const got = [];
 const c = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
@@ -36,5 +40,21 @@ const bad = new WebSocket('ws://127.0.0.1:8080/other');
 let badClosed = false; bad.onerror = () => { badClosed = true; }; bad.onclose = () => { badClosed = true; };
 await new Promise((r) => setTimeout(r, 300));
 assert.ok(badClosed, 'only /perp upgrades');
-child.kill(); fake.close();
+// PR #70: REST pass-through: allowed path and query reach Binance, no caller header does; others refused.
+let r = await fetch('http://127.0.0.1:8080/rest/fapi/v1/openInterest?symbol=BTCUSDT', { headers: { 'x-mbx-apikey': 'should-not-pass' } });
+assert.equal(r.status, 200);
+assert.equal((await r.json()).openInterest, '81234.5');
+assert.equal(r.headers.get('x-mbx-used-weight-1m'), '7');
+assert.ok(Number(r.headers.get('x-relay-ms')) >= 0);
+assert.deepEqual(restSeen, [{ url: '/fapi/v1/openInterest?symbol=BTCUSDT', key: null }]);
+assert.equal((await fetch('http://127.0.0.1:8080/rest/fapi/v1/order?symbol=BTCUSDT')).status, 403, 'orders are not on the list');
+assert.equal((await fetch('http://127.0.0.1:8080/rest/fapi/v2/account')).status, 403);
+assert.equal((await fetch('http://127.0.0.1:8080/rest/fapi/v1/openInterest', { method: 'POST' })).status, 405);
+assert.equal(restSeen.length, 1, 'refused calls never reach Binance');
+await new Promise((res) => setTimeout(res, 1000 - (Date.now() % 1000) + 20));   // a fresh second
+const burst = await Promise.all([1, 2, 3, 4].map(() => fetch('http://127.0.0.1:8080/rest/fapi/v1/time').then((x) => x.status)));
+assert.deepEqual(burst.sort(), [200, 200, 200, 429], 'at most REST_PER_S a second');
+const st = await (await fetch('http://127.0.0.1:8080/where')).json();
+assert.equal(st.rest.calls, 4); assert.equal(st.rest.refused, 3); assert.equal(st.rest.limited, 1); assert.equal(st.rest.lastWeight, '7');
+child.kill(); fake.close(); fakeRest.close();
 console.log('relay test passed');

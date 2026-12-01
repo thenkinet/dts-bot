@@ -42,6 +42,7 @@ import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
 import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
+import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
 import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
@@ -937,6 +938,7 @@ const COMMANDS = [
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
   { command: 'flow', description: 'Binance order-flow study: Retail trend follower + maker alarm (paper), e.g. /flow 12h' },
   { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
+  { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -1259,7 +1261,7 @@ export default {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
           await dashboardButton(env, url.origin);                  // PR #63: the Dashboard button next to the message box
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /flow [hours], /dashboard.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /flow [hours], /oi, /dashboard.');
         }
         if (cmd === '/dashboard') {
           // PR #63: the trade dashboard (read-only). Sets the chat's Dashboard button and sends one to tap.
@@ -1294,6 +1296,11 @@ export default {
         if (cmd === '/binance') {
           // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
           await telegram(env, `<pre>${esc(describeBinance(await binanceBoth(env)))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+        }
+        if (cmd === '/oi') {
+          // PR #70, read-only: Binance perp open interest by REST, through the dts-probe container.
+          if (!env.PERP_RELAY) await telegram(env, '/oi needs the PERP_RELAY link to dts-probe (wrangler.toml).');
+          else await telegram(env, `<pre>${esc(describeOi(await openInterest((u, i) => env.PERP_RELAY.fetch(u, i), binanceSymbol(env.MARKET, env.BINANCE_SYMBOL))))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/egress') {
           // Read-only: which country the engine is seen from (normal and Gateway paths), Binance perp, other perps.
