@@ -181,7 +181,7 @@ export function describeReplay(out) {
 export function retailLine(runs) {
   const perDay = (r) => (r.st.counts.placed / Math.max(1e-9, r.minutes)) * 1440;
   const fmt = (x) => (x >= 10_000 ? `${Math.round(x / 1000)}k` : Math.round(x).toLocaleString('en-US'));
-  return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 7].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
+  return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 9].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
 }
 
 // PR #75: today's orders split by outcome and how long positions stayed open.
@@ -209,6 +209,8 @@ export function riskLine(runs) {
 export function replayVariants(env) {
   return [
     { label: 'today', env },
+    { label: 'no flat rule', env: { ...env, QUOTE_FLAT_AFTER_S: '0' } },
+    { label: 'flat, floor 1.5', env: { ...env, QUOTE_FLAT_MIN_HALF_BPS: '1.5' } },
     { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },
     { label: 'exit +6 bp fixed', env: { ...env, QUOTE_HANG_DECAY_S: '0' } },
     { label: 'max skew', env: { ...env, QUOTE_INV_GAIN: '4', QUOTE_INV_WIDEN: '3', QUOTE_INV_TIGHTEN: '0.9', QUOTE_INV_KAPPA: '4' } },

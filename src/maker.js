@@ -77,14 +77,19 @@ export class Maker {
     this.fillMult += (goal - this.fillMult) * (1 - Math.exp(-dt / this.cfg.fillTauMs));
     this.fillAt = t;
     const onWidth = this.cfg.adapt !== 'kappa', onKappa = this.cfg.adapt !== 'width';
-    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position });
-    const kappaMult = onKappa ? 1 / (this.fillMult * this.fillMult) : 1;   // fills at 1/4 of the target: κ x 4
+    // PR #84: flat for QUOTE_FLAT_AFTER_S -> tighten step by step (defaults only; a fill or a position resets it)
+    if (Math.abs(this.oms.position) < this.cfg.lot / 2) { if (this.flatSince == null) this.flatSince = t; } else this.flatSince = null;
+    const flatMs = this.flatSince == null ? 0 : t - this.flatSince;
+    const flat = this.cfg.flatAfterMs > 0 && params.src === 'defaults' ? Math.max(0, Math.min(1, (flatMs - this.cfg.flatAfterMs) / this.cfg.flatRampMs)) : 0;
+    if (flat > 0) this.stats.flatTicks = (this.stats.flatTicks || 0) + 1;
+    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position, flat });
+    const kappaMult = (onKappa ? 1 / (this.fillMult * this.fillMult) : 1) * (flat > 0 ? 1 + 3 * flat : 1);   // flat: κ up to x4 more, within the raised cap   // fills at 1/4 of the target: κ x 4
     this.stats.halfSum += w.halfBps; this.stats.multSum += this.fillMult; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
     this.tidyHangs(t, c.price);
     this.martingale(t, c.price, w);
     const hanging = this.oms.resting().filter((o) => o.role === 'hang' || o.role === 'avg');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
-    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, depthBps: w.depthBps,
+    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, flat, depthBps: w.depthBps,
       noLossEntry: this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px : null, bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
 
@@ -115,7 +120,7 @@ export class Maker {
     this.stats.kSum = (this.stats.kSum || 0) + (book.kappas.BUY + book.kappas.SELL) / 2;
     this.stats.levelTicks++;
     for (const o of book.orders) { const a = this.stats.levelLots[o.side]; a[o.level] = (a[o.level] || 0) + o.size / this.cfg.lot; }
-    this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, kappas: book.kappas, params, block,
+    this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, kappas: book.kappas, params, block, flat, flatMs,
       kept: d.keep.length, cancelled: d.cancel.length, placed: d.place.length };
     return this.last;
   }
@@ -443,6 +448,7 @@ export function describeMaker(st) {
     lines.push(`Params ${L.params.src}: q* ${n(L.params.qstar, 2)}, ω ${n(L.params.omega, 2)}, κ ${n(L.params.kappa, 0)} · lean ${n(L.lean, 2)}`);
     lines.push(`Width: nearest ${n(L.width.halfBps)} bp from centre (set by ${L.width.why}), ladder ${n(L.width.depthBps, 0)} bp deep`);
     if (L.width.side) lines.push(`  bids ${n(L.width.side.BUY)} bp, asks ${n(L.width.side.SELL)} bp (the side that would add to the position sits further)`);
+    if (L.flat > 0) lines.push(`  flat for ${Math.round(L.flatMs / 60_000)} min: quotes tightened ${Math.round(L.flat * 100)}% of the way (fewer fills while flat)`);
     if (L.kappas) lines.push(`  κ bids ${n(L.kappas.BUY)}, asks ${n(L.kappas.SELL)} (high = bunched near the centre; the side that reduces the position is higher)`);
     if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> ${st.cfg.adapt === 'width' ? `width x${n(st.fillMult, 2)} (below 1 = tighter)` : `κ x${n(1 / (st.fillMult * st.fillMult), 2)} (above 1 = bunched nearer)${st.cfg.adapt === 'both' ? `, width x${n(st.fillMult, 2)}` : ''}`}`);
     if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
