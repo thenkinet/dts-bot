@@ -64,7 +64,7 @@ th{color:var(--muted);font-weight:500}
 </style>
 </head><body>
 <div class="wrap">
-  <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="tune">Tuning</button></div>
+  <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="tune">Tuning</button><button data-tab="mon">Monitor</button></div>
   <div id="chartView">
   <div class="bar" id="tfs">
     <button data-tf="1m" class="on">1m</button>
@@ -120,6 +120,24 @@ th{color:var(--muted);font-weight:500}
     <div class="hist"><div><div class="cap" id="h1cap"></div><svg id="h1"></svg></div><div><div class="cap" id="h10cap"></div><svg id="h10"></svg></div></div>
     <h3>Activity per hour</h3>
     <div class="tblwrap"><table id="acts"></table></div>
+  </div>
+  <div id="monView" class="hidden">
+    <div class="bar" id="mwins">
+      <button data-mwin="1">1 h</button><button data-mwin="6" class="on">6 h</button><button data-mwin="24">24 h</button><button data-mwin="168">7 days</button>
+      <span class="sp"></span><span class="when" id="mwhen"></span>
+    </div>
+    <div class="legend">
+      <span><i class="sw" style="border-color:var(--buy)"></i>Paradex best bid</span>
+      <span><i class="sw" style="border-color:var(--sell)"></i>Paradex best ask (Pro book)</span>
+      <span><i class="sw" style="border-color:var(--fair);border-top-width:3px"></i>Exit price (moves when the position changes)</span>
+      <span><i class="sw dash" style="border-color:var(--muted)"></i>Average entry</span>
+      <span style="color:var(--buy)">▲ paper buy</span><span style="color:var(--sell)">▼ paper sell</span><span>● exit fill</span>
+    </div>
+    <div id="monPrice" style="height:44vh;min-height:240px;position:relative"></div>
+    <h3>Position</h3>
+    <p class="sub">Paper position in BTC, same time axis (zoom and scroll move both); dashed lines = MAX_POSITION either way.</p>
+    <div id="monPos" style="height:22vh;min-height:150px;position:relative"></div>
+    <p class="sub" id="mnote"></p>
   </div>
   <div class="note">Times in UTC+1. Read-only. Paper orders only: nothing on this page reaches Paradex. Paper fills assume any trade through our price would have hit us (a rough guide). Paper position and PnL count from the engine's last start; a deploy restarts them. Real fills will show in this same view later. History: 7 days are kept, so 1D shows at most 8 candles. Paper orders and the Tuning numbers are recorded from PR #66 on; each paper order shows on the 1m chart.</div>
 </div>
@@ -518,8 +536,67 @@ th{color:var(--muted);font-weight:500}
       [].forEach.call(document.querySelectorAll('#tabs button'), function (x) { x.classList.toggle('on', x === b); });
       $('chartView').classList.toggle('hidden', tab !== 'chart');
       $('tuneView').classList.toggle('hidden', tab !== 'tune');
-      if (tab === 'tune') loadTune(); else drawOrders();
+      $('monView').classList.toggle('hidden', tab !== 'mon');
+      if (tab === 'tune') loadTune(); else if (tab === 'mon') loadMon(true); else drawOrders();
     };
+  });
+
+  // ---------- PR #77: the Monitor (Thierry): price + exit price above, position below, one time axis ----------
+  var M = { win: 6, charts: null, busy: false, lines: [], sync: false, n: 0 };
+  function makeMonCharts() {
+    var opts = function (showTime) {
+      return { autoSize: true, layout: { background: { color: C('bg') }, textColor: C('muted'), fontSize: 11 },
+        grid: { vertLines: { color: C('grid') }, horzLines: { color: C('grid') } },
+        rightPriceScale: { borderColor: C('line'), minimumWidth: 78 },
+        timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false, visible: showTime, rightOffset: 3, minBarSpacing: 0.05 },   // up to 3,600 points fit the window
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal } };
+    };
+    var a = LightweightCharts.createChart($('monPrice'), opts(false)), b = LightweightCharts.createChart($('monPos'), opts(true));
+    a.applyOptions({ localization: { priceFormatter: function (p) { return p.toFixed(1); } } });
+    M.charts = { a: a, b: b,
+      bid: a.addLineSeries({ color: C('buy'), lineWidth: 1, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'bid' }),
+      ask: a.addLineSeries({ color: C('sell'), lineWidth: 1, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'ask' }),
+      entry: a.addLineSeries({ color: C('muted'), lineWidth: 1, lineStyle: 2, lineType: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
+      exit: a.addLineSeries({ color: C('fair'), lineWidth: 3, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'exit' }),
+      pos: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, title: 'BTC', priceFormat: { type: 'price', precision: 4, minMove: 0.0001 } }) };
+    // The two charts share one axis: the same points in both, and a move in one moves the other.
+    var link = function (from, to) {
+      from.timeScale().subscribeVisibleLogicalRangeChange(function (r) { if (M.sync || !r) return; M.sync = true; to.timeScale().setVisibleLogicalRange(r); M.sync = false; });
+    };
+    link(a, b); link(b, a);
+  }
+  function monMarkers(d) {
+    return (d.fills || []).map(function (f) {
+      var buy = f[1] > 0, exit = f[4] === 1;
+      return { time: toChart(f[0] - (f[0] % d.stepMs)), position: buy ? 'belowBar' : 'aboveBar', color: buy ? C('buy') : C('sell'), shape: exit ? 'circle' : (buy ? 'arrowUp' : 'arrowDown'), size: 1 };
+    }).sort(function (x, y) { return x.time - y.time; });
+  }
+  function drawMon(d, first) {
+    if (!M.charts) makeMonCharts();
+    var c = M.charts, keep = first ? null : c.a.timeScale().getVisibleLogicalRange();
+    var ser = function (v) { return d.t.map(function (t, i) { return v[i] == null ? { time: toChart(t) } : { time: toChart(t), value: v[i] }; }); };
+    c.bid.setData(ser(d.bid)); c.ask.setData(ser(d.ask));
+    c.exit.setData(ser(d.exit)); c.entry.setData(ser(d.entry)); c.pos.setData(ser(d.position));
+    c.bid.setMarkers(monMarkers(d));
+    M.lines.forEach(function (l) { c.pos.removePriceLine(l); });
+    M.lines = d.limit ? [d.limit, -d.limit].map(function (v) { return c.pos.createPriceLine({ price: v, color: C('bad'), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'limit' }); }).concat([c.pos.createPriceLine({ price: 0, color: C('line'), lineWidth: 1, lineStyle: 0, axisLabelVisible: false, title: '' })]) : [];
+    c.pos.applyOptions({ autoscaleInfoProvider: d.limit ? function (orig) { var r = orig(); var m = Math.max(d.limit * 1.15, r ? Math.max(Math.abs(r.priceRange.minValue), Math.abs(r.priceRange.maxValue)) : 0); return { priceRange: { minValue: -m, maxValue: m } }; } : undefined });
+    if (keep && d.t.length === M.n) { c.a.timeScale().setVisibleLogicalRange(keep); }
+    else { c.a.timeScale().fitContent(); c.b.timeScale().fitContent(); }
+    M.n = d.t.length;
+    var withExit = d.exit.some(function (x) { return x != null; });
+    $('mnote').textContent = d.t.length ? (withExit ? '' : 'No exit order in this window (flat the whole time, or before PR #77, when the exit price was not recorded yet).') + (d.stepMs > 1000 ? ' One point per ' + (d.stepMs >= 60000 ? d.stepMs / 60000 + ' min' : d.stepMs / 1000 + ' s') + '.' : '') : 'No recorded data in this window yet.';
+    $('mwhen').textContent = fmt(d.from) + ' → ' + fmt(d.to) + ' (UTC+1)';
+  }
+  function loadMon(first) {
+    if (M.busy) return;
+    M.busy = true;
+    var to = Date.now();
+    api({ view: 'monitor', from: to - M.win * 3600000, to: to }).then(function (d) { drawMon(d, first); msg(''); })
+      .catch(function (e) { msg('Could not load: ' + e.message); }).then(function () { M.busy = false; });
+  }
+  [].forEach.call(document.querySelectorAll('#mwins button'), function (b) {
+    b.onclick = function () { M.win = Number(b.dataset.mwin); [].forEach.call(document.querySelectorAll('#mwins button'), function (x) { x.classList.toggle('on', x === b); }); loadMon(true); };
   });
 
   // ---------- PR #66: the live push, 4 frames a second (250 ms) ----------
@@ -580,6 +657,7 @@ th{color:var(--muted);font-weight:500}
     if (!pushing() || ++sec % 5 === 0) { poll(); pollOrders(); }   // with the push on: every 5 s (panel, checks)
   }, 1000);
   setInterval(function () { if (tab === 'tune') loadTune(); }, 15000);
+  setInterval(function () { if (tab === 'mon') loadMon(false); }, 10000);
 })();
 </script>
 </body></html>`;

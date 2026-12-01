@@ -123,7 +123,7 @@ await t('minute summary and backfill: older minutes get their summary, a few per
   st.m.set(key(H1_QUOTE_PREFIX, m - 7 * 60_000), { cols: ['t', 'qBid', 'qAsk', 'position', 'pnl'], rows: [[m - 7 * 60_000, 95, 105, 0.0002, 0.5]], fills: [[m - 7 * 60_000 + 1, 1, 95, 0.0002, 0]] });
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 3);
   const s7 = st.m.get(key(H1_MIN_PREFIX, m - 7 * 60_000));
-  assert.deepEqual(s7.row, [m - 7 * 60_000, 101, 102, 106, 98, 107, 106, 95, 105, 0.0002, 0.5]);
+  assert.deepEqual(s7.row, [m - 7 * 60_000, 101, 102, 106, 98, 107, 106, 95, 105, 0.0002, 0.5, null, null, null], 'rows before PR #77: no exit, centre, entry');
   assert.equal(s7.fills.length, 1);
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 2);
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 0);
@@ -150,9 +150,36 @@ await t('Observer: one paper-quote row a second and the paper fills, saved with 
 
 await t('quoteRow: nearest paper bid and ask, position and PnL from the shadow maker', () => {
   const maker = { oms: { resting: () => [{ side: 'BUY', price: 99 }, { side: 'BUY', price: 98 }, { side: 'SELL', price: 102 }], position: 0.0002, pnl: (px) => px * 0 + 1.5 }, stats: { lastPx: 100, pnlStart: 0.5 } };
-  assert.deepEqual(quoteRow(maker, 5), [5, 99, 102, 0.0002, 1, null]);
+  assert.deepEqual(quoteRow(maker, 5), [5, 99, 102, 0.0002, 1, null, null, null, null]);
+  // PR #77: the exit's price (size-weighted), our centre and the average entry
+  const mk2 = { ...maker, oms: { ...maker.oms, resting: () => [{ side: 'SELL', price: 102, role: 'hang', remaining: 0.0002 }, { side: 'SELL', price: 105, role: 'hang', remaining: 0.0004 }] },
+    last: { quoting: true, centre: { price: 100.123 } }, entry: { qty: 0.0006, px: 99.5 } };
+  assert.deepEqual(quoteRow(mk2, 5).slice(6), [104, 100.12, 99.5]);
   assert.deepEqual(dashboardEntries(0, [], [], [], 100), {}, 'nothing to save, nothing saved');
-  assert.equal(minuteSummary(0, null, null).row.length, 11);
+  assert.equal(minuteSummary(0, null, null).row.length, 14);
+});
+
+await t('PR #77 monitor: Pro best bid and ask, exit price, average entry and position on one time axis', async () => {
+  const { readMonitor, QUOTE_COLS } = await import('../src/dashboard.js');
+  const st = fakeStorage(), m = 1_800_000_000_000 - (1_800_000_000_000 % 60_000);
+  st.m.set(key('h1s:', m), { cols: SNAPSHOT_COLS, rows: [row(m, 100, 99, 101), row(m + 1500, 100, 98, 102)] });
+  st.m.set(key(H1_QUOTE_PREFIX, m), { cols: QUOTE_COLS, rows: [[m, 98, 102, 0, 0, 1, null, 100, null], [m + 1000, 98, 102, 0.0002, 0, 1, 101.5, 100, 99]], fills: [[m + 900, 1, 99, 0.0002, 0, 100, 0]] });
+  const d = await readMonitor({ list: st.list, snapPrefix: 'h1s:', from: m, to: m + 59_000 });
+  assert.equal(d.stepMs, 1000);
+  assert.deepEqual(d.t, [m, m + 1000]);
+  assert.deepEqual(d.position, [0, 0.0002]);
+  assert.deepEqual(d.exit, [null, 101.5], 'no exit while flat; the exit once a position is open');
+  assert.deepEqual(d.entry, [null, 99]);
+  assert.deepEqual([d.bid, d.ask], [[100, 100], [101, 101]], 'Paradex Pro best bid and ask');
+  assert.equal(d.fills.length, 1);
+  // beyond 2 h: the minute summaries (exit, entry from PR #77 on)
+  const s2 = fakeStorage();
+  s2.m.set(key(H1_MIN_PREFIX, m), { row: [m, 99, 101, 100, 100, 100, 100, 98, 102, 0.0002, 0, 101.5, 100, 99], fills: [] });
+  s2.m.set(key(H1_MIN_PREFIX, m + 60_000), { row: [m + 60_000, 99, 101, 100, 100, 100, 100, 98, 102, 0, 0, null, 100, null], fills: [] });
+  const w = await readMonitor({ list: s2.list, snapPrefix: 'h1s:', from: m - 3 * 3_600_000, to: m + 120_000 });
+  assert.equal(w.stepMs, 60_000);
+  assert.deepEqual([w.bid[0], w.ask[0], w.exit[0], w.entry[0], w.position[0]], [99, 101, 101.5, 99, 0.0002]);
+  assert.deepEqual([w.exit[1], w.position[1]], [null, 0]);
 });
 
 // ---------- PR #66: tuning views ----------
