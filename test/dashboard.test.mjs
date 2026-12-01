@@ -282,6 +282,12 @@ await t('PR #82 Monitor: last trade candles, entry line, × at exit hits, nothin
   assert.deepEqual([f.last, f.exit, f.entry, f.position], [99.5, 102, 100, 0.0002]);
 });
 
+await t('PR #86 Monitor: paper orders as dots sized by relative size, and the view follows new bars at the live edge', () => {
+  assert.match(DASHBOARD_HTML, /rel <= 1 \/ 3 \? 1\.6 : rel <= 2 \/ 3 \? 2\.6 : 3\.8/);
+  assert.match(DASHBOARD_HTML, /keep\.to >= M\.n - 1/);
+  assert.match(DASHBOARD_HTML, /tab === 'mon' && M\.charts \? M\.charts\.a : chart/);
+});
+
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
   assert.match(DASHBOARD_HTML, /}, 1000\);/);
   assert.match(DASHBOARD_HTML, /data-tab="tune"/);

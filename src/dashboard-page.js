@@ -99,6 +99,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       <span><i class="sw dash" style="border-color:var(--text)"></i>entry</span>
       <span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>exit of a long</span><span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>exit of a short</span>
       <span><b style="color:var(--sell)">×</b><b style="color:var(--buy)">×</b> exit hit</span>
+      <span><b style="color:var(--buy)">•</b><b style="color:var(--sell)">•</b> paper orders (1m)</span>
       <span>below: distance to the exit, %</span>
     </div>
   </div>
@@ -132,7 +133,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
     <h3>Monitor</h3>
-    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). × = an exit hit, at its price inside its bar. Below: how far the last trade price still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
+    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). × = an exit hit, at its price inside its bar. On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Below: how far the last trade price still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
     <h3>Stats</h3>
     <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
     <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
@@ -418,13 +419,13 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     $('onote').textContent = on && O.truncated ? '(newest 30,000 orders)' : '';
   }
   // Time (ms) -> x on the chart, inside its minute bar.
-  function xOf(ms) {
+  function xOf(ms, tsc) {
     var d = state.data, t = d && d.t;
     if (!t || !t.length) return null;
     var lo = 0, hi = t.length - 1;
     if (ms < t[0]) lo = 0; else { while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (t[mid] <= ms) lo = mid; else hi = mid - 1; } }
     // The library places whole bars only: interpolate between this bar's centre and the next one's.
-    var ts = chart.timeScale(), x0 = ts.logicalToCoordinate(lo), x1 = ts.logicalToCoordinate(lo + 1);
+    var ts = tsc || chart.timeScale(), x0 = ts.logicalToCoordinate(lo), x1 = ts.logicalToCoordinate(lo + 1);
     if (x0 == null || x1 == null) return null;
     return x0 + (x1 - x0) * ((ms - t[lo]) / d.bar - 0.5);
   }
@@ -468,7 +469,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   }
   // The orders of the bars in view (at most 2 h), read again when the view moves; the newest every second.
   function visibleSpan() {
-    var d = state.data, r = chart.timeScale().getVisibleLogicalRange();
+    // PR #86: the Monitor has its own view (same bars): read the orders of the bars it shows
+    var d = state.data, r = (tab === 'mon' && M.charts ? M.charts.a : chart).timeScale().getVisibleLogicalRange();
     if (!d || !d.t.length || !r) return null;
     var a = Math.max(0, Math.floor(r.from)), b = Math.min(d.t.length - 1, Math.ceil(r.to));
     var to = b >= d.t.length - 1 ? Date.now() : d.t[b] + d.bar;
@@ -482,19 +484,19 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     O.busy = true;
     api({ view: 'orders', from: v.from, to: v.to }).then(function (j) {
       O.list = j.orders || []; O.fills = j.fills || []; O.lot = j.lot; O.from = j.from; O.to = j.to; O.truncated = !!j.truncated;
-      orderLegend(); drawOrders();
+      orderLegend(); drawOrders(); hitsSoon();
     }).catch(function () {}).then(function () { O.busy = false; });
   }
   function loadOrdersSoon() { clearTimeout(O.timer); O.timer = setTimeout(loadOrders, 300); }
   // Live: the last 2 minutes again (orders that ended, the ones resting now, new fills).
   function pollOrders() {
-    if (state.tf !== '1m' || !state.live || O.busy || O.from == null || tab !== 'chart') return;
+    if (state.tf !== '1m' || !state.live || O.busy || O.from == null || (tab !== 'chart' && tab !== 'mon')) return;
     var from = Date.now() - 120000;
     O.busy = true;
     api({ view: 'orders', from: from, to: Date.now() }).then(function (j) {
       O.list = O.list.filter(function (o) { return o[1] != null && o[1] < from; }).concat(j.orders || []);
       O.fills = O.fills.filter(function (f) { return f[0] < from; }).concat(j.fills || []);
-      O.to = j.to; drawOrders();
+      O.to = j.to; drawOrders(); hitsSoon();
     }).catch(function () {}).then(function () { O.busy = false; });
   }
   chart.timeScale().subscribeVisibleLogicalRangeChange(function () { drawOrders(); loadOrdersSoon(); });
@@ -607,7 +609,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       from.timeScale().subscribeVisibleLogicalRangeChange(function (r) { if (M.sync || !r) return; M.sync = true; to.timeScale().setVisibleLogicalRange(r); M.sync = false; });
     };
     link(a, b); link(b, a);
-    a.timeScale().subscribeVisibleLogicalRangeChange(function () { hitsSoon(); });
+    a.timeScale().subscribeVisibleLogicalRangeChange(function () { hitsSoon(); if (tab === 'mon') loadOrdersSoon(); });
     new ResizeObserver(function () { hitsSoon(); }).observe($('monPrice'));
   }
   // The chart rescales its price axis on its next frame: draw the × after it.
@@ -620,6 +622,21 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px';
     var g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
     var right = w - c.a.priceScale('right').width();
+    // PR #86 (Thierry): each paper order as a dot where and when it was placed (1m only), size small / medium / large
+    // relative to the largest order in view; light, resting ones stronger; hollow = an exit order.
+    if (state.tf === '1m' && O.list.length) {
+      var ts = c.a.timeScale(), big = 0, now = Date.now();
+      O.list.forEach(function (o) { if (o[4] > big) big = o[4]; });
+      O.list.forEach(function (o) {
+        var x = xOf(o[0], ts), y = c.candles.priceToCoordinate(o[3]);
+        if (x == null || y == null || x < 0 || x > right || y < 0 || y > h) return;
+        var rel = big ? o[4] / big : 1, rad = rel <= 1 / 3 ? 1.6 : rel <= 2 / 3 ? 2.6 : 3.8, col = o[2] > 0 ? C('buy') : C('sell');
+        g.globalAlpha = o[1] == null ? 0.9 : 0.35;
+        g.beginPath(); g.arc(x, y, rad, 0, 2 * Math.PI);
+        if (o[6] === 1) { g.strokeStyle = col; g.lineWidth = 1.2; g.stroke(); } else { g.fillStyle = col; g.fill(); }
+      });
+      g.globalAlpha = 1;
+    }
     (M.hits || []).forEach(function (f) {
       var x = c.a.timeScale().timeToCoordinate(toChart(barStart(f[0], M.bar))), y = c.candles.priceToCoordinate(f[2]);
       if (x == null || y == null || x > right) return;
@@ -648,6 +665,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   // PR #82: the live push moves the last bar of the Monitor too (4 times a second), not only the 5 s poll.
   function monLive(d, j) {
     if (!M.charts || tab !== 'mon') return;
+    M.n = d.t.length;   // the chart follows a new bar itself here (drawMon must not shift again)
     var c = M.charts, r = monRow(d, j), t = toChart(d.t[j]), v = function (a) { return a[j] == null ? { time: t } : { time: t, value: a[j] }; };
     try { c.candles.update(lcandle(d, j)); c.bid.update(v(d.bid)); c.ask.update(v(d.ask)); c.exit.update(exitPt(r)); c.entry.update(entryPt(r)); c.gap.update(gapPt(r)); } catch (e) {}
     hitsSoon();
@@ -670,6 +688,9 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   function drawMon(d, first) {
     if (!M.charts) makeMonCharts();
     var c = M.charts, keep = first ? null : c.a.timeScale().getVisibleLogicalRange(), R = monRows(d);
+    // PR #86: at the live edge, follow the new bars (the view used to stay on the old bars: the chart looked frozen)
+    if (keep && M.n != null && d.t.length > M.n && keep.to >= M.n - 1) keep = { from: keep.from + d.t.length - M.n, to: keep.to + d.t.length - M.n };
+    M.n = d.t.length;
     var ser = function (v) { return d.t.map(function (t, i) { return v[i] == null ? { time: toChart(t) } : { time: toChart(t), value: v[i] }; }); };
     c.candles.setData(d.t.map(function (_, i) { return lcandle(d, i); }));
     c.bid.setData(ser(d.bid)); c.ask.setData(ser(d.ask));
@@ -751,7 +772,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   setInterval(function () {
     if (tab !== 'chart' && tab !== 'mon') return;
     pushBadge();
-    if (!pushing() || ++sec % 5 === 0) { poll(); if (tab === 'chart') pollOrders(); }   // with the push on: every 5 s (panel, checks)
+    if (!pushing() || ++sec % 5 === 0) { poll(); pollOrders(); }   // with the push on: every 5 s (panel, checks)
   }, 1000);
   setInterval(function () { if (state.live) loadPerf(); }, 15000);   // the top numbers and Stats, every tab
 })();
