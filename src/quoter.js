@@ -69,7 +69,15 @@ export function quoteConfig(env = {}) {
     cooldownMs: Math.max(0, num(env.QUOTE_COOLDOWN_MS, 1000)),    // and keep it pulled this long
     hangEdgeBps: Math.max(0, num(env.QUOTE_HANG_EDGE_BPS, 0)),    // exit = the paired quote's price (2 x half past the fill) + this
     hangMaxMs: Math.max(1000, num(env.QUOTE_HANG_MAX_S, 300) * 1000),
-    hangMaxBps: Math.max(1, num(env.QUOTE_HANG_MAX_BPS, 30)),     // an exit further than this from the centre is dropped
+    hangMaxBps: Math.max(1, num(env.QUOTE_HANG_MAX_BPS, 30)),
+    // PR #76: an exit moves toward its entry as it ages, reaching entry - QUOTE_HANG_LOSS_BPS (a small accepted loss)
+    // after QUOTE_HANG_DECAY_S; always passive (never nearer the centre than the absolute floor). 0 = fixed, as before.
+    hangDecayMs: Math.max(0, num(env.QUOTE_HANG_DECAY_S, 0)) * 1000,
+    // PR #76 (Thierry): "average" = ONE exit for the whole position at its average entry + QUOTE_EXIT_BPS, redone every
+    // time the position changes, ageing toward breakeven from that change; "per-fill" = one exit per fill (as before).
+    exitMode: env.QUOTE_EXIT_MODE === 'average' ? 'average' : 'per-fill',
+    exitBps: Math.max(0, num(env.QUOTE_EXIT_BPS, 6)),
+    hangLossBps: Math.max(0, num(env.QUOTE_HANG_LOSS_BPS, 0)),     // an exit further than this from the centre is dropped
     hangFastCancel: env.QUOTE_HANG_FAST_CANCEL === 'on',          // "on" = a fast cancel pulls exits too (default: exits stay)
     // PR #73: width adapts to the fill rate (defaults only) and to inventory (always). 0 turns each off.
     fillTargetPerH: Math.max(0, num(env.QUOTE_FILL_TARGET_PER_H, 3)),   // paper fills per hour we aim for
@@ -81,7 +89,10 @@ export function quoteConfig(env = {}) {
     // PR #73: what the fill rate moves: "kappa" (Thierry's choice: few fills -> κ up, volume bunched near the
     // centre; many -> κ down, spread out), "width" (the nearest distance) or "both".
     adapt: ['kappa', 'width', 'both'].includes(env.QUOTE_ADAPT) ? env.QUOTE_ADAPT : 'kappa',
-    invKappa: Math.max(0, num(env.QUOTE_INV_KAPPA, 0)),            // inventory: κ x (1 + this x |x|) on the reducing side, / on the adding side
+    invKappa: Math.max(0, num(env.QUOTE_INV_KAPPA, 0)),
+    // PR #76: the fill rate and inventory may push κ up to this, no further (a signal's own κ is never cut), so the
+    // beta shape still spreads over the levels instead of piling everything on the nearest one.
+    kappaAdaptMax: clamp(num(env.QUOTE_KAPPA_ADAPT_MAX, 50), 1, 50),            // inventory: κ x (1 + this x |x|) on the reducing side, / on the adding side
     invTighten: clamp(num(env.QUOTE_INV_TIGHTEN, 0), 0, 0.9),          // the side that reduces the position comes this much closer at full size
     // PR #73: slower re-quoting. A ladder order younger than QUOTE_MIN_REST_S stays while it is within
     // QUOTE_REQUOTE_MAX_BPS of its target and not nearer the centre than the absolute floor. Fast cancel still pulls it.
@@ -249,7 +260,7 @@ export function quoteBook(cfg, s) {
   const inv = 1 + (cfg.invKappa ?? 0) * Math.min(1, Math.abs(x));
   const kOf = (side) => {
     const reduces = (side === 'SELL' && x > 0) || (side === 'BUY' && x < 0), adds = (side === 'BUY' && x > 0) || (side === 'SELL' && x < 0);
-    const k = p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1);
+    const k = Math.min(p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1), Math.max(p.kappa, cfg.kappaAdaptMax ?? 50));
     return Math.round(clamp(k, CONTRACT.kappa.min, CONTRACT.kappa.max) * 10) / 10;
   };
   const kappas = { BUY: kOf('BUY'), SELL: kOf('SELL') };

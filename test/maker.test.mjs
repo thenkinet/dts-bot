@@ -311,7 +311,7 @@ await t('Replay of exported rows: the /h1/export CSV runs through the same loop'
   const r = runSession(fromCsv(csv, trades));
   assert.ok(r.st.stats.quoting > 500, `quoted ${r.st.stats.quoting} ticks`);
   assert.ok(r.st.counts.fills > 0);
-  assert.ok(Math.abs(r.st.position) <= 0.0004 + 1e-12);
+  assert.ok(Math.abs(r.st.position) <= WR_MAX + 1e-12);
 });
 
 await t('Replayed 30-minute session: within limits, fast cancel avoids picked-off fills', () => {
@@ -428,7 +428,7 @@ await t('PR #73 κ: the fill rate moves κ (few fills -> bunched near), inventor
 });
 
 await t('PR #73 κ mode in the Maker: few fills raise κ, the width stays; /quotes says so', () => {
-  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_ADAPT: 'kappa', QUOTE_FILL_TARGET_PER_H: '30', QUOTE_INV_KAPPA: '0' });
+  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_ADAPT: 'kappa', QUOTE_FILL_TARGET_PER_H: '30', QUOTE_INV_KAPPA: '0', QUOTE_KAPPA_ADAPT_MAX: '50' });
   assert.ok(few.st.avgKappa > 8, `κ up when fills are below target (${few.st.avgKappa})`);
   const fixed = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_ADAPT: 'kappa', QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_KAPPA: '0' });
   near(few.st.avgHalfBps, fixed.st.avgHalfBps, 0.3, 'width not moved by the fill rate in κ mode');
@@ -496,7 +496,7 @@ await t('PR #74 martingale: no room under MAX_POSITION -> nothing placed; off wh
   assert.ok(r1.st.stats.maxDrawdown >= 0);
   assert.equal(quoteConfig({ ...ENV, QUOTE_MARTI_LEVELS: '5' }).martiLevels, 2, 'at most 2 levels');
   const { riskLine } = await import('../src/replay-quotes.js');
-  assert.match(riskLine([{ label: 'today', ...r1 }, { label: 'no martingale', ...r0 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
+  assert.match(riskLine([{ label: 'today', ...r0 }, { label: 'martingale on', ...r1 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
 });
 
 await t('PR #75 order counts: placed, filled, cancelled for a new cycle, for toxic flow, for a closed gate', () => {
@@ -559,11 +559,80 @@ await t('PR #75 dashboard: live settings and counters in the side panel', async 
   const r = runSession(synthetic({ minutes: 20, tradeRate: 0.3 }), {});
   const L = livePanel(null, { status: () => r.st });
   assert.ok(L.paper.track && L.paper.track.orders.placed > 0);
-  assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti && L.paper.marti.levels >= 1);
+  assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti); assert.equal(L.paper.marti.levels, 0, 'martingale off by default (PR #76)');
   assert.ok(L.paper.now == null || (L.paper.now.kappas && L.paper.now.width));
   for (const k of ['Quotes now', 'Position limit', 'Martingale', 'Orders (paper)', 'Positions closed', 'Lots per level']) assert.ok(DASHBOARD_HTML.includes(k), k);
   const { trackLine } = await import('../src/replay-quotes.js');
   assert.match(trackLine(r), /placed \d+, filled \d+, cancelled \d+ new cycle \+ \d+ toxic flow/);
+});
+
+await t('PR #76 κ cap: fill rate and inventory push κ up to QUOTE_KAPPA_ADAPT_MAX only; a signal keeps its own κ', () => {
+  const c = quoteConfig({ ...ENV, QUOTE_MODE_BASE: '0', QUOTE_INV_KAPPA: '4', QUOTE_KAPPA_ADAPT_MAX: '8' });
+  const base = { centre: 100_000, halfBps: 4, depthBps: 10, bestBid: 99_900, bestAsk: 100_100, hanging: [], inflight: [], block: { BUY: false, SELL: false } };
+  assert.deepEqual(quoteBook(c, { ...base, position: 0, kappaMult: 4, params: contractParams(null) }).kappas, { BUY: 8, SELL: 8 }, '5 x 4 = 20 -> 8');
+  const long = quoteBook(c, { ...base, position: 0.0004, kappaMult: 1, params: contractParams(null) }).kappas;
+  assert.equal(long.SELL, 8, 'reducing side x5 -> capped'); assert.equal(long.BUY, 1, 'adding side spreads out');
+  const sig = quoteBook(c, { ...base, position: 0, kappaMult: 1, params: { ...contractParams(null), kappa: 20 } }).kappas;
+  assert.deepEqual(sig, { BUY: 20, SELL: 20 }, 'a signal sending κ 20 is not cut');
+  const lots = profileLots({ levels: 5, mode: 0, kappa: 8, lots: 10 });
+  assert.ok(lots[0] < 10 && lots[1] > 0, `κ 8 still spreads over levels: ${lots}`);
+});
+
+await t('PR #76 exits: move toward the entry as they age, then a small loss; always passive; shrink instead of dropping', () => {
+  const env = { ...ENV, QUOTE_HANG_DECAY_S: '600', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_MAX_S: '1800', QUOTE_FILL_TARGET_PER_H: '0', QUOTE_SPREAD_MULT: '0' };
+  let px = 100_000, clock = 0;
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(quoteConfig(env), { market, oms, now: () => clock });
+  const meta = { entry: 100_000, at: 0, startBps: 6 };
+  near(mk.exitPrice(meta, 'SELL', 0, 99_000), 100_060, 0.11, 'starts at the paired quote');
+  near(mk.exitPrice(meta, 'SELL', 300_000, 99_000), 100_020, 0.11, 'half way: (6 - 8 x 0.5) = 2 bp');
+  near(mk.exitPrice(meta, 'SELL', 600_000, 99_000), 99_980, 0.11, 'after 10 min: entry - 2 bp');
+  near(mk.exitPrice(meta, 'SELL', 600_000, 99_990), 100_005, 0.11, 'never nearer the centre than 1.5 bp (passive)');
+  near(mk.exitPrice(meta, 'BUY', 600_000, 101_000), 100_020, 0.11, 'a short position: mirrored');
+  mk.tick(0);
+  const bid = Math.max(...oms.resting().filter((o) => o.side === 'BUY').map((o) => o.price));
+  oms.onTrade({ at: 100, px: bid, sz: 0.0002, side: 'SELL' });
+  const first = oms.resting().find((o) => o.role === 'hang');
+  px = first.meta.entry;                                   // price back at the entry
+  for (clock = 200; clock <= 400_000; clock += 100) mk.tick(clock);
+  const now = oms.resting().find((o) => o.role === 'hang');
+  assert.ok(now && now.price < first.price, `the exit moved closer: ${first.price} -> ${now?.price}`);
+  const sells = [...oms.resting(), ...oms.inflight(clock)].filter((o) => o.side === 'SELL' && o.role === 'hang').reduce((a, o) => a + o.remaining, 0);
+  assert.ok(sells <= oms.position + 1e-12, 'exits never more than the position, even while being moved');
+  assert.ok(mk.stats.hangsMoved > 0); assert.match(describeMaker(mk.status(clock)), /moved closer or resized \d+/);
+});
+
+await t('PR #76 average exit (Thierry): one exit for the whole position at average entry + 6 bp, redone when the position changes, ageing to breakeven', () => {
+  const env = { ...ENV, MAX_POSITION: '0.002', QUOTE_EXIT_MODE: 'average', QUOTE_EXIT_BPS: '6', QUOTE_HANG_DECAY_S: '600', QUOTE_HANG_LOSS_BPS: '2',
+    QUOTE_FILL_TARGET_PER_H: '0', QUOTE_SPREAD_MULT: '0' };
+  let px = 100_000, clock = 0;
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(quoteConfig(env), { market, oms, now: () => clock });
+  const exits = () => oms.resting().filter((o) => o.role === 'hang');
+  mk.tick(0);
+  oms.onTrade({ at: 50, px: 99_000, sz: 0.0004, side: 'SELL' });             // long from the bids
+  for (clock = 100; clock <= 300; clock += 100) mk.tick(clock);
+  assert.equal(exits().length, 1, 'one exit');
+  const e1 = mk.entry.px;
+  assert.equal(exits()[0].size, oms.position, 'for the whole position');
+  near(exits()[0].price, Math.ceil(Math.max(e1 * 1.0006, px * 1.00015) * 10) / 10, 0.11, 'average entry + 6 bp');
+  oms.onTrade({ at: clock, px: 98_000, sz: 0.0002, side: 'SELL' });           // the position grows
+  for (clock += 100; clock <= 1_000; clock += 100) mk.tick(clock);
+  assert.equal(exits().length, 1); assert.equal(exits()[0].size, oms.position, 'updated to the new size');
+  near(exits()[0].price, Math.ceil(Math.max(mk.entry.px * 1.0006, px * 1.00015) * 10) / 10, 0.11, 'and the new average (still passive: 1.5 bp from the centre at least)');
+  const fresh = exits()[0].price;
+  px = mk.entry.px;
+  for (; clock <= 700_000; clock += 100) {
+    mk.tick(clock);
+    const sells = [...oms.resting(), ...oms.inflight(clock)].filter((o) => o.side === 'SELL' && o.role === 'hang').reduce((a, o) => a + o.remaining, 0);
+    assert.ok(sells <= oms.position + 1e-12, 'never more exit than position');
+    if (oms.position <= 1e-12) break;
+  }
+  if (oms.position > 1e-12) assert.ok(exits()[0].price < fresh, 'aged toward breakeven');
+  oms.onTrade({ at: clock, px: exits()[0]?.price ?? px, sz: 1, side: 'BUY' });
+  assert.ok(mk.stats.cycles.byExit >= 1 || oms.position <= 1e-12, 'closed by the exit');
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
