@@ -674,5 +674,39 @@ await t('PR #79 martingale: on drawdown, or after QUOTE_MARTI_TIME_S with the pr
   assert.ok(tries.martiPlaced <= 10, `at most one try per minute (${tries.martiPlaced} in 10 min)`);
 });
 
+await t('PR #84 flat rule: after QUOTE_FLAT_AFTER_S flat, width x0.6 and floor 1 bp (never inside the 1 s move), κ cap 20', () => {
+  const c = quoteConfig({ ...ENV, QUOTE_FLAT_AFTER_S: '300', QUOTE_FLAT_RAMP_S: '600', QUOTE_FLAT_MULT: '0.6', QUOTE_FLAT_MIN_HALF_BPS: '1', QUOTE_FLAT_KAPPA_MAX: '20', QUOTE_KAPPA_ADAPT_MAX: '8' });
+  const base = widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10 });
+  const full = widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10, flat: 1 });
+  assert.ok(full.halfBps < base.halfBps, `flat tightens (${base.halfBps} -> ${full.halfBps})`);
+  assert.ok(full.halfBps >= 1 - 1e-9, 'never below the flat floor');
+  const half = widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10, flat: 0.5 });
+  assert.ok(half.halfBps <= base.halfBps && half.halfBps >= full.halfBps, 'step by step');
+  const vol = widths(c, { sigma1sBps: 8, apiSpreadBps: 10, flat: 1 });
+  assert.ok(vol.halfBps >= widths(c, { sigma1sBps: 8, apiSpreadBps: 10 }).parts.vol - 1e-9, 'never inside the 1 s move');
+  assert.equal(widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10, flat: 0 }).halfBps, base.halfBps, 'flat 0: unchanged');
+
+  // in the engine: flat for 5 min, then the ramp; only on defaults; a position resets it
+  let clock = 0, px = 100_000;
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(c, { market, oms, now: () => clock });
+  mk.tick(0);
+  for (clock = 1000; clock <= 299_000; clock += 1000) mk.tick(clock);
+  assert.equal(mk.last.flat, 0, 'not yet: flat under 5 min');
+  for (; clock <= 600_000; clock += 1000) mk.tick(clock);
+  assert.ok(mk.last.flat > 0.4 && mk.last.flat < 0.6, `half way after 10 min (${mk.last.flat})`);
+  for (; clock <= 920_000; clock += 1000) mk.tick(clock);
+  assert.equal(mk.last.flat, 1, 'full after 15 min');
+  assert.ok(Math.max(...Object.values(mk.last.kappas || {}).map(Number).filter(Number.isFinite), 0) <= 20 + 1e-9, 'κ within the raised cap');
+  assert.match(describeMaker(mk.status()), /flat for 15 min: quotes tightened 100%/);
+  oms.onTrade({ at: clock, px: 90_000, sz: 0.0004, side: 'SELL' });
+  clock += 1000; mk.tick(clock);
+  assert.equal(mk.last.flat, 0, 'a fill (position) resets it');
+  const off = new Maker(quoteConfig({ ...ENV, QUOTE_FLAT_AFTER_S: '0' }), { market, oms: new PaperOms({ now: () => clock }), now: () => clock });
+  for (let k = 0; k < 1_000; k++) off.tick(clock + k * 1000);
+  assert.equal(off.last.flat, 0, 'QUOTE_FLAT_AFTER_S 0: off');
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');

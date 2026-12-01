@@ -95,7 +95,15 @@ export function quoteConfig(env = {}) {
     invKappa: Math.max(0, num(env.QUOTE_INV_KAPPA, 0)),
     // PR #76: the fill rate and inventory may push κ up to this, no further (a signal's own κ is never cut), so the
     // beta shape still spreads over the levels instead of piling everything on the nearest one.
-    kappaAdaptMax: clamp(num(env.QUOTE_KAPPA_ADAPT_MAX, 50), 1, 50),            // inventory: κ x (1 + this x |x|) on the reducing side, / on the adding side
+    kappaAdaptMax: clamp(num(env.QUOTE_KAPPA_ADAPT_MAX, 50), 1, 50),
+    // PR #84 (Thierry): the position should not stay flat long. Flat for QUOTE_FLAT_AFTER_S -> over QUOTE_FLAT_RAMP_S the
+    // width goes down to QUOTE_FLAT_MULT x, the floor down to QUOTE_FLAT_MIN_HALF_BPS (never inside the 1 s move) and
+    // the κ cap up to QUOTE_FLAT_KAPPA_MAX (volume bunched near the price). A fill resets it. 0 = off.
+    flatAfterMs: Math.max(0, num(env.QUOTE_FLAT_AFTER_S, 0)) * 1000,
+    flatRampMs: Math.max(1, num(env.QUOTE_FLAT_RAMP_S, 600)) * 1000,
+    flatMult: clamp(num(env.QUOTE_FLAT_MULT, 0.6), 0.1, 1),
+    flatMinHalfBps: Math.max(0.5, num(env.QUOTE_FLAT_MIN_HALF_BPS, 1)),
+    flatKappaMax: clamp(num(env.QUOTE_FLAT_KAPPA_MAX, 20), 1, 50),            // inventory: κ x (1 + this x |x|) on the reducing side, / on the adding side
     invTighten: clamp(num(env.QUOTE_INV_TIGHTEN, 0), 0, 0.9),          // the side that reduces the position comes this much closer at full size
     // PR #73: slower re-quoting. A ladder order younger than QUOTE_MIN_REST_S stays while it is within
     // QUOTE_REQUOTE_MAX_BPS of its target and not nearer the centre than the absolute floor. Fast cancel still pulls it.
@@ -165,7 +173,7 @@ export class Volatility {
 // never takes the nearest level inside the expected 1-second move (vol) or below QUOTE_ABS_MIN_HALF_BPS.
 // position (PR #73): the side that would add to the position is pushed out by (1 + invWiden x |x|); the
 // side that reduces it stays where it is. The CRO's widen applies last and only widens.
-export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1, position = 0 }) {
+export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1, position = 0, flat = 0 }) {
   const parts = {
     floor: cfg.minHalfBps,
     vol: sigma1sBps != null ? cfg.volMult * sigma1sBps * Math.sqrt(cfg.volHorizonS) : 0,
@@ -173,10 +181,13 @@ export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1,
   };
   let why = Object.entries(parts).sort((x, y) => y[1] - x[1])[0][0];
   const base = Math.max(parts.floor, parts.vol, parts.spread);
-  const abs = cfg.absMinHalfBps ?? 0.5;
-  const raw = Math.max(abs, parts.vol, base * fillMult);
+  // PR #84: flat (0..1) lowers the floor toward QUOTE_FLAT_MIN_HALF_BPS and scales the width toward QUOTE_FLAT_MULT
+  const abs0 = cfg.absMinHalfBps ?? 0.5, f = Math.max(0, Math.min(1, flat || 0));
+  const abs = f ? abs0 + (Math.min(abs0, cfg.flatMinHalfBps ?? abs0) - abs0) * f : abs0;
+  const flatMult = f ? 1 + ((cfg.flatMult ?? 1) - 1) * f : 1;
+  const raw = Math.max(abs, parts.vol, base * fillMult * flatMult);
   // The fill rate scales the base; it never goes inside the expected 1 s move nor below the absolute floor.
-  if (fillMult !== 1) why = raw === parts.vol ? 'vol' : raw === abs && base * fillMult < abs ? 'absolute floor' : `${why} x fill rate`;
+  if (fillMult !== 1 || f) why = raw === parts.vol ? 'vol' : raw === abs && base * fillMult * flatMult < abs ? 'absolute floor' : `${why} x ${f ? 'flat' : 'fill rate'}`;
   const half = raw * widen;
   const x = cfg.maxPosition > 0 ? clamp(position / cfg.maxPosition, -1, 1) : 0;
   const push = 1 + (cfg.invWiden ?? 0) * Math.abs(x);
@@ -266,7 +277,8 @@ export function quoteBook(cfg, s) {
   const inv = 1 + (cfg.invKappa ?? 0) * Math.min(1, Math.abs(x));
   const kOf = (side) => {
     const reduces = (side === 'SELL' && x > 0) || (side === 'BUY' && x < 0), adds = (side === 'BUY' && x > 0) || (side === 'SELL' && x < 0);
-    const k = Math.min(p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1), Math.max(p.kappa, cfg.kappaAdaptMax ?? 50));
+    const capK = (cfg.kappaAdaptMax ?? 50) + ((cfg.flatKappaMax ?? 50) - (cfg.kappaAdaptMax ?? 50)) * Math.max(0, Math.min(1, s.flat || 0));
+    const k = Math.min(p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1), Math.max(p.kappa, capK));
     return Math.round(clamp(k, CONTRACT.kappa.min, CONTRACT.kappa.max) * 10) / 10;
   };
   const kappas = { BUY: kOf('BUY'), SELL: kOf('SELL') };
