@@ -96,7 +96,7 @@ export function quoteConfig(env = {}) {
     // PR #76: the fill rate and inventory may push κ up to this, no further (a signal's own κ is never cut), so the
     // beta shape still spreads over the levels instead of piling everything on the nearest one.
     kappaAdaptMax: clamp(num(env.QUOTE_KAPPA_ADAPT_MAX, 50), 1, 50),
-    // PR #84 (Thierry): the position should not stay flat long. Flat for QUOTE_FLAT_AFTER_S -> over QUOTE_FLAT_RAMP_S the
+    // PR #85 (Thierry): the position should not stay flat long. Flat for QUOTE_FLAT_AFTER_S -> over QUOTE_FLAT_RAMP_S the
     // width goes down to QUOTE_FLAT_MULT x, the floor down to QUOTE_FLAT_MIN_HALF_BPS (never inside the 1 s move) and
     // the κ cap up to QUOTE_FLAT_KAPPA_MAX (volume bunched near the price). A fill resets it. 0 = off.
     flatAfterMs: Math.max(0, num(env.QUOTE_FLAT_AFTER_S, 0)) * 1000,
@@ -181,7 +181,7 @@ export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1,
   };
   let why = Object.entries(parts).sort((x, y) => y[1] - x[1])[0][0];
   const base = Math.max(parts.floor, parts.vol, parts.spread);
-  // PR #84: flat (0..1) lowers the floor toward QUOTE_FLAT_MIN_HALF_BPS and scales the width toward QUOTE_FLAT_MULT
+  // PR #85: flat (0..1) lowers the floor toward QUOTE_FLAT_MIN_HALF_BPS and scales the width toward QUOTE_FLAT_MULT
   const abs0 = cfg.absMinHalfBps ?? 0.5, f = Math.max(0, Math.min(1, flat || 0));
   const abs = f ? abs0 + (Math.min(abs0, cfg.flatMinHalfBps ?? abs0) - abs0) * f : abs0;
   const flatMult = f ? 1 + ((cfg.flatMult ?? 1) - 1) * f : 1;

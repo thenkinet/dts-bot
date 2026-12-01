@@ -633,7 +633,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     return !d.lc || d.lc[i] == null ? { time: t } : { time: t, open: d.lo[i], high: d.lh[i], low: d.ll[i], close: d.lc[i] };
   }
   function monRow(d, i) {
-      // PR #84: the position, exit and price at the bar's last minute with an exit (xpos, xpx), else at its close
+      // PR #85: the position, exit and price at the bar's last minute with an exit (xpos, xpx), else at its close
       var q = d.xpos && d.xpos[i] != null ? d.xpos[i] : d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
       var mid = d.xpx && d.xpx[i] != null ? d.xpx[i] : d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
       var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit (long), +1 = buy exit (short)
@@ -658,7 +658,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   function monState(last, n) {
     var c = M.charts, open = !!(last && last.open && last.exit != null);
     if (M.open !== open) {
-      M.open = open;   // PR #84: titles off too (the axis kept an empty "exit" / "entry" tag)
+      M.open = open;   // PR #85: titles off too (the axis kept an empty "exit" / "entry" tag)
       c.exit.applyOptions({ lastValueVisible: open, title: open ? 'exit' : '' }); c.gap.applyOptions({ lastValueVisible: open });
       c.entry.applyOptions({ lastValueVisible: open, title: open ? 'entry' : '' });
     }
@@ -731,7 +731,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
         d.ll[j] = Math.min(d.ll[j] == null ? lp : d.ll[j], lp, d.lo[j]);
         d.lc[j] = lp;
       }
-      // PR #84: the bar keeps its last exit when the position closes inside it (the push only adds, never clears)
+      // PR #85: the bar keeps its last exit when the position closes inside it (the push only adds, never clears)
       if ('position' in p && d.pos) { d.pos[j] = p.position; if (p.exit != null) { d.exit[j] = p.exit; d.entry[j] = p.entry; if (d.xpos) { d.xpos[j] = p.position; d.xpx[j] = p.last != null ? p.last : d.lc[j]; } } }
       try { S.fair.update(candle(d, j)); lines.forEach(function (k) { S[k].update(pt(d, k, j)); }); } catch (e) {}
       monLive(d, j);

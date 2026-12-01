@@ -324,7 +324,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
       [['bid', 1], ['ask', 2], ['perp', 4], ['qBid', 7], ['qAsk', 8]].forEach(([k, i]) => { if (r[i] != null) x[k] = r[i]; });
       // PR #78 (Monitor): position, exit price and average entry at the bar's close (exit null = none resting)
       if (r[9] != null) x.pos = r[9];
-      // PR #84: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
+      // PR #85: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
       // position opened and closed inside a 15m/1h bar still shows (it used to vanish when flat at the close).
       if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
       for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);

@@ -77,7 +77,7 @@ export class Maker {
     this.fillMult += (goal - this.fillMult) * (1 - Math.exp(-dt / this.cfg.fillTauMs));
     this.fillAt = t;
     const onWidth = this.cfg.adapt !== 'kappa', onKappa = this.cfg.adapt !== 'width';
-    // PR #84: flat for QUOTE_FLAT_AFTER_S -> tighten step by step (defaults only; a fill or a position resets it)
+    // PR #85: flat for QUOTE_FLAT_AFTER_S -> tighten step by step (defaults only; a fill or a position resets it)
     if (Math.abs(this.oms.position) < this.cfg.lot / 2) { if (this.flatSince == null) this.flatSince = t; } else this.flatSince = null;
     const flatMs = this.flatSince == null ? 0 : t - this.flatSince;
     const flat = this.cfg.flatAfterMs > 0 && params.src === 'defaults' ? Math.max(0, Math.min(1, (flatMs - this.cfg.flatAfterMs) / this.cfg.flatRampMs)) : 0;
