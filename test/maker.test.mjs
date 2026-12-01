@@ -496,7 +496,7 @@ await t('PR #74 martingale: no room under MAX_POSITION -> nothing placed; off wh
   assert.ok(r1.st.stats.maxDrawdown >= 0);
   assert.equal(quoteConfig({ ...ENV, QUOTE_MARTI_LEVELS: '5' }).martiLevels, 2, 'at most 2 levels');
   const { riskLine } = await import('../src/replay-quotes.js');
-  assert.match(riskLine([{ label: 'today', ...r0 }, { label: 'martingale on', ...r1 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
+  assert.match(riskLine([{ label: 'today', ...r1 }, { label: 'no martingale', ...r0 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
 });
 
 await t('PR #75 order counts: placed, filled, cancelled for a new cycle, for toxic flow, for a closed gate', () => {
@@ -559,7 +559,7 @@ await t('PR #75 dashboard: live settings and counters (PR #77: in the Tuning tab
   const r = runSession(synthetic({ minutes: 20, tradeRate: 0.3 }), {});
   const L = livePanel(null, { status: () => r.st });
   assert.ok(L.paper.track && L.paper.track.orders.placed > 0);
-  assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti); assert.equal(L.paper.marti.levels, 0, 'martingale off by default (PR #76)');
+  assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti); assert.equal(L.paper.marti.levels, 1, 'martingale on, drawdown only (PR #79)');
   assert.ok(L.paper.now == null || (L.paper.now.kappas && L.paper.now.width));
   // PR #80: these sit in the 'Quoting now' and 'Since the engine restarted' tables on the Stats tab; explanations in Help.
   for (const k of ['Quoting now', 'id="settings"', 'Width, bp', "'κ'", 'Skew', 'Fill rate', 'MAX_POSITION', 'Martingale', 'Orders placed', 'Positions closed', 'Lots per level']) assert.ok(DASHBOARD_HTML.includes(k), k);
@@ -635,6 +635,43 @@ await t('PR #76 average exit (Thierry): one exit for the whole position at avera
   if (oms.position > 1e-12) assert.ok(exits()[0].price < fresh, 'aged toward breakeven');
   oms.onTrade({ at: clock, px: exits()[0]?.price ?? px, sz: 1, side: 'BUY' });
   assert.ok(mk.stats.cycles.byExit >= 1 || oms.position <= 1e-12, 'closed by the exit');
+});
+
+await t('PR #79 never close at a loss: exits stop at breakeven, the reducing ladder never quotes past the entry', () => {
+  const c = quoteConfig({ ...ENV, MAX_POSITION: '0.002', QUOTE_NO_LOSS_CLOSE: 'on', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' });
+  const base = { centre: 100_000, halfBps: 3, depthBps: 10, bestBid: 99_900, bestAsk: 100_100, hanging: [], inflight: [], block: { BUY: false, SELL: false }, params: contractParams(null) };
+  const book = quoteBook(c, { ...base, position: 0.001, noLossEntry: 100_050 });
+  const asks = book.orders.filter((o) => o.side === 'SELL');
+  assert.ok(asks.length && asks.every((o) => o.price >= 100_050), `asks at or above the 100,050 entry: ${asks.map((o) => o.price)}`);
+  const short = quoteBook(c, { ...base, position: -0.001, noLossEntry: 99_960 });
+  assert.ok(short.orders.filter((o) => o.side === 'BUY').every((o) => o.price <= 99_960), 'short: bids at or below the entry');
+  const free = quoteBook(c, { ...base, position: 0.001, noLossEntry: null });
+  assert.ok(free.orders.some((o) => o.side === 'SELL' && o.price < 100_050), 'off: as before');
+  let clock = 0;
+  const mk = new Maker(c, { market: { gate: () => ({ ok: true }), snapshot: () => ({}) }, oms: new PaperOms({ now: () => clock }), now: () => clock });
+  near(mk.exitPrice({ entry: 100_000, at: 0, startBps: 6 }, 'SELL', 10_000_000, 99_000), 100_000, 0.11, 'after the decay: breakeven, not 2 bp below');
+});
+
+await t('PR #79 martingale: on drawdown, or after QUOTE_MARTI_TIME_S with the price against the entry; one try per wait', () => {
+  const run = (envX, drop, until) => {
+    const env = { ...ENV, MAX_POSITION: '0.002', QUOTE_MARTI_LEVELS: '1', QUOTE_MARTI_AFTER_S: '60', QUOTE_MARTI_STEP_BPS: '15', QUOTE_FILL_TARGET_PER_H: '0', QUOTE_SPREAD_MULT: '0', ...envX };
+    let px = 100_000, clock = 0;
+    const oms = new PaperOms({ now: () => clock });
+    const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+    const mk = new Maker(quoteConfig(env), { market, oms, now: () => clock });
+    mk.tick(0);
+    oms.onTrade({ at: 100, px: 98_000, sz: 0.0004, side: 'SELL' });
+    px = mk.entry.px * (1 - drop / 1e4);
+    for (clock = 200; clock < until; clock += 100) mk.tick(clock);
+    return mk.stats;
+  };
+  assert.equal(run({}, 5, 200_000).martiPlaced, 0, '5 bp drawdown, no timer: nothing');
+  assert.equal(run({}, 20, 200_000).martiPlaced, 1, '20 bp drawdown: one');
+  const timed = run({ QUOTE_MARTI_TIME_S: '600' }, 5, 700_000);
+  assert.equal(timed.martiPlaced, 1, 'open 10 min, 5 bp against: one on the timer'); assert.equal(timed.martiByTime, 1);
+  assert.equal(run({ QUOTE_MARTI_TIME_S: '600' }, -5, 700_000).martiPlaced, 0, 'in profit: the timer does not average up');
+  const tries = run({ QUOTE_FAST_CANCEL_BPS: 'off' }, 20, 600_000);
+  assert.ok(tries.martiPlaced <= 10, `at most one try per minute (${tries.martiPlaced} in 10 min)`);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
