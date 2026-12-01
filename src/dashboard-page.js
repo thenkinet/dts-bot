@@ -167,7 +167,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var line = function (color, width, style, title) {
     return chart.addLineSeries({ color: color, lineWidth: width, lineStyle: style || 0, priceLineVisible: false, lastValueVisible: !!title, title: title || '', crosshairMarkerVisible: false });
   };
-  // PR #79: the Paradex best bid/ask lines left the Chart (the thin Pro book makes them jump); they are on the Monitor.
+  // PR #80: the Paradex best bid/ask lines left the Chart (the thin Pro book makes them jump); they are on the Monitor.
   var S = {
     qBid: line(C('paper'), 2, 2), qAsk: line(C('paper'), 2, 2),
     perp: line(C('perp'), 2, 0, 'perp'),
@@ -279,7 +279,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var dur = function (ms) { if (ms == null) return 'never'; return ms < 60000 ? Math.round(ms / 1000) + ' s' : ms < 3600000 ? Math.round(ms / 60000) + ' min' : (ms / 3600000).toFixed(1) + ' h'; };
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
-  // PR #79: one status line (bot, paper quoting, feeds) instead of tiles; the live settings go to Stats.
+  // PR #80: one status line (bot, paper quoting, feeds) instead of tiles; the live settings go to Stats.
   function panel(L) {
     if (!L) return;
     if (L.paused === undefined) L.paused = state.paused; else state.paused = L.paused;
@@ -330,7 +330,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     $('counters').innerHTML = c.join('');
   }
 
-  // PR #79 (Thierry): headline numbers for the window shown, the same on every tab. Capital = MAX_POSITION x price.
+  // PR #80 (Thierry): headline numbers for the window shown, the same on every tab. Capital = MAX_POSITION x price.
   function kpis() {
     var P = T.perf, L = state.L, p = L && L.paper, out = [];
     var k = function (name, v, cls) { out.push('<div class="kpi"><div class="k">' + name + '</div><div class="v ' + (cls || '') + '">' + v + '</div></div>'); };
@@ -525,7 +525,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     if (rows.length === 1) rows.push('<tr><td colspan="8">Nothing recorded in this window yet.</td></tr>');
     $('acts').innerHTML = rows.join('');
   }
-  // PR #79: the Stats numbers use the same window as the charts (the timeframe buttons and ◀ ▶), and feed the top numbers.
+  // PR #80: the Stats numbers use the same window as the charts (the timeframe buttons and ◀ ▶), and feed the top numbers.
   function loadPerf() {
     if (T.busy) return;
     T.busy = true;
@@ -548,7 +548,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     };
   });
 
-  // ---------- The Monitor (PR #77, #78; simplified in PR #79) ----------
+  // ---------- The Monitor (PR #77, #78; simplified in PR #80) ----------
   // Same bars and window as the Chart (one source). Above: candles, Pro best bid/ask, the exit (red = sells a
   // long, blue = buys back a short), a dot at each exit hit. Below: distance to the exit in %. Both charts have
   // the same bars and the same price-axis width, and are moved together.

@@ -180,7 +180,7 @@ await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/goo
   for (const [k, [r, g, b]] of hexes) assert.ok(!(g > r + 40 && g > b + 40), `--${k} is green`);
   for (const [k, [r, , b]] of hexes) if (k === 'buy' || k === 'ok') assert.ok(b > r + 80, `--${k} must be blue`);
   for (const [k, [r, , b]] of hexes) if (k === 'sell' || k === 'bad') assert.ok(r > b + 80, `--${k} must be red`);
-  // PR #79: one set of timeframe buttons for every tab (Chart, Monitor, Stats); no separate Monitor or 6 h / 24 h / 7 days buttons
+  // PR #80: one set of timeframe buttons for every tab (Chart, Monitor, Stats); no separate Monitor or 6 h / 24 h / 7 days buttons
   assert.match(DASHBOARD_HTML, /data-tf="1m"[\s\S]*data-tf="15m"[\s\S]*data-tf="1h"[\s\S]*data-tf="4h"[\s\S]*data-tf="1D"/);
   assert.doesNotMatch(DASHBOARD_HTML, /data-mtf=|data-win=/);
   for (const tab of ['chart', 'mon', 'tune', 'help']) assert.match(DASHBOARD_HTML, new RegExp(`data-tab="${tab}"`));
