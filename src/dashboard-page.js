@@ -267,6 +267,19 @@ th{color:var(--muted);font-weight:500}
       t.push(tile('Paper PnL', (p.pnl >= 0 ? '+' : '') + n(p.pnl, 2) + ' $', 'after ' + n(p.fees, 3) + ' $ fees', p.pnl >= 0 ? 'ok' : 'bad'));
       t.push(tile('Paper fills', String(p.fills), '$' + n(p.volume, 0) + ' traded, since ' + dur(p.upMs) + ' ago'));
       t.push(tile('Quoting (paper)', p.quoting ? 'Yes' : 'No', p.quoting ? 'nearest ' + n(p.halfBps) + ' bp from centre' : esc((p.reasons || []).join('; ')), p.quoting ? 'ok' : 'bad'));
+      if (p.now) {
+        var W = p.now, kd = W.kappas || {}, wd = W.width || {};
+        t.push(tile('Quotes now', 'bids ' + n(wd.BUY) + ' bp · asks ' + n(wd.SELL) + ' bp', 'κ bids ' + n(kd.BUY) + ' · asks ' + n(kd.SELL) + ' · skew ' + n(W.lean, 2) + ' (+1 = buy side favoured)'));
+        if (W.fillTarget) t.push(tile('Fill rate', n(W.fillsPerH, 1) + ' / h', 'target ' + n(W.fillTarget, 0) + ' / h → ' + esc(W.adapt || '') + ' factor ×' + n(W.fillMult, 2) + ' (below 1 = tighter)'));
+      }
+      if (p.limit != null) t.push(tile('Position limit', n(p.limit, 4) + ' BTC', 'MAX_POSITION · now ' + n(p.position, 5) + (p.drawdown != null ? ' · worst drawdown ' + n(p.drawdown, 2) + ' $' : '')));
+      if (p.marti && p.marti.levels) t.push(tile('Martingale', p.marti.resting ? 'Averaging order out' : p.marti.used ? p.marti.used + ' of ' + p.marti.levels + ' used' : 'Ready', 'adds risk · placed ' + p.marti.placed + ', filled ' + p.marti.filled + ' since start', p.marti.resting || p.marti.used ? 'bad' : ''));
+      if (p.track) {
+        var T = p.track, lv = function (a) { return (a || []).map(function (x) { return n(x, 1); }).join(' ') || '–'; };
+        t.push(tile('Orders (paper)', String(T.orders.placed) + ' placed', T.orders.filled + ' filled · ' + T.orders.cancelCycle + ' cancelled new cycle · ' + T.orders.cancelToxic + ' toxic flow · ' + T.orders.cancelPull + ' gate'));
+        t.push(tile('Positions closed', String(T.cycles.n), T.cycles.byExit + ' by an exit · open ' + dur(T.cycles.avgMs) + ' on average, longest ' + dur(T.cycles.maxMs)));
+        t.push(tile('Lots per level', 'bids ' + lv(T.levels.BUY), 'asks ' + lv(T.levels.SELL) + ' · beta when flat ' + (T.levels.flat || []).join(' ')));
+      }
       if (p.params) t.push(tile('Parameters', esc(p.params.src), 'q* ' + n(p.params.qstar, 2) + ', ω ' + n(p.params.omega, 2) + ', κ ' + n(p.params.kappa, 0)));
     } else t.push(tile('Paper quoting', 'Off', 'QUOTING is not "shadow"'));
     if (L.bbo) t.push(tile('Paradex best', n(L.bbo.bid) + ' / ' + n(L.bbo.ask), 'fair ' + n(L.fair) + (L.perp ? ' · perp ' + n(L.perp) : '')));

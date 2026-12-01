@@ -25,7 +25,9 @@ export class PaperOms {
     this.cash = 0;             // USD
     this.fees = 0;
     this.fills = [];           // newest last, capped
-    this.counts = { placed: 0, cancelled: 0, fills: 0, volume: 0 };
+    this.counts = { placed: 0, cancelled: 0, fills: 0, volume: 0, filledOrders: 0,
+      // PR #75: cancels by reason: cycle = re-quote or exit tidied (normal), toxic = fast cancel or flow alarm, pull = gate closed
+      cancelBy: { cycle: 0, toxic: 0, pull: 0 } };
   }
 
   place({ side, price, size, role = 'ladder', meta = null }, t = this.now()) {
@@ -42,6 +44,7 @@ export class PaperOms {
     o.cancelAt = t + this.cancelMs;
     o.why = why;
     this.counts.cancelled++;
+    this.counts.cancelBy[why === 'fast' || why === 'flow' ? 'toxic' : why === 'pull' ? 'pull' : 'cycle']++;
     return true;
   }
 
@@ -85,7 +88,7 @@ export class PaperOms {
       const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee };
       this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
       this.counts.fills++; this.counts.volume += q * o.price;
-      if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.done(o, t, 1); }
+      if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.counts.filledOrders++; this.done(o, t, 1); }
       out.push(f);
     }
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
