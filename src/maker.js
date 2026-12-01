@@ -16,7 +16,7 @@
 // On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
 //   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
 //   from the centre, or with everything else when the gate closes.
-import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders } from './quoter.js';
+import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult } from './quoter.js';
 import { spreadBps } from './feed.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS } from './dashboard.js';
 
@@ -30,9 +30,12 @@ export class Maker {
     this.refs = [];                       // recent reference prices [t, px] for the fast cancel
     this.block = { BUY: 0, SELL: 0 };     // side kept out until this time
     this.startedAt = now();
+    this.fillRate = new FillRate(cfg.fillWindowMs, this.startedAt);   // PR #73: our ladder fills per hour
+    this.fillMult = 1;                    // smoothed width multiplier from the fill rate
+    this.fillAt = null;
     this.last = null;                     // the last tick's decision, for /quotes
     this.stats = { ticks: 0, quoting: 0, gated: 0, reasons: {}, fastCancels: 0, hangs: 0, hangsFilled: 0, hangsDropped: 0,
-      onDefaults: 0, halfSum: 0, halfN: 0, why: {}, maxAbsPos: 0, pnlStart: null };
+      onDefaults: 0, halfSum: 0, halfN: 0, multSum: 0, why: {}, maxAbsPos: 0, pnlStart: null };
     oms.onFill = (f) => this.onFill(f);
   }
 
@@ -61,12 +64,19 @@ export class Maker {
     this.vol.update(t, c.price);
 
     // ---- 2. Widths and the ladder ----
-    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen });
-    this.stats.halfSum += w.halfBps; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
+    // PR #73: on the defaults, the width follows our fill rate (fewer fills than the target -> tighter, more
+    // -> wider), moving smoothly; with a signal it stays at 1. Inventory pushes out the side that adds risk.
+    if (this.fillAt == null) this.fillRate.startedAt = t;   // the clock starts at the first tick (replays too)
+    const goal = params.src === 'defaults' && this.fillRate.warm(t) ? fillTargetMult(this.cfg, this.fillRate.perHour(t)) : 1;
+    const dt = this.fillAt == null ? 0 : t - this.fillAt;
+    this.fillMult += (goal - this.fillMult) * (1 - Math.exp(-dt / this.cfg.fillTauMs));
+    this.fillAt = t;
+    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: this.fillMult, position: this.oms.position });
+    this.stats.halfSum += w.halfBps; this.stats.multSum += this.fillMult; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
     this.tidyHangs(t, c.price);
     const hanging = this.oms.resting().filter((o) => o.role === 'hang');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
-    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
+    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
 
     // ---- 3. Keep / cancel / place ----
@@ -131,6 +141,7 @@ export class Maker {
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
   onFill(f) {
     if (f.role === 'hang') { this.stats.hangsFilled++; return; }
+    this.fillRate.add(f.at);              // PR #73: ladder fills set the width (tighter when few, wider when many)
     const side = f.side === 'BUY' ? 'SELL' : 'BUY';
     // The other half of the pair: the exit sits where the opposite quote was when we got filled (twice the
     // half-width past the fill price), plus QUOTE_HANG_EDGE_BPS.
@@ -167,7 +178,8 @@ export class Maker {
       mode: this.cfg.mode, upMs: t - this.startedAt, last: this.last, resting: rest,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) - (s.pnlStart || 0) : 0, fees: this.oms.fees,
       counts: this.oms.counts, fills: this.oms.fills.slice(-5), stats: s,
-      avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, cfg: this.cfg,
+      avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, avgFillMult: s.halfN ? s.multSum / s.halfN : null,
+      fillsPerH: this.fillRate.perHour(t), fillMult: this.fillMult, cfg: this.cfg,
     };
   }
 }
@@ -257,6 +269,8 @@ export function describeMaker(st) {
     lines.push(`Centre ${n(L.centre.price, 1)} from ${L.centre.src}${L.centre.premiumBps != null ? `, Paradex premium ${n(L.centre.premiumBps)} bp` : ''}`);
     lines.push(`Params ${L.params.src}: q* ${n(L.params.qstar, 2)}, ω ${n(L.params.omega, 2)}, κ ${n(L.params.kappa, 0)} · lean ${n(L.lean, 2)}`);
     lines.push(`Width: nearest ${n(L.width.halfBps)} bp from centre (set by ${L.width.why}), ladder ${n(L.width.depthBps, 0)} bp deep`);
+    if (L.width.side) lines.push(`  bids ${n(L.width.side.BUY)} bp, asks ${n(L.width.side.SELL)} bp (the side that would add to the position sits further)`);
+    if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> width x${n(st.fillMult, 2)} (below 1 = tighter)`);
     if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
   }
   lines.push('', 'Would rest now (price, size BTC, bp from centre):');
@@ -264,7 +278,7 @@ export function describeMaker(st) {
   if (!st.resting.length) lines.push('  (nothing)');
   for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : ''}`);
   lines.push('', 'Since start (paper):');
-  lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp`);
+  lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp, avg fill-rate factor x${n(st.avgFillMult, 2)}`);
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
   if (top) lines.push(`  blocked by: ${top}`);
   lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);

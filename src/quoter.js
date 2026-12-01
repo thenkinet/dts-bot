@@ -71,6 +71,14 @@ export function quoteConfig(env = {}) {
     hangMaxMs: Math.max(1000, num(env.QUOTE_HANG_MAX_S, 300) * 1000),
     hangMaxBps: Math.max(1, num(env.QUOTE_HANG_MAX_BPS, 30)),     // an exit further than this from the centre is dropped
     hangFastCancel: env.QUOTE_HANG_FAST_CANCEL === 'on',          // "on" = a fast cancel pulls exits too (default: exits stay)
+    // PR #73: width adapts to the fill rate (defaults only) and to inventory (always). 0 turns each off.
+    fillTargetPerH: Math.max(0, num(env.QUOTE_FILL_TARGET_PER_H, 3)),   // paper fills per hour we aim for
+    fillWindowMs: Math.max(10, num(env.QUOTE_FILL_WINDOW_MIN, 60)) * 60_000,   // fill rate counted over this long
+    fillMultMin: clamp(num(env.QUOTE_FILL_MULT_MIN, 0.5), 0.1, 1),      // tightest: half the normal width
+    fillMultMax: Math.max(1, num(env.QUOTE_FILL_MULT_MAX, 2)),          // widest: twice the normal width
+    fillTauMs: Math.max(1, num(env.QUOTE_FILL_TAU_S, 300)) * 1000,      // the multiplier moves over ~5 min, not in jumps
+    absMinHalfBps: Math.max(0.5, num(env.QUOTE_ABS_MIN_HALF_BPS, 1.5)), // never nearer than this, whatever the fill rate
+    invWiden: Math.max(0, num(env.QUOTE_INV_WIDEN, 1)),                 // side that adds to the position: x (1 + this x |pos|/max)
     premiumTauMs: Math.max(1000, num(env.QUOTE_PREMIUM_TAU_S, 60) * 1000),
     makerFeeBps: num(env.QUOTE_MAKER_FEE_BPS, 0.5),               // Pro maker fee, for the paper PnL
   };
@@ -118,15 +126,47 @@ export class Volatility {
 }
 
 // How far the nearest level sits from the centre (half, bp) and how deep the ladder goes.
-export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1 }) {
+// fillMult (PR #73): < 1 tightens when we get fewer fills than the target, > 1 widens when we get more. It
+// never takes the nearest level inside the expected 1-second move (vol) or below QUOTE_ABS_MIN_HALF_BPS.
+// position (PR #73): the side that would add to the position is pushed out by (1 + invWiden x |x|); the
+// side that reduces it stays where it is. The CRO's widen applies last and only widens.
+export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1, position = 0 }) {
   const parts = {
     floor: cfg.minHalfBps,
     vol: sigma1sBps != null ? cfg.volMult * sigma1sBps * Math.sqrt(cfg.volHorizonS) : 0,
     spread: apiSpreadBps != null ? cfg.spreadMult * apiSpreadBps : 0,
   };
-  const why = Object.entries(parts).sort((x, y) => y[1] - x[1])[0][0];
-  const half = Math.max(parts.floor, parts.vol, parts.spread) * widen;
-  return { halfBps: half, depthBps: cfg.depthBps * widen, why, parts };
+  let why = Object.entries(parts).sort((x, y) => y[1] - x[1])[0][0];
+  const base = Math.max(parts.floor, parts.vol, parts.spread);
+  const abs = cfg.absMinHalfBps ?? 0.5;
+  const raw = Math.max(abs, parts.vol, base * fillMult);
+  // The fill rate scales the base; it never goes inside the expected 1 s move nor below the absolute floor.
+  if (fillMult !== 1) why = raw === parts.vol ? 'vol' : raw === abs && base * fillMult < abs ? 'absolute floor' : `${why} x fill rate`;
+  const half = raw * widen;
+  const x = cfg.maxPosition > 0 ? clamp(position / cfg.maxPosition, -1, 1) : 0;
+  const push = 1 + (cfg.invWiden ?? 0) * Math.abs(x);
+  const side = { BUY: x > 0 ? half * push : half, SELL: x < 0 ? half * push : half };
+  return { halfBps: half, baseBps: base * widen, side, fillMult, depthBps: cfg.depthBps * widen, why, parts };
+}
+
+// ---- Fill rate (PR #73) ---------------------------------------------------------------------------
+// Our own (paper) fills per hour over the last windowMs. Until the window has passed since start, the
+// time so far counts (at least 10 min), so the first fill does not look like hundreds an hour.
+export class FillRate {
+  constructor(windowMs = 3_600_000, startedAt = 0) { Object.assign(this, { windowMs, startedAt }); this.t = []; }
+  add(t) { this.t.push(t); }
+  perHour(now) {
+    while (this.t.length && this.t[0] < now - this.windowMs) this.t.shift();
+    const span = Math.max(10 * 60_000, Math.min(this.windowMs, now - this.startedAt));
+    return (this.t.length * 3_600_000) / span;
+  }
+  warm(now) { return now - this.startedAt >= 10 * 60_000; }
+}
+
+// The width multiplier the fill rate asks for: sqrt(rate / target), within [min, max]. No fills -> min.
+export function fillTargetMult(cfg, ratePerH) {
+  if (!(cfg.fillTargetPerH > 0)) return 1;
+  return clamp(Math.sqrt(ratePerH / cfg.fillTargetPerH), cfg.fillMultMin, cfg.fillMultMax);
 }
 
 // ---- Lean (ω plus inventory skew) -----------------------------------------------------------------
@@ -186,7 +226,7 @@ export function quoteBook(cfg, s) {
     if (s.block?.[side]) continue;
     const lots = Math.floor(Math.max(0, room[side]) / cfg.lot + 1e-9);
     if (!lots) continue;
-    const prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
+    const prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBySide?.[side] ?? s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
     const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: p.kappa, lots });
     prices.forEach((price, i) => { if (per[i]) orders.push({ side, price, size: Number((per[i] * cfg.lot).toFixed(8)), level: i, role: 'ladder' }); });
   }

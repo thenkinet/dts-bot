@@ -223,7 +223,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     await e._dataJob;
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Replay of 0\.\d h recorded \(18,000 rows, 60 Paradex trades\), paper orders only/);
-    assert.match(sent[0].text, /today[\s\S]*fast cancel off[\s\S]*nearest 2 bp[\s\S]*nearest 6 bp[\s\S]*no exits/);
+    assert.match(sent[0].text, /today[\s\S]*fixed width[\s\S]*fill target 1\/h[\s\S]*fill target 6\/h[\s\S]*fast cancel off/);
     // /flow (PR #67): the order-flow study, the same way (paused only, one job at a time)
     sent.length = 0;
     const fl = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();

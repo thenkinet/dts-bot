@@ -359,5 +359,57 @@ await t('Stored replay over hours: read a slice at a time, every setting within 
   assert.match(describeReplay({ rows: 0, trades: 0, from: 0, to: 3_600_000, runs: [{ st: { stats: { ticks: 0 } } }] }), /no saved rows/);
 });
 
+await t('PR #73 fill rate: fills per hour over the window, never from a too-short span', async () => {
+  const { FillRate, fillTargetMult } = await import('../src/quoter.js');
+  const r = new FillRate(60 * 60_000, 0);
+  assert.equal(r.warm(5 * 60_000), false); assert.equal(r.warm(10 * 60_000), true);
+  r.add(60_000); near(r.perHour(2 * 60_000), 6, 1e-9, 'one fill in the first minutes counts over 10 min, not 1');
+  for (let i = 0; i < 5; i++) r.add(30 * 60_000 + i);
+  near(r.perHour(60 * 60_000), 6, 1e-9, '6 in the last hour'); near(r.perHour(90 * 60_000 - 10), 5, 1e-9, 'the old one left the window');
+  const c = quoteConfig({ ...ENV });
+  assert.equal(c.fillTargetPerH, 3); assert.equal(fillTargetMult(c, 3), 1);
+  assert.equal(fillTargetMult(c, 0), 0.5, 'no fills: as tight as allowed'); assert.equal(fillTargetMult(c, 100), 2, 'far too many: as wide as allowed');
+  near(fillTargetMult(c, 12), 2, 1e-12); near(fillTargetMult(c, 1.5), Math.SQRT1_2, 1e-12);
+  assert.equal(fillTargetMult(quoteConfig({ ...ENV, QUOTE_FILL_TARGET_PER_H: '0' }), 0), 1, 'target 0 = fixed width');
+});
+
+await t('PR #73 widths: the fill rate scales the base, never inside the 1 s move nor below 1.5 bp; inventory widens the side that adds', () => {
+  const base = widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16 });
+  near(base.halfBps, 4, 1e-12); assert.equal(base.side.BUY, base.side.SELL);
+  near(widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16, fillMult: 0.5 }).halfBps, 2, 1e-12, 'tighter when few fills');
+  near(widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16, fillMult: 2 }).halfBps, 8, 1e-12, 'wider when many');
+  const vol = widths(cfg, { sigma1sBps: 3.5, apiSpreadBps: 16, fillMult: 0.5 });
+  near(vol.halfBps, 3.5, 1e-12, 'never inside the expected 1 s move'); assert.equal(vol.why, 'vol');
+  const abs = widths(cfg, { sigma1sBps: 0.1, apiSpreadBps: 2, fillMult: 0.3 });
+  near(abs.halfBps, 1.5, 1e-12, 'never below QUOTE_ABS_MIN_HALF_BPS'); assert.equal(abs.why, 'absolute floor');
+  near(widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16, fillMult: 0.5, widen: 2 }).halfBps, 4, 1e-12, 'a veto still widens on top');
+  const long = widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16, position: 0.0002 });
+  near(long.side.BUY, 6, 1e-12, 'half long: bids 1.5x further'); near(long.side.SELL, 4, 1e-12, 'asks stay');
+  const short = widths(cfg, { sigma1sBps: 0.5, apiSpreadBps: 16, position: -0.0004 });
+  near(short.side.SELL, 8, 1e-12, 'full short: asks 2x further'); near(short.side.BUY, 4, 1e-12);
+  const off = widths(quoteConfig({ ...ENV, QUOTE_INV_WIDEN: '0' }), { sigma1sBps: 0.5, apiSpreadBps: 16, position: 0.0004 });
+  assert.equal(off.side.BUY, off.side.SELL, 'QUOTE_INV_WIDEN 0: as before');
+  const book = quoteBook(cfg, { centre: 100_000, halfBps: 4, halfBySide: long.side, depthBps: 10, bestBid: 99_900, bestAsk: 100_100,
+    position: 0.0002, hanging: [], inflight: [], params: contractParams(null), block: { BUY: false, SELL: false } });
+  const bid = Math.max(...book.orders.filter((o) => o.side === 'BUY').map((o) => o.price));
+  const ask = Math.min(...book.orders.filter((o) => o.side === 'SELL').map((o) => o.price));
+  assert.ok(100_000 - bid >= 59.9, `nearest bid ${bid} at least 6 bp away`); assert.ok(ask - 100_000 <= 40.1 + 100_000 * 10e-4, `ask ${ask}`);
+});
+
+await t('PR #73 in the Maker: few fills tighten, many widen, a signal keeps x1; never past MAX_POSITION', () => {
+  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_FILL_TARGET_PER_H: '30' });
+  assert.ok(few.st.avgFillMult < 0.8, `few fills vs 30/h target -> tighter (x${few.st.avgFillMult})`);
+  const many = runSession(synthetic({ minutes: 60, tradeRate: 1 }), ENV);
+  assert.ok(many.st.avgFillMult > 1.5, `hundreds of fills vs 3/h -> wider (x${many.st.avgFillMult})`);
+  const fixed = runSession(synthetic({ minutes: 60, tradeRate: 1 }), { ...ENV, QUOTE_FILL_TARGET_PER_H: '0' });
+  near(fixed.st.avgFillMult, 1, 1e-12, 'target 0 = fixed');
+  for (const r of [few, many, fixed]) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `max position ${r.st.stats.maxAbsPos}`);
+  const sig = { v: 1, ts: 1_700_000_000_000, ttl_s: 1e9, qstar: 0, omega: 0, kappa: 5 };
+  const withSig = runSession(synthetic({ minutes: 30, tradeRate: 1 }), ENV, { signal: () => sig });
+  assert.equal(withSig.st.stats.onDefaults, 0, 'all on the signal'); near(withSig.st.avgFillMult, 1, 1e-12, 'a signal: the fill rate does not move the width');
+  const text = describeMaker(many.st);
+  assert.match(text, /Fill rate [\d.]+\/h vs target 3\.0\/h -> width x/); assert.match(text, /avg fill-rate factor x/);
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');
