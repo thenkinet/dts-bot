@@ -175,14 +175,12 @@ export function dashboardEntries(m, rows, qrows, fills, snapshotMs, { orders = [
 // Minutes saved before this PR have 100 ms rows but no summary: build up to `batch` of them per call,
 // oldest first, from a cursor. Called from the engine's minute alarm. Reads at most `batch` minutes.
 // PR #82: also rebuilds a summary saved before the last trade columns existed (shorter row).
-export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keepMs, batch = 60 }) {
-  const from = Math.max(Number(await st.get(BACKFILL_CURSOR)) || 0, now - keepMs);
-  const end = now - 2 * 60_000;   // the last minutes are saved with their summary by the Observer
-  if (from >= end) return 0;
-  const snaps = await st.list({ prefix: snapPrefix, start: key(snapPrefix, from), end: key(snapPrefix, end), limit: batch });
-  if (!snaps.size) { await st.put(BACKFILL_CURSOR, end); return 0; }
+// PR #83: that rebuild runs NEWEST first (the 12 h the 1m view shows are done in ~12 minutes, not last),
+// then the oldest-first pass takes over from now on.
+const BACKFILL_DOWN = 'dash:backfill:83:down';
+async function rebuild(st, snapPrefix, snaps) {
   const mins = [...snaps.keys()].map((k) => minuteOf(k, snapPrefix));
-  const lo = mins[0], hi = mins[mins.length - 1] + 1;
+  const lo = Math.min(...mins), hi = Math.max(...mins) + 1;
   const have = await st.list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, lo), end: key(H1_MIN_PREFIX, hi) });
   const quotes = await st.list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, lo), end: key(H1_QUOTE_PREFIX, hi) });
   const out = {};
@@ -191,6 +189,25 @@ export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keep
     const old = have.get(key(H1_MIN_PREFIX, m));
     if (!old || !old.row || old.row.length < MIN_COLS.length) out[key(H1_MIN_PREFIX, m)] = minuteSummary(m, snap, quotes.get(key(H1_QUOTE_PREFIX, m)) || null);
   }
+  return { out, lo, hi };
+}
+export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keepMs, batch = 60 }) {
+  const end = now - 2 * 60_000;   // the last minutes are saved with their summary by the Observer
+  const down = await st.get(BACKFILL_DOWN);
+  if (down !== 'done') {
+    const top = down == null ? end : Number(down), bottom = now - keepMs;
+    const snaps = top > bottom ? await st.list({ prefix: snapPrefix, start: key(snapPrefix, bottom), end: key(snapPrefix, top), reverse: true, limit: batch }) : new Map();
+    if (!snaps.size) { await st.put({ [BACKFILL_DOWN]: 'done', [BACKFILL_CURSOR]: top }); return 0; }
+    const { out, lo } = await rebuild(st, snapPrefix, snaps);
+    out[BACKFILL_DOWN] = lo;
+    await st.put(out);
+    return Object.keys(out).length - 1;
+  }
+  const from = Math.max(Number(await st.get(BACKFILL_CURSOR)) || 0, now - keepMs);
+  if (from >= end) return 0;
+  const snaps = await st.list({ prefix: snapPrefix, start: key(snapPrefix, from), end: key(snapPrefix, end), limit: batch });
+  if (!snaps.size) { await st.put(BACKFILL_CURSOR, end); return 0; }
+  const { out, hi } = await rebuild(st, snapPrefix, snaps);
   out[BACKFILL_CURSOR] = hi;
   await st.put(out);
   return Object.keys(out).length - 1;

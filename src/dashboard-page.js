@@ -61,6 +61,7 @@ th{color:var(--muted);font-weight:500}
 .mid{height:20vh;min-height:130px;position:relative}
 .empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;z-index:3;pointer-events:none}
 .empty:empty{display:none}
+#mnote.flat{inset:auto;left:8px;top:6px;justify-content:flex-start;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-weight:600;color:var(--text)}
 table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 .help p{font-size:13px;line-height:1.5;margin:4px 0 10px}
 #msg{padding:24px 0;text-align:center;color:var(--muted)}
@@ -649,6 +650,20 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var c = M.charts, r = monRow(d, j), t = toChart(d.t[j]), v = function (a) { return a[j] == null ? { time: t } : { time: t, value: a[j] }; };
     try { c.candles.update(lcandle(d, j)); c.bid.update(v(d.bid)); c.ask.update(v(d.ask)); c.exit.update(exitPt(r)); c.entry.update(entryPt(r)); c.gap.update(gapPt(r)); } catch (e) {}
     hitsSoon();
+    monState(r, d.t.length);
+  }
+  // PR #83: when flat now, no stale value on the axes (the last exit, entry and % stay drawn in the past) and a
+  // "Flat" tag on the % chart; while a position is open the labels show the live values.
+  function monState(last, n) {
+    var c = M.charts, open = !!(last && last.exit != null);
+    if (M.open !== open) {
+      M.open = open;
+      c.exit.applyOptions({ lastValueVisible: open }); c.gap.applyOptions({ lastValueVisible: open });
+      c.entry.applyOptions({ lastValueVisible: !!(last && last.entry != null) });
+    }
+    var el = $('mnote');
+    el.className = 'empty' + (n && !open ? ' flat' : '');
+    el.textContent = !n ? 'No data in this window' : open ? '' : 'Flat now: no exit';
   }
   function barStart(t, bar) { return Math.floor((t + TZ * 1000) / bar) * bar - TZ * 1000; }
   function drawMon(d, first) {
@@ -664,8 +679,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     M.sync = true; c.a.timeScale().setVisibleLogicalRange(r); c.b.timeScale().setVisibleLogicalRange(r); M.sync = false;
     M.first = false;
     hitsSoon();
-    var withExit = R.some(function (x) { return x.exit != null; });
-    $('mnote').textContent = !n ? 'No data in this window' : withExit ? '' : 'Flat: no exit in this window';
+    monState(R.length ? R[R.length - 1] : null, n);
   }
 
   // ---------- PR #66: the live push, 4 frames a second (250 ms) ----------
