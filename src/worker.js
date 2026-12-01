@@ -45,7 +45,7 @@ import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
-import { checkInitData, readChart, readBars, readOrders, readPerf, readMonitor, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
+import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, H1_QUOTE_PREFIX, H1_MIN_PREFIX } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -377,11 +377,6 @@ export class Engine extends DurableObject {
         if (view === 'orders') {
           const o = await readOrders({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, resting: this._maker ? this._maker.oms.resting() : [], now });
           return Response.json({ ...o, lot: cfg?.lot ?? null });
-        }
-        // PR #77: ?view=monitor = price, exit price, average entry and position on one time axis (Thierry's monitor)
-        if (view === 'monitor') {
-          const m = await readMonitor({ list: (x) => st.list(x), snapPrefix: H1_SNAP_PREFIX, from, to, live: h ? h.unsaved() : null });
-          return Response.json({ ...m, limit: cfg?.maxPosition ?? null });
         }
         if (view === 'perf') {
           const p = await readPerf({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, cfg });
@@ -1231,7 +1226,7 @@ export default {
       for (const k of ['from', 'to', 'step', 'tf', 'view']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       // PR #66: the page asks every second; it reads the pause flag on every 10th ask only (lite=1 the others),
       // and the order view does not need it.
-      const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders' || url.searchParams.get('view') === 'monitor';
+      const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders';
       const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), lite ? null : controlCall(env, '').catch(() => null)]);
       const j = await r.json();
       if (j.live && !lite) j.live.paused = ctl ? Boolean(ctl.halted) : null;
