@@ -16,7 +16,7 @@
 // On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
 //   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
 //   from the centre, or with everything else when the gate closes.
-import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT } from './quoter.js';
+import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor } from './quoter.js';
 import { profileLots } from './profile.js';
 import { spreadBps } from './feed.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS } from './dashboard.js';
@@ -95,8 +95,10 @@ export class Maker {
 
     // ---- 3. Keep / cancel / place ----
     const ladder = this.oms.resting().filter((o) => o.role === 'ladder');
+    const restMs = restFor(this.cfg, { fillMult: this.fillMult, src: params.src });   // PR #88: adaptive rest
+    if (this.last) this.last.restMs = restMs;
     const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price, t,
-      minRestMs: this.cfg.minRestMs, maxBps: this.cfg.requoteMaxBps, floorBps: Math.max(this.cfg.absMinHalfBps, w.parts.vol) });
+      minRestMs: restMs, maxBps: this.cfg.requoteMaxBps, floorBps: Math.max(this.cfg.absMinHalfBps, w.parts.vol) });
     for (const o of d.cancel) this.oms.cancel(o.id, t);
     // Hard limit, checked on what can still fill: everything resting plus every order whose cancel has not
     // landed yet (including the ones just cancelled). A new order that does not fit waits for the next tick.
@@ -451,6 +453,7 @@ export function describeMaker(st) {
     if (L.flat > 0) lines.push(`  flat for ${Math.round(L.flatMs / 60_000)} min: quotes tightened ${Math.round(L.flat * 100)}% of the way (fewer fills while flat)`);
     if (L.kappas) lines.push(`  κ bids ${n(L.kappas.BUY)}, asks ${n(L.kappas.SELL)} (high = bunched near the centre; the side that reduces the position is higher)`);
     if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> ${st.cfg.adapt === 'width' ? `width x${n(st.fillMult, 2)} (below 1 = tighter)` : `κ x${n(1 / (st.fillMult * st.fillMult), 2)} (above 1 = bunched nearer)${st.cfg.adapt === 'both' ? `, width x${n(st.fillMult, 2)}` : ''}`}`);
+    if (st.cfg?.restAdapt && L.restMs != null) lines.push(`Rest: each quote stays at least ${Math.round(L.restMs / 1000)} s (adaptive ${Math.round(st.cfg.restMinMs / 1000)}-${Math.round(st.cfg.restMaxMs / 1000)} s: fewer fills -> longer, more -> shorter)`);
     if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
   }
   lines.push('', 'Would rest now (price, size BTC, bp from centre):');

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { betaShape, betaCdf, levelWeights, allocateLots, profileLots } from '../src/profile.js';
-import { contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
+import { restFor, contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker } from '../src/maker.js';
 import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
@@ -706,6 +706,17 @@ await t('PR #85 flat rule: after QUOTE_FLAT_AFTER_S flat, width x0.6 and floor 1
   const off = new Maker(quoteConfig({ ...ENV, QUOTE_FLAT_AFTER_S: '0' }), { market, oms: new PaperOms({ now: () => clock }), now: () => clock });
   for (let k = 0; k < 1_000; k++) off.tick(clock + k * 1000);
   assert.equal(off.last.flat, 0, 'QUOTE_FLAT_AFTER_S 0: off');
+});
+
+await t('PR #88 adaptive rest: fewer fills -> longer rest, more -> much shorter, 2-60 s, defaults only', () => {
+  const c = quoteConfig({ ...ENV, QUOTE_MIN_REST_S: '30', QUOTE_REST_ADAPT: 'on', QUOTE_REST_MIN_S: '2', QUOTE_REST_MAX_S: '60' });
+  assert.equal(restFor(c, { fillMult: 0.5 }), 60_000, 'fills at 1/4 of the target: 60 s');
+  assert.equal(restFor(c, { fillMult: 1 }), 30_000, 'on target: QUOTE_MIN_REST_S');
+  assert.equal(restFor(c, { fillMult: 2 }), 2_000, 'fills at 4x the target: 2 s');
+  assert.ok(restFor(c, { fillMult: 1.4 }) < 30_000 && restFor(c, { fillMult: 1.4 }) > 2_000, 'in between');
+  assert.ok(restFor(c, { fillMult: 0.8 }) > restFor(c, { fillMult: 0.9 }), 'step by step');
+  assert.equal(restFor(c, { fillMult: 0.5, src: 'signal' }), 30_000, 'a signal: the fixed QUOTE_MIN_REST_S');
+  assert.equal(restFor(quoteConfig({ ...ENV, QUOTE_MIN_REST_S: '30' }), { fillMult: 0.5 }), 30_000, 'off: fixed');
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
