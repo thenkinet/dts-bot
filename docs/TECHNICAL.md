@@ -295,6 +295,8 @@ Paradex client, signer or `fetch` (a test checks it). Anything but `"shadow"` tu
 | Centre | Binance reference (perp, or spot + last gap) × (1 + Paradex premium, smoothed ~1 min; premium from the Retail mid, else API VAMP) | `QUOTE_FAIR` (`reference`, `api-vamp`, `retail-vamp`) |
 | Parameters | ω, κ, q* from a valid signal, else the defaults 0, 5, 0; clamped; the CRO veto can only reduce risk | contract v1 |
 | Width | nearest level = max(floor, vol × expected 1 s move, ¼ × API spread); ladder `QUOTE_DEPTH_BPS` deeper | `QUOTE_MIN_HALF_BPS`, `QUOTE_VOL_MULT`, `QUOTE_SPREAD_MULT`, `QUOTE_DEPTH_BPS` |
+| Fill-rate width (PR #73) | on the defaults only: base × clamp(√(our ladder fills per hour over `QUOTE_FILL_WINDOW_MIN` / `QUOTE_FILL_TARGET_PER_H`), 0.5, 2), smoothed over `QUOTE_FILL_TAU_S`; first 10 min x1; never inside the 1 s move nor below `QUOTE_ABS_MIN_HALF_BPS`; target 0 = off | `QUOTE_FILL_*`, `QUOTE_ABS_MIN_HALF_BPS` |
+| Inventory width (PR #73) | the side that adds to the position sits (1 + `QUOTE_INV_WIDEN` × abs(position / MAX_POSITION)) × further; the other side stays | `QUOTE_INV_WIDEN` |
 | Lean | ω + `QUOTE_INV_GAIN` × (q* − position / MAX_POSITION), clamped to ±1; +1 = bid peak at the nearest level, ask peak farthest | `QUOTE_INV_GAIN`, `QUOTE_MODE_BASE` |
 | Profile | Beta(a, b) with a = m(κ−2)+1, b = (1−m)(κ−2)+1 over `QUOTE_LEVELS` prices; lots of `QUOTE_LOT` by largest remainder | `QUOTE_LEVELS`, `QUOTE_LOT` |
 | Limits | per side ≤ min(`QUOTE_SIDE_MAX`, MAX_POSITION ∓ position) − exits − orders still being cancelled: every quote filling still leaves abs(position) ≤ MAX_POSITION | `MAX_POSITION` |

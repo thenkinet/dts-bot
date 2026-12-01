@@ -154,9 +154,9 @@ export function describeReplay(out) {
   const first = out.runs[0];
   if (!out.rows || !first?.st?.stats?.ticks) return `Replay: no saved rows in that window (${n((out.to - out.from) / 3_600_000, 1)} h asked). The feed saves rows only while it runs.`;
   const hrs = first.minutes / 60, perpPct = first.refs.perp + first.refs.spot ? (100 * first.refs.perp) / (first.refs.perp + first.refs.spot) : 0;
-  const head = `${'setting'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'ord/m'.padStart(7)}${'quot%'.padStart(6)}`;
+  const head = `${'setting'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'ord/m'.padStart(7)}${'near'.padStart(6)}`;
   const line = (r) => `${r.label.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}`
-    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${n((100 * r.st.stats.quoting) / Math.max(1, r.st.stats.ticks), 0).padStart(6)}`;
+    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${n(r.st.avgHalfBps).padStart(6)}`;
   const s = first.st.stats;
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1])[0];
   return [
@@ -166,9 +166,9 @@ export function describeReplay(out) {
     head,
     ...out.runs.map(line),
     '',
-    `With today's settings: nearest quote ${n(first.st.avgHalfBps)} bp from centre on average, fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
+    `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, fill-rate factor x${n(first.st.avgFillMult, 2)} on average (below 1 = tighter), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
-    'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · ord/m = orders sent + cancelled per minute · quot% = time quoting.',
+    'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
     'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
   ].join('\n');
 }
@@ -177,9 +177,9 @@ export function describeReplay(out) {
 export function replayVariants(env) {
   return [
     { label: 'today', env },
+    { label: 'fixed width', env: { ...env, QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_WIDEN: '0' } },
+    { label: 'fill target 1/h', env: { ...env, QUOTE_FILL_TARGET_PER_H: '1' } },
+    { label: 'fill target 6/h', env: { ...env, QUOTE_FILL_TARGET_PER_H: '6' } },
     { label: 'fast cancel off', env: { ...env, QUOTE_FAST_CANCEL_BPS: 'off' } },
-    { label: 'nearest 2 bp', env: { ...env, QUOTE_MIN_HALF_BPS: '2', QUOTE_SPREAD_MULT: '0.1' } },
-    { label: 'nearest 6 bp', env: { ...env, QUOTE_MIN_HALF_BPS: '6' } },
-    { label: 'no exits', env: { ...env, QUOTE_HANG_MAX_S: '1' } },
   ];
 }
