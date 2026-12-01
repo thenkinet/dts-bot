@@ -154,8 +154,8 @@ export function describeReplay(out) {
   const first = out.runs[0];
   if (!out.rows || !first?.st?.stats?.ticks) return `Replay: no saved rows in that window (${n((out.to - out.from) / 3_600_000, 1)} h asked). The feed saves rows only while it runs.`;
   const hrs = first.minutes / 60, perpPct = first.refs.perp + first.refs.spot ? (100 * first.refs.perp) / (first.refs.perp + first.refs.spot) : 0;
-  const head = `${'setting'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'ord/m'.padStart(7)}${'near'.padStart(6)}`;
-  const line = (r) => `${r.label.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}`
+  const head = `${'setting'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'DD$'.padStart(6)}${'ord/m'.padStart(7)}${'near'.padStart(6)}`;
+  const line = (r) => `${r.label.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}${n(r.st.stats.maxDrawdown, 2).padStart(6)}`
     + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${n(r.st.avgHalfBps).padStart(6)}`;
   const s = first.st.stats;
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1])[0];
@@ -166,20 +166,42 @@ export function describeReplay(out) {
     head,
     ...out.runs.map(line),
     '',
-    `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, fill-rate factor x${n(first.st.avgFillMult, 2)} on average (below 1 = tighter), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
+    retailLine(out.runs),
+    riskLine(out.runs),
+    `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
-    'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
+    'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
     'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
   ].join('\n');
+}
+
+// Paradex Retail allows 1,000 orders a day and 30 a minute (whether cancels count is unverified): new orders
+// per day at each setting's pace, so the table also says which settings would fit.
+export function retailLine(runs) {
+  const perDay = (r) => (r.st.counts.placed / Math.max(1e-9, r.minutes)) * 1440;
+  const fmt = (x) => (x >= 10_000 ? `${Math.round(x / 1000)}k` : Math.round(x).toLocaleString('en-US'));
+  return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 1, 3].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
+}
+
+// PR #74: the martingale's extra risk, side by side: worst position and worst drawdown with and without it.
+export function riskLine(runs) {
+  const a = runs[0], b = runs.find((r) => r.label === 'no martingale');
+  if (!a || !b) return '';
+  const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d)), s = a.st.stats;
+  return `Martingale (adds risk): placed ${s.martiPlaced}, filled ${s.martiFilled}, no room under MAX_POSITION ${s.martiNoRoom}. `
+    + `Worst position ${n(s.maxAbsPos, 5)} BTC with it, ${n(b.st.stats.maxAbsPos, 5)} without; worst drawdown $${n(s.maxDrawdown, 2)} with it, $${n(b.st.stats.maxDrawdown, 2)} without.`;
 }
 
 // The settings /replay compares: today's, and one change at a time.
 export function replayVariants(env) {
   return [
     { label: 'today', env },
-    { label: 'fixed width', env: { ...env, QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_WIDEN: '0' } },
-    { label: 'fill target 1/h', env: { ...env, QUOTE_FILL_TARGET_PER_H: '1' } },
-    { label: 'fill target 6/h', env: { ...env, QUOTE_FILL_TARGET_PER_H: '6' } },
-    { label: 'fast cancel off', env: { ...env, QUOTE_FAST_CANCEL_BPS: 'off' } },
+    { label: 'before PR #73', env: { ...env, QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_WIDEN: '0', QUOTE_INV_TIGHTEN: '0', QUOTE_INV_KAPPA: '0',
+      QUOTE_INV_GAIN: '1', QUOTE_MODE_BASE: '0.5', QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1' } },
+    { label: 'fill sets width', env: { ...env, QUOTE_ADAPT: 'width' } },
+    { label: 'fast re-quote', env: { ...env, QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1' } },
+    { label: 'fill target 12/h', env: { ...env, QUOTE_FILL_TARGET_PER_H: '12' } },
+    { label: 'mild skew', env: { ...env, QUOTE_INV_GAIN: '1', QUOTE_INV_WIDEN: '1', QUOTE_INV_TIGHTEN: '0', QUOTE_INV_KAPPA: '0' } },
+    { label: 'no martingale', env: { ...env, QUOTE_MARTI_LEVELS: '0' } },
   ];
 }
