@@ -51,7 +51,7 @@ function fakeStorage() {
     m,
     get: async (k) => m.get(k), put: async (k, v) => { if (typeof k === 'object') for (const [a, b] of Object.entries(k)) m.set(a, b); else m.set(k, v); },
     delete: async (k) => { for (const x of [].concat(k)) m.delete(x); },
-    list: async ({ prefix = '', start, end, limit } = {}) => new Map([...m].filter(([k]) => k.startsWith(prefix) && (start == null || k >= start) && (end == null || k < end)).sort().slice(0, limit ?? Infinity)),
+    list: async ({ prefix = '', start, end, limit, reverse } = {}) => { const a = [...m].filter(([k]) => k.startsWith(prefix) && (start == null || k >= start) && (end == null || k < end)).sort(); if (reverse) a.reverse(); return new Map(a.slice(0, limit ?? Infinity)); },
     getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; }, deleteAlarm: async () => { alarm = null; },
   };
 }
@@ -122,11 +122,13 @@ await t('minute summary and backfill: older minutes get their summary, a few per
   for (let i = 3; i <= 7; i++) st.m.set(key('h1s:', m - i * 60_000), { cols: SNAPSHOT_COLS, rows: [row(m - i * 60_000, 100, 100 + i, 99), row(m - i * 60_000 + 100, 101, 99 + i, 98)] });
   st.m.set(key(H1_QUOTE_PREFIX, m - 7 * 60_000), { cols: ['t', 'qBid', 'qAsk', 'position', 'pnl'], rows: [[m - 7 * 60_000, 95, 105, 0.0002, 0.5]], fills: [[m - 7 * 60_000 + 1, 1, 95, 0.0002, 0]] });
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 3);
+  assert.ok(st.m.get(key(H1_MIN_PREFIX, m - 3 * 60_000)) && !st.m.get(key(H1_MIN_PREFIX, m - 7 * 60_000)), 'PR #83: newest first');
+  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 2);
   const s7 = st.m.get(key(H1_MIN_PREFIX, m - 7 * 60_000));
   assert.deepEqual(s7.row, [m - 7 * 60_000, 101, 102, 106, 98, 107, 106, 95, 105, 0.0002, 0.5, null, null, null, null, null, null], 'rows before PR #77: no exit, centre, entry; no trade: no last price');
   assert.equal(s7.fills.length, 1);
-  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 2);
-  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 0);
+  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 0, 'down pass done');
+  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 0, 'then the oldest-first pass, nothing left');
   assert.equal([...st.m.keys()].filter((k) => k.startsWith(H1_MIN_PREFIX)).length, 5);
 });
 
