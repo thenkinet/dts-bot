@@ -77,7 +77,10 @@ export function quoteConfig(env = {}) {
     // time the position changes, ageing toward breakeven from that change; "per-fill" = one exit per fill (as before).
     exitMode: env.QUOTE_EXIT_MODE === 'average' ? 'average' : 'per-fill',
     exitBps: Math.max(0, num(env.QUOTE_EXIT_BPS, 6)),
-    hangLossBps: Math.max(0, num(env.QUOTE_HANG_LOSS_BPS, 0)),     // an exit further than this from the centre is dropped
+    hangLossBps: Math.max(0, num(env.QUOTE_HANG_LOSS_BPS, 0)),
+    // PR #79 (Thierry): never close at a loss, breakeven at worst. "on": exits stop at the entry (QUOTE_HANG_LOSS_BPS
+    // is ignored) and ladder orders that would reduce the position never sit past the average entry.
+    noLossClose: env.QUOTE_NO_LOSS_CLOSE === 'on',     // an exit further than this from the centre is dropped
     hangFastCancel: env.QUOTE_HANG_FAST_CANCEL === 'on',          // "on" = a fast cancel pulls exits too (default: exits stay)
     // PR #73: width adapts to the fill rate (defaults only) and to inventory (always). 0 turns each off.
     fillTargetPerH: Math.max(0, num(env.QUOTE_FILL_TARGET_PER_H, 3)),   // paper fills per hour we aim for
@@ -104,6 +107,9 @@ export function quoteConfig(env = {}) {
     martiAfterMs: Math.max(0, num(env.QUOTE_MARTI_AFTER_S, 60)) * 1000,
     martiStepBps: Math.max(1, num(env.QUOTE_MARTI_STEP_BPS, 8)),
     martiEdgeBps: Math.max(0, num(env.QUOTE_MARTI_EDGE_BPS, 1)),
+    // PR #79 (Thierry): also after this long in the position (x2 for a 2nd level), even below the drawdown step,
+    // as long as the price is against the entry (averaging a winning position would not help close it). 0 = off.
+    martiTimeMs: Math.max(0, num(env.QUOTE_MARTI_TIME_S, 0)) * 1000,
     martiMult: clamp(num(env.QUOTE_MARTI_MULT, 1), 0.1, 2),   // PR #75: averaging order = this x the position (1 = double it), in whole lots, within MAX_POSITION
     minRestMs: Math.max(0, num(env.QUOTE_MIN_REST_S, 0)) * 1000,
     requoteMaxBps: Math.max(0, num(env.QUOTE_REQUOTE_MAX_BPS, 3)),
@@ -269,7 +275,15 @@ export function quoteBook(cfg, s) {
     if (s.block?.[side]) continue;
     const lots = Math.floor(Math.max(0, room[side]) / cfg.lot + 1e-9);
     if (!lots) continue;
-    const prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBySide?.[side] ?? s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
+    let prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBySide?.[side] ?? s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
+    // PR #79: the side that reduces the position never quotes past the average entry (no loss on closing).
+    const reducing = (side === 'SELL' && s.position > 0) || (side === 'BUY' && s.position < 0);
+    if (reducing && s.noLossEntry > 0) {
+      const lim = side === 'SELL' ? Math.ceil(s.noLossEntry / cfg.tick - 1e-9) * cfg.tick : Math.floor(s.noLossEntry / cfg.tick + 1e-9) * cfg.tick;
+      const step = (s.depthBps / Math.max(1, cfg.levels - 1)) / 10_000;
+      // levels that would sit past the entry move to the entry and beyond, keeping their spacing
+      prices = prices.map((p, i) => (side === 'SELL' ? Math.max(p, roundPx(lim * (1 + step * i), cfg.tick)) : Math.min(p, roundPx(lim * (1 - step * i), cfg.tick))));
+    }
     const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: kappas[side], lots });
     prices.forEach((price, i) => { if (per[i]) orders.push({ side, price, size: Number((per[i] * cfg.lot).toFixed(8)), level: i, role: 'ladder' }); });
   }

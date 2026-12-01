@@ -181,7 +181,7 @@ export function describeReplay(out) {
 export function retailLine(runs) {
   const perDay = (r) => (r.st.counts.placed / Math.max(1e-9, r.minutes)) * 1440;
   const fmt = (x) => (x >= 10_000 ? `${Math.round(x / 1000)}k` : Math.round(x).toLocaleString('en-US'));
-  return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 1, 2].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
+  return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 7].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
 }
 
 // PR #75: today's orders split by outcome and how long positions stayed open.
@@ -197,11 +197,11 @@ export function trackLine(r) {
 
 // PR #74: the martingale's extra risk, side by side: worst position and worst drawdown with and without it.
 export function riskLine(runs) {
-  // PR #76: martingale is off by default; the comparison row turns it on.
-  const a = runs.find((r) => r.label === 'martingale on'), b = runs[0];
+  // PR #79: martingale on by default (drawdown only); the comparison row turns it off.
+  const a = runs[0], b = runs.find((r) => r.label === 'no martingale');
   if (!a || !b) return '';
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d)), s = a.st.stats;
-  return `Martingale (adds risk): placed ${s.martiPlaced}, filled ${s.martiFilled}, skipped ${s.martiNoRoom} time${s.martiNoRoom === 1 ? '' : 's'} (position already at MAX_POSITION). `
+  return `Martingale (adds risk): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped ${s.martiNoRoom} time${s.martiNoRoom === 1 ? '' : 's'} (position already at MAX_POSITION). `
     + `Worst position ${n(s.maxAbsPos, 5)} BTC with it, ${n(b.st.stats.maxAbsPos, 5)} without; worst drawdown $${n(s.maxDrawdown, 2)} with it, $${n(b.st.stats.maxDrawdown, 2)} without.`;
 }
 
@@ -209,13 +209,12 @@ export function riskLine(runs) {
 export function replayVariants(env) {
   return [
     { label: 'today', env },
-    { label: 'before PR #73', env: { ...env, QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_WIDEN: '0', QUOTE_INV_TIGHTEN: '0', QUOTE_INV_KAPPA: '0',
-      QUOTE_INV_GAIN: '1', QUOTE_MODE_BASE: '0.5', QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1', QUOTE_HANG_DECAY_S: '0', QUOTE_HANG_MAX_S: '300' } },
-    { label: 'fast re-quote', env: { ...env, QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1' } },
-    { label: 'κ not capped', env: { ...env, QUOTE_KAPPA_ADAPT_MAX: '50' } },
+    { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },
     { label: 'exit +6 bp fixed', env: { ...env, QUOTE_HANG_DECAY_S: '0' } },
-    { label: 'exits per fill', env: { ...env, QUOTE_EXIT_MODE: 'per-fill' } },
+    { label: 'max skew', env: { ...env, QUOTE_INV_GAIN: '4', QUOTE_INV_WIDEN: '3', QUOTE_INV_TIGHTEN: '0.9', QUOTE_INV_KAPPA: '4' } },
     { label: 'mild skew', env: { ...env, QUOTE_INV_GAIN: '1', QUOTE_INV_WIDEN: '1', QUOTE_INV_TIGHTEN: '0', QUOTE_INV_KAPPA: '0' } },
-    { label: 'martingale on', env: { ...env, QUOTE_MARTI_LEVELS: '1' } },
+    { label: 'no martingale', env: { ...env, QUOTE_MARTI_LEVELS: '0' } },
+    { label: 'marti no timer', env: { ...env, QUOTE_MARTI_TIME_S: '0' } },
+    { label: 'fast re-quote', env: { ...env, QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1' } },
   ];
 }
