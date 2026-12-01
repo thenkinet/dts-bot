@@ -397,18 +397,105 @@ await t('PR #73 widths: the fill rate scales the base, never inside the 1 s move
 });
 
 await t('PR #73 in the Maker: few fills tighten, many widen, a signal keeps x1; never past MAX_POSITION', () => {
-  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_FILL_TARGET_PER_H: '30' });
+  const W = { ...ENV, QUOTE_ADAPT: 'width' };
+  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...W, QUOTE_FILL_TARGET_PER_H: '30' });
   assert.ok(few.st.avgFillMult < 0.8, `few fills vs 30/h target -> tighter (x${few.st.avgFillMult})`);
-  const many = runSession(synthetic({ minutes: 60, tradeRate: 1 }), ENV);
+  const many = runSession(synthetic({ minutes: 60, tradeRate: 1 }), W);
   assert.ok(many.st.avgFillMult > 1.5, `hundreds of fills vs 3/h -> wider (x${many.st.avgFillMult})`);
-  const fixed = runSession(synthetic({ minutes: 60, tradeRate: 1 }), { ...ENV, QUOTE_FILL_TARGET_PER_H: '0' });
+  const fixed = runSession(synthetic({ minutes: 60, tradeRate: 1 }), { ...W, QUOTE_FILL_TARGET_PER_H: '0' });
   near(fixed.st.avgFillMult, 1, 1e-12, 'target 0 = fixed');
   for (const r of [few, many, fixed]) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `max position ${r.st.stats.maxAbsPos}`);
   const sig = { v: 1, ts: 1_700_000_000_000, ttl_s: 1e9, qstar: 0, omega: 0, kappa: 5 };
-  const withSig = runSession(synthetic({ minutes: 30, tradeRate: 1 }), ENV, { signal: () => sig });
+  const withSig = runSession(synthetic({ minutes: 30, tradeRate: 1 }), W, { signal: () => sig });
   assert.equal(withSig.st.stats.onDefaults, 0, 'all on the signal'); near(withSig.st.avgFillMult, 1, 1e-12, 'a signal: the fill rate does not move the width');
   const text = describeMaker(many.st);
-  assert.match(text, /Fill rate [\d.]+\/h vs target 3\.0\/h -> width x/); assert.match(text, /avg fill-rate factor x/);
+  assert.match(text, /Fill rate [\d.]+\/h vs target [\d.]+\/h -> width x/); assert.match(text, /avg fill-rate factor x/);
+});
+
+await t('PR #73 κ: the fill rate moves κ (few fills -> bunched near), inventory concentrates the reducing side; always 1..50', () => {
+  const c = quoteConfig({ ...ENV, QUOTE_MODE_BASE: '0', QUOTE_INV_KAPPA: '2' });
+  const base = { centre: 100_000, halfBps: 4, depthBps: 10, bestBid: 99_900, bestAsk: 100_100, hanging: [], inflight: [], params: contractParams(null), block: { BUY: false, SELL: false } };
+  assert.deepEqual(quoteBook(c, { ...base, position: 0 }).kappas, { BUY: 5, SELL: 5 });
+  assert.deepEqual(quoteBook(c, { ...base, position: 0, kappaMult: 4 }).kappas, { BUY: 20, SELL: 20 }, 'fills at 1/4 of target: κ x4');
+  assert.deepEqual(quoteBook(c, { ...base, position: 0, kappaMult: 0.25 }).kappas, { BUY: 1.3, SELL: 1.3 }, 'far too many fills: spread out');
+  const long = quoteBook(c, { ...base, position: 0.0002 }).kappas;
+  near(long.SELL, 10, 1e-9, 'half long: asks (reducing) x2'); near(long.BUY, 2.5, 1e-9, 'bids (adding) /2');
+  const capped = quoteBook(c, { ...base, position: -0.0004, kappaMult: 4, params: { ...contractParams(null), kappa: 50 } }).kappas;
+  assert.deepEqual(capped, { BUY: 50, SELL: 50 }, 'never above 50');
+  const low = quoteBook(c, { ...base, position: 0.0004, kappaMult: 0.25, params: { ...contractParams(null), kappa: 1 } }).kappas;
+  assert.deepEqual(low, { BUY: 1, SELL: 1 }, 'never below 1');
+});
+
+await t('PR #73 κ mode in the Maker: few fills raise κ, the width stays; /quotes says so', () => {
+  const few = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_ADAPT: 'kappa', QUOTE_FILL_TARGET_PER_H: '30', QUOTE_INV_KAPPA: '0' });
+  assert.ok(few.st.avgKappa > 8, `κ up when fills are below target (${few.st.avgKappa})`);
+  const fixed = runSession(synthetic({ minutes: 120, tradeRate: 0.003 }), { ...ENV, QUOTE_ADAPT: 'kappa', QUOTE_FILL_TARGET_PER_H: '0', QUOTE_INV_KAPPA: '0' });
+  near(few.st.avgHalfBps, fixed.st.avgHalfBps, 0.3, 'width not moved by the fill rate in κ mode');
+  assert.ok(few.st.stats.maxAbsPos <= 0.0004 + 1e-12);
+  assert.match(describeMaker(few.st), /-> κ x[\d.]+ \(above 1 = bunched nearer\)/);
+});
+
+await t('PR #73 flat quotes use the nearest level; the lean still works with QUOTE_MODE_BASE 0', () => {
+  assert.deepEqual(sideModes(0, 0), { bid: 0, ask: 0 });
+  assert.deepEqual(sideModes(1, 0), { bid: 0, ask: 1 }, 'want to buy: asks pushed to the far levels');
+  assert.deepEqual(sideModes(-0.5, 0), { bid: 0.5, ask: 0 });
+  assert.deepEqual(sideModes(0.5, 0.5), { bid: 0.25, ask: 0.75 }, 'modeBase 0.5: as before');
+  const c = quoteConfig({ ...ENV, QUOTE_MODE_BASE: '0' });
+  const b = quoteBook(c, { centre: 100_000, halfBps: 4, depthBps: 10, bestBid: 99_900, bestAsk: 100_100, position: 0, hanging: [], inflight: [], params: contractParams(null), block: { BUY: false, SELL: false } });
+  assert.ok(b.orders.some((o) => o.side === 'BUY' && o.level === 0) && b.orders.some((o) => o.side === 'SELL' && o.level === 0), 'level 1 used on both sides');
+});
+
+await t('PR #73 slower re-quoting: a young order stays within the drift limit, never too near the centre; old ones use the tolerance', () => {
+  const des = [{ side: 'BUY', price: 99_960, size: 0.0002 }];
+  const o = (price, sentAt) => [{ id: 'a', side: 'BUY', price, size: 0.0002, sentAt }];
+  const opt = { tolBps: 1, centre: 100_000, t: 5_000, minRestMs: 10_000, maxBps: 3, floorBps: 1.5 };
+  assert.equal(diffOrders(o(99_985, 0), des, opt).keep.length, 1, '2.5 bp nearer than target, young: stays');
+  assert.equal(diffOrders(o(99_955 + 30, 0), des, { ...opt, maxBps: 2 }).keep.length, 0, 'beyond the drift limit: replaced');
+  assert.equal(diffOrders(o(99_900, 0), des, opt).keep.length, 1, '6 bp further out (the safe side): stays up to 9 bp');
+  assert.equal(diffOrders(o(99_990, 0), [{ side: 'BUY', price: 99_985, size: 0.0002 }], opt).keep.length, 0, '1 bp from the centre: below the floor, replaced');
+  assert.equal(diffOrders(o(99_985, 0), des, { ...opt, t: 20_000 }).keep.length, 0, 'old: 1 bp tolerance');
+  assert.equal(diffOrders(o(99_985, 0), des, { tolBps: 1, centre: 100_000 }).keep.length, 0, 'no min rest: as before');
+});
+
+await t('PR #74 martingale: one averaging lot after the wait and the adverse move, exit moved to the new average, never past MAX_POSITION', () => {
+  const env = { ...ENV, MAX_POSITION: '0.0006', QUOTE_MARTI_LEVELS: '1', QUOTE_MARTI_AFTER_S: '60', QUOTE_MARTI_STEP_BPS: '8', QUOTE_MARTI_EDGE_BPS: '1',
+    QUOTE_FILL_TARGET_PER_H: '0', QUOTE_MIN_HALF_BPS: '3', QUOTE_SPREAD_MULT: '0' };
+  const c = quoteConfig(env);
+  let px = 100_000, clock = 0;
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(c, { market, oms, now: () => clock });
+  mk.tick(0);
+  oms.onTrade({ at: 100, px: 99_000, sz: 0.0002, side: 'SELL' });          // one bid fills: long 0.0002
+  assert.equal(oms.position, 0.0002); near(mk.entry.qty, 0.0002, 1e-12);
+  const entry = mk.entry.px;
+  for (clock = 200; clock < 30_000; clock += 100) mk.tick(clock);
+  assert.equal(oms.resting().filter((o) => o.role === 'avg').length, 0, 'not before QUOTE_MARTI_AFTER_S');
+  px = entry * (1 - 10e-4);                                                 // 10 bp against us
+  for (; clock < 65_000; clock += 100) mk.tick(clock);
+  const avg = oms.resting().filter((o) => o.role === 'avg');
+  assert.equal(avg.length, 1, 'one averaging order'); assert.equal(avg[0].side, 'BUY'); assert.equal(avg[0].size, 0.0002);
+  const live = oms.resting().filter((o) => o.side === 'BUY').reduce((a, o) => a + o.remaining, 0);
+  assert.ok(oms.position + live <= 0.0006 + 1e-12, 'all bids filling stays within MAX_POSITION');
+  oms.onTrade({ at: clock, px: avg[0].price - 1, sz: 0.0002, side: 'SELL' });
+  assert.ok(oms.position >= 0.0004 - 1e-12 && oms.position <= 0.0006 + 1e-12);
+  assert.equal(mk.stats.martiFilled, 1);
+  assert.ok(mk.entry.px < entry, 'average entry improved');
+  const exit = oms.resting().filter((o) => o.role === 'hang' && o.meta?.marti);
+  assert.equal(exit.length, 1); near(exit[0].price, Math.ceil(mk.entry.px * 1.0001 * 10) / 10, 0.11, 'exit at the new average + 1 bp');
+  for (clock += 100; clock < 200_000; clock += 100) { px *= 0.9999; mk.tick(clock); }
+  assert.equal(mk.stats.martiPlaced, 1, 'one level only'); assert.ok(mk.stats.maxAbsPos <= 0.0006 + 1e-12);
+});
+
+await t('PR #74 martingale: no room under MAX_POSITION -> nothing placed; off when QUOTE_MARTI_LEVELS 0; replay shows the risk', async () => {
+  const r0 = runSession(synthetic({ minutes: 60, tradeRate: 0.01 }), { ...ENV, QUOTE_MARTI_LEVELS: '0' });
+  assert.equal(r0.st.stats.martiPlaced, 0);
+  const r1 = runSession(synthetic({ minutes: 60, tradeRate: 0.01 }), { ...ENV, QUOTE_MARTI_LEVELS: '2', QUOTE_MARTI_AFTER_S: '10', QUOTE_MARTI_STEP_BPS: '3' });
+  assert.ok(r1.st.stats.maxAbsPos <= 0.0004 + 1e-12, `max position ${r1.st.stats.maxAbsPos}`);
+  assert.ok(r1.st.stats.maxDrawdown >= 0);
+  assert.equal(quoteConfig({ ...ENV, QUOTE_MARTI_LEVELS: '5' }).martiLevels, 2, 'at most 2 levels');
+  const { riskLine } = await import('../src/replay-quotes.js');
+  assert.match(riskLine([{ label: 'today', ...r1 }, { label: 'no martingale', ...r0 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }

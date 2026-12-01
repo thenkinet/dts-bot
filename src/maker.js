@@ -33,9 +33,11 @@ export class Maker {
     this.fillRate = new FillRate(cfg.fillWindowMs, this.startedAt);   // PR #73: our ladder fills per hour
     this.fillMult = 1;                    // smoothed width multiplier from the fill rate
     this.fillAt = null;
+    this.entry = { qty: 0, px: 0, since: null, marti: 0 };   // PR #74: the open position's average entry, for the martingale
     this.last = null;                     // the last tick's decision, for /quotes
     this.stats = { ticks: 0, quoting: 0, gated: 0, reasons: {}, fastCancels: 0, hangs: 0, hangsFilled: 0, hangsDropped: 0,
-      onDefaults: 0, halfSum: 0, halfN: 0, multSum: 0, why: {}, maxAbsPos: 0, pnlStart: null };
+      onDefaults: 0, halfSum: 0, halfN: 0, multSum: 0, why: {}, maxAbsPos: 0, pnlStart: null,
+      pnlPeak: 0, maxDrawdown: 0, martiPlaced: 0, martiFilled: 0, martiNoRoom: 0 };
     oms.onFill = (f) => this.onFill(f);
   }
 
@@ -71,17 +73,21 @@ export class Maker {
     const dt = this.fillAt == null ? 0 : t - this.fillAt;
     this.fillMult += (goal - this.fillMult) * (1 - Math.exp(-dt / this.cfg.fillTauMs));
     this.fillAt = t;
-    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: this.fillMult, position: this.oms.position });
+    const onWidth = this.cfg.adapt !== 'kappa', onKappa = this.cfg.adapt !== 'width';
+    const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position });
+    const kappaMult = onKappa ? 1 / (this.fillMult * this.fillMult) : 1;   // fills at 1/4 of the target: κ x 4
     this.stats.halfSum += w.halfBps; this.stats.multSum += this.fillMult; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
     this.tidyHangs(t, c.price);
-    const hanging = this.oms.resting().filter((o) => o.role === 'hang');
+    this.martingale(t, c.price, w);
+    const hanging = this.oms.resting().filter((o) => o.role === 'hang' || o.role === 'avg');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
-    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
+    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
 
     // ---- 3. Keep / cancel / place ----
     const ladder = this.oms.resting().filter((o) => o.role === 'ladder');
-    const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price });
+    const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price, t,
+      minRestMs: this.cfg.minRestMs, maxBps: this.cfg.requoteMaxBps, floorBps: Math.max(this.cfg.absMinHalfBps, w.parts.vol) });
     for (const o of d.cancel) this.oms.cancel(o.id, t);
     // Hard limit, checked on what can still fill: everything resting plus every order whose cancel has not
     // landed yet (including the ones just cancelled). A new order that does not fit waits for the next tick.
@@ -99,7 +105,11 @@ export class Maker {
     if (pos > this.stats.maxAbsPos) this.stats.maxAbsPos = pos;
     this.stats.lastPx = c.price;
     if (this.stats.pnlStart == null) this.stats.pnlStart = this.oms.pnl(c.price);
-    this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, params, block,
+    const pnl = this.oms.pnl(c.price) - this.stats.pnlStart;     // PR #74: worst drop from the best paper PnL so far
+    if (pnl > this.stats.pnlPeak) this.stats.pnlPeak = pnl;
+    if (this.stats.pnlPeak - pnl > this.stats.maxDrawdown) this.stats.maxDrawdown = this.stats.pnlPeak - pnl;
+    this.stats.kSum = (this.stats.kSum || 0) + (book.kappas.BUY + book.kappas.SELL) / 2;
+    this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, kappas: book.kappas, params, block,
       kept: d.keep.length, cancelled: d.cancel.length, placed: d.place.length };
     return this.last;
   }
@@ -134,12 +144,14 @@ export class Maker {
     const fresh = t >= this.block[side];
     this.block[side] = t + this.cfg.cooldownMs;
     let n = 0;
-    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, why); n++; }
+    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || o.role === 'avg' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, why); n++; }
     return { fresh, n };
   }
 
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
   onFill(f) {
+    this.trackEntry(f);
+    if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; this.exitAtAverage(f.at); return; }
     if (f.role === 'hang') { this.stats.hangsFilled++; return; }
     this.fillRate.add(f.at);              // PR #73: ladder fills set the width (tighter when few, wider when many)
     const side = f.side === 'BUY' ? 'SELL' : 'BUY';
@@ -150,6 +162,60 @@ export class Maker {
     const raw = side === 'SELL' ? f.price * (1 + e) : f.price * (1 - e);
     const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
     this.oms.place({ side, price, size: f.size, role: 'hang', meta: { entry: f.price, at: f.at } }, f.at);
+    this.stats.hangs++;
+  }
+
+  // PR #74: the open position's average entry (fills that add to it average in; fills that reduce it leave the
+  // price; crossing zero starts a new one).
+  trackEntry(f) {
+    const e = this.entry, sgn = f.side === 'BUY' ? 1 : -1, before = e.qty, after = Math.round((before + sgn * f.size) * 1e8) / 1e8;
+    if (Math.abs(after) < 1e-12) { this.entry = { qty: 0, px: 0, since: null, marti: 0 }; return; }
+    if (before === 0 || Math.sign(after) !== Math.sign(before)) { this.entry = { qty: after, px: f.price, since: f.at, marti: 0 }; return; }
+    if (Math.abs(after) > Math.abs(before)) e.px = (e.px * Math.abs(before) + f.price * f.size) / Math.abs(after);
+    e.qty = after;
+  }
+
+  // PR #74: the martingale. One averaging order at a time on the side that adds, only when the position has
+  // waited long enough and the price is far enough against it, and only within MAX_POSITION (ladder orders on
+  // that side are cancelled to make room; the order waits for their cancel to land).
+  martingale(t, px, w) {
+    const cfg = this.cfg, e = this.entry, pos = this.oms.position;
+    const avg = this.oms.resting().filter((o) => o.role === 'avg');
+    const side = pos > 0 ? 'BUY' : 'SELL';
+    for (const o of avg) if (Math.abs(pos) < 1e-12 || o.side !== side || (Math.abs(o.price - px) / px) * 10_000 > cfg.hangMaxBps) this.oms.cancel(o.id, t);
+    if (!cfg.martiLevels || Math.abs(pos) < 1e-12 || e.since == null || e.marti >= cfg.martiLevels) return;
+    if (avg.some((o) => o.side === side) || t - e.since < cfg.martiAfterMs) return;
+    const against = pos > 0 ? ((e.px - px) / e.px) * 10_000 : ((px - e.px) / e.px) * 10_000;
+    if (against < cfg.martiStepBps * (e.marti + 1)) return;
+    const cap = side === 'BUY' ? cfg.maxPosition - pos : cfg.maxPosition + pos;
+    if (cap + 1e-12 < cfg.lot) { if (!e.noRoom) { e.noRoom = true; this.stats.martiNoRoom++; } return; }   // counted once per position
+    let live = 0;
+    for (const o of [...this.oms.resting(), ...(this.oms.inflight?.(t) || [])]) if (o.side === side) live += o.remaining;
+    if (live + cfg.lot > cap + 1e-12) {
+      for (const o of this.oms.resting()) if (o.side === side && o.role === 'ladder') this.oms.cancel(o.id, t);
+      return;                             // placed on a later tick, once those cancels have landed
+    }
+    const half = (w.side?.[side] ?? w.halfBps) / 10_000, tick = cfg.tick;
+    const raw = side === 'BUY' ? px * (1 - half) : px * (1 + half);
+    const price = Number((side === 'BUY' ? Math.floor(raw / tick + 1e-9) * tick : Math.ceil(raw / tick - 1e-9) * tick).toFixed(6));
+    this.oms.place({ side, price, size: cfg.lot, role: 'avg', meta: { entry: e.px, at: t } }, t);
+    this.stats.martiPlaced++;
+  }
+
+  // PR #74: after an averaging fill, every exit is replaced by one for the whole position at the new average
+  // entry + QUOTE_MARTI_EDGE_BPS (closer than the old exits, so the position can close sooner).
+  exitAtAverage(t) {
+    const e = this.entry, pos = this.oms.position;
+    if (Math.abs(pos) < 1e-12) return;
+    for (const o of this.oms.resting()) if (o.role === 'hang') this.oms.cancel(o.id, t);
+    const side = pos > 0 ? 'SELL' : 'BUY', edge = this.cfg.martiEdgeBps / 10_000, tick = this.cfg.tick;
+    const raw = side === 'SELL' ? e.px * (1 + edge) : e.px * (1 - edge);
+    const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
+    // Exits whose cancel has not landed can still fill: the new exit leaves room for them (no flip past flat).
+    const pending = (this.oms.inflight?.(t) || []).filter((o) => o.side === side && o.role === 'hang').reduce((a, o) => a + o.remaining, 0);
+    const size = Math.round((Math.abs(pos) - pending) * 1e8) / 1e8;
+    if (size < 1e-12) return;
+    this.oms.place({ side, price, size, role: 'hang', meta: { entry: e.px, at: t, marti: true } }, t);
     this.stats.hangs++;
   }
 
@@ -178,7 +244,8 @@ export class Maker {
       mode: this.cfg.mode, upMs: t - this.startedAt, last: this.last, resting: rest,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) - (s.pnlStart || 0) : 0, fees: this.oms.fees,
       counts: this.oms.counts, fills: this.oms.fills.slice(-5), stats: s,
-      avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, avgFillMult: s.halfN ? s.multSum / s.halfN : null,
+      avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, avgFillMult: s.halfN ? s.multSum / s.halfN : null, avgKappa: s.halfN ? s.kSum / s.halfN : null,
+      maxDrawdown: s.maxDrawdown, entry: this.entry,
       fillsPerH: this.fillRate.perHour(t), fillMult: this.fillMult, cfg: this.cfg,
     };
   }
@@ -270,20 +337,22 @@ export function describeMaker(st) {
     lines.push(`Params ${L.params.src}: q* ${n(L.params.qstar, 2)}, ω ${n(L.params.omega, 2)}, κ ${n(L.params.kappa, 0)} · lean ${n(L.lean, 2)}`);
     lines.push(`Width: nearest ${n(L.width.halfBps)} bp from centre (set by ${L.width.why}), ladder ${n(L.width.depthBps, 0)} bp deep`);
     if (L.width.side) lines.push(`  bids ${n(L.width.side.BUY)} bp, asks ${n(L.width.side.SELL)} bp (the side that would add to the position sits further)`);
-    if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> width x${n(st.fillMult, 2)} (below 1 = tighter)`);
+    if (L.kappas) lines.push(`  κ bids ${n(L.kappas.BUY)}, asks ${n(L.kappas.SELL)} (high = bunched near the centre; the side that reduces the position is higher)`);
+    if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> ${st.cfg.adapt === 'width' ? `width x${n(st.fillMult, 2)} (below 1 = tighter)` : `κ x${n(1 / (st.fillMult * st.fillMult), 2)} (above 1 = bunched nearer)${st.cfg.adapt === 'both' ? `, width x${n(st.fillMult, 2)}` : ''}`}`);
     if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
   }
   lines.push('', 'Would rest now (price, size BTC, bp from centre):');
   const c = L?.centre?.price;
   if (!st.resting.length) lines.push('  (nothing)');
-  for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : ''}`);
+  for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : o.role === 'avg' ? '  averaging (martingale)' : ''}`);
   lines.push('', 'Since start (paper):');
-  lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp, avg fill-rate factor x${n(st.avgFillMult, 2)}`);
+  lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp, avg κ ${n(st.avgKappa)}, avg fill-rate factor x${n(st.avgFillMult, 2)}`);
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
   if (top) lines.push(`  blocked by: ${top}`);
   lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);
   lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}`);
-  lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees`);
+  lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
+  if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced}, filled ${s.martiFilled}, no room under MAX_POSITION ${s.martiNoRoom}`);
   lines.push('', 'Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
   return lines.join('\n');
 }

@@ -78,6 +78,23 @@ export function quoteConfig(env = {}) {
     fillMultMax: Math.max(1, num(env.QUOTE_FILL_MULT_MAX, 2)),          // widest: twice the normal width
     fillTauMs: Math.max(1, num(env.QUOTE_FILL_TAU_S, 300)) * 1000,      // the multiplier moves over ~5 min, not in jumps
     absMinHalfBps: Math.max(0.5, num(env.QUOTE_ABS_MIN_HALF_BPS, 1.5)), // never nearer than this, whatever the fill rate
+    // PR #73: what the fill rate moves: "kappa" (Thierry's choice: few fills -> κ up, volume bunched near the
+    // centre; many -> κ down, spread out), "width" (the nearest distance) or "both".
+    adapt: ['kappa', 'width', 'both'].includes(env.QUOTE_ADAPT) ? env.QUOTE_ADAPT : 'kappa',
+    invKappa: Math.max(0, num(env.QUOTE_INV_KAPPA, 0)),            // inventory: κ x (1 + this x |x|) on the reducing side, / on the adding side
+    invTighten: clamp(num(env.QUOTE_INV_TIGHTEN, 0), 0, 0.9),          // the side that reduces the position comes this much closer at full size
+    // PR #73: slower re-quoting. A ladder order younger than QUOTE_MIN_REST_S stays while it is within
+    // QUOTE_REQUOTE_MAX_BPS of its target and not nearer the centre than the absolute floor. Fast cancel still pulls it.
+    // PR #74: a small martingale. When a position has waited QUOTE_MARTI_AFTER_S and the price has gone
+    // QUOTE_MARTI_STEP_BPS against its average entry, one more lot is bid (or offered) to average the entry,
+    // and when it fills every exit moves to the new average + QUOTE_MARTI_EDGE_BPS. At most QUOTE_MARTI_LEVELS
+    // per position (0 = off, 2 at most), and never past MAX_POSITION: with MAX_POSITION = 2 lots, only from 1 lot.
+    martiLevels: clamp(Math.floor(num(env.QUOTE_MARTI_LEVELS, 0)), 0, 2),
+    martiAfterMs: Math.max(0, num(env.QUOTE_MARTI_AFTER_S, 60)) * 1000,
+    martiStepBps: Math.max(1, num(env.QUOTE_MARTI_STEP_BPS, 8)),
+    martiEdgeBps: Math.max(0, num(env.QUOTE_MARTI_EDGE_BPS, 1)),
+    minRestMs: Math.max(0, num(env.QUOTE_MIN_REST_S, 0)) * 1000,
+    requoteMaxBps: Math.max(0, num(env.QUOTE_REQUOTE_MAX_BPS, 3)),
     invWiden: Math.max(0, num(env.QUOTE_INV_WIDEN, 1)),                 // side that adds to the position: x (1 + this x |pos|/max)
     premiumTauMs: Math.max(1000, num(env.QUOTE_PREMIUM_TAU_S, 60) * 1000),
     makerFeeBps: num(env.QUOTE_MAKER_FEE_BPS, 0.5),               // Pro maker fee, for the paper PnL
@@ -145,7 +162,9 @@ export function widths(cfg, { sigma1sBps, apiSpreadBps, widen = 1, fillMult = 1,
   const half = raw * widen;
   const x = cfg.maxPosition > 0 ? clamp(position / cfg.maxPosition, -1, 1) : 0;
   const push = 1 + (cfg.invWiden ?? 0) * Math.abs(x);
-  const side = { BUY: x > 0 ? half * push : half, SELL: x < 0 ? half * push : half };
+  // PR #73: the side that reduces the position comes closer (QUOTE_INV_TIGHTEN), never inside the 1 s move nor the floor.
+  const pull = Math.max(abs, parts.vol, half * (1 - (cfg.invTighten ?? 0) * Math.abs(x)));
+  const side = { BUY: x > 0 ? half * push : x < 0 ? pull : half, SELL: x < 0 ? half * push : x > 0 ? pull : half };
   return { halfBps: half, baseBps: base * widen, side, fillMult, depthBps: cfg.depthBps * widen, why, parts };
 }
 
@@ -177,8 +196,11 @@ export function lean({ omega = 0, qstar = 0, x = 0, invGain = 1 }) {
 
 // Mode of each side from the lean: +1 puts the bid peak at the nearest level and the ask peak at the
 // farthest; 0 leaves both at modeBase.
+// The lean moves each peak from modeBase toward 0 (nearest) or 1 (farthest), so it still works with
+// modeBase 0 (PR #73); with modeBase 0.5 this is the same as before.
 export function sideModes(L, modeBase = 0.5) {
-  return { bid: clamp(modeBase * (1 - L), 0, 1), ask: clamp(modeBase * (1 + L), 0, 1) };
+  const move = (m, d) => clamp(d >= 0 ? m + d * (1 - m) : m + d * m, 0, 1);
+  return { bid: move(modeBase, -L), ask: move(modeBase, L) };
 }
 
 // ---- Ladder -------------------------------------------------------------------------------------
@@ -221,25 +243,37 @@ export function quoteBook(cfg, s) {
     BUY: Math.min(cfg.sideMax * (p.sizeMult ?? 1), cfg.maxPosition - s.position) - hangBuy - inflight('BUY'),
     SELL: Math.min(cfg.sideMax * (p.sizeMult ?? 1), cfg.maxPosition + s.position) - hangSell - inflight('SELL'),
   };
+  // PR #73: κ per side = the contract's κ x the fill-rate factor (s.kappaMult), then inventory: the side that
+  // reduces the position concentrates (x (1 + invKappa |x|)), the side that adds spreads out (/ the same). 1..50.
+  const inv = 1 + (cfg.invKappa ?? 0) * Math.min(1, Math.abs(x));
+  const kOf = (side) => {
+    const reduces = (side === 'SELL' && x > 0) || (side === 'BUY' && x < 0), adds = (side === 'BUY' && x > 0) || (side === 'SELL' && x < 0);
+    const k = p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1);
+    return Math.round(clamp(k, CONTRACT.kappa.min, CONTRACT.kappa.max) * 10) / 10;
+  };
+  const kappas = { BUY: kOf('BUY'), SELL: kOf('SELL') };
   const orders = [];
   for (const side of ['BUY', 'SELL']) {
     if (s.block?.[side]) continue;
     const lots = Math.floor(Math.max(0, room[side]) / cfg.lot + 1e-9);
     if (!lots) continue;
     const prices = ladderPrices({ side, centre: s.centre, halfBps: s.halfBySide?.[side] ?? s.halfBps, depthBps: s.depthBps, levels: cfg.levels, tick: cfg.tick, bestBid: s.bestBid, bestAsk: s.bestAsk });
-    const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: p.kappa, lots });
+    const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: kappas[side], lots });
     prices.forEach((price, i) => { if (per[i]) orders.push({ side, price, size: Number((per[i] * cfg.lot).toFixed(8)), level: i, role: 'ladder' }); });
   }
-  return { orders, lean: L, modes, room };
+  return { orders, lean: L, modes, room, kappas };
 }
 
 // ---- Diff ---------------------------------------------------------------------------------------
 // resting / desired: [{ side, price, size, ... }]. A resting order stays when a desired one on the same
 // side has the same size and a price within tolBps (it keeps its queue place); everything else that is
 // resting is cancelled and everything else desired is placed.
-export function diffOrders(resting, desired, { tolBps = 1, centre: c } = {}) {
+// PR #73: { t, minRestMs, maxBps, floorBps }: an order younger than minRestMs is kept while within maxBps of
+// its nearest target (3 x maxBps when it sits further out than the target) and at least floorBps from the
+// centre (orders slow down; fast cancel still works).
+export function diffOrders(resting, desired, { tolBps = 1, centre: c, t = 0, minRestMs = 0, maxBps = 0, floorBps = 0 } = {}) {
   const keep = [], cancel = [], used = new Set();
-  for (const r of resting) {
+  for (const r of [...resting].sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))) {
     let best = -1, bestD = Infinity;
     desired.forEach((d, j) => {
       if (used.has(j) || d.side !== r.side || Math.abs(d.size - r.size) > 1e-12) return;
@@ -247,7 +281,12 @@ export function diffOrders(resting, desired, { tolBps = 1, centre: c } = {}) {
       if (dist < bestD) { bestD = dist; best = j; }
     });
     const ref = c || r.price;
-    if (best >= 0 && (bestD / ref) * 10_000 <= tolBps + 1e-9) { used.add(best); keep.push(r); } else cancel.push(r);
+    const young = minRestMs > 0 && r.sentAt != null && t - r.sentAt < minRestMs;
+    // A young order further out than its target (safer) may drift 3x as far as one that ended up nearer.
+    const further = best >= 0 && (r.side === 'BUY' ? r.price < desired[best].price : r.price > desired[best].price);
+    const lim = young ? Math.max(tolBps, further ? 3 * maxBps : maxBps) : tolBps;
+    const safe = !young || !c || (r.side === 'BUY' ? (c - r.price) / c : (r.price - c) / c) * 10_000 >= floorBps - 1e-9;
+    if (best >= 0 && safe && (bestD / ref) * 10_000 <= lim + 1e-9) { used.add(best); keep.push(r); } else cancel.push(r);
   }
   const place = desired.filter((_, j) => !used.has(j));
   return { keep, cancel, place };
