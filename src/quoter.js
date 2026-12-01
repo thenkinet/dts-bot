@@ -120,6 +120,12 @@ export function quoteConfig(env = {}) {
     martiTimeMs: Math.max(0, num(env.QUOTE_MARTI_TIME_S, 0)) * 1000,
     martiMult: clamp(num(env.QUOTE_MARTI_MULT, 1), 0.1, 2),   // PR #75: averaging order = this x the position (1 = double it), in whole lots, within MAX_POSITION
     minRestMs: Math.max(0, num(env.QUOTE_MIN_REST_S, 0)) * 1000,
+    // PR #87 (Thierry): adaptive rest, like κ. "on" (defaults only): the same smoothed fill-rate factor sets the
+    // minimum rest. On target: QUOTE_MIN_REST_S. Fewer fills -> longer, up to QUOTE_REST_MAX_S at half the target's
+    // factor (fills at 1/4 of the target); more fills -> much shorter, down to QUOTE_REST_MIN_S at 4x the target.
+    restAdapt: env.QUOTE_REST_ADAPT === 'on',
+    restMinMs: Math.max(0.5, num(env.QUOTE_REST_MIN_S, 2)) * 1000,
+    restMaxMs: Math.max(0, num(env.QUOTE_REST_MAX_S, 60)) * 1000,
     requoteMaxBps: Math.max(0, num(env.QUOTE_REQUOTE_MAX_BPS, 3)),
     invWiden: Math.max(0, num(env.QUOTE_INV_WIDEN, 1)),                 // side that adds to the position: x (1 + this x |pos|/max)
     premiumTauMs: Math.max(1000, num(env.QUOTE_PREMIUM_TAU_S, 60) * 1000),
@@ -309,6 +315,16 @@ export function quoteBook(cfg, s) {
 // PR #73: { t, minRestMs, maxBps, floorBps }: an order younger than minRestMs is kept while within maxBps of
 // its nearest target (3 x maxBps when it sits further out than the target) and at least floorBps from the
 // centre (orders slow down; fast cancel still works).
+// PR #87: the minimum rest for this tick. fillMult runs 0.5 (too few fills) .. 1 (on target) .. 2 (too many), and the
+// rest moves on a log scale from QUOTE_REST_MAX_S through QUOTE_MIN_REST_S to QUOTE_REST_MIN_S.
+export function restFor(cfg, { fillMult = 1, src = 'defaults' } = {}) {
+  if (!cfg.restAdapt || src !== 'defaults') return cfg.minRestMs;
+  const lo = Math.min(cfg.restMinMs, cfg.restMaxMs), hi = Math.max(cfg.restMinMs, cfg.restMaxMs);
+  const base = Math.max(lo, Math.min(hi, cfg.minRestMs || lo));
+  const x = Math.max(-1, Math.min(1, Math.log2(Math.max(1e-6, fillMult))));
+  return Math.round(x < 0 ? base * (hi / base) ** -x : base * (lo / base) ** x);
+}
+
 export function diffOrders(resting, desired, { tolBps = 1, centre: c, t = 0, minRestMs = 0, maxBps = 0, floorBps = 0 } = {}) {
   const keep = [], cancel = [], used = new Set();
   const left = desired.map((d) => d.size);   // PR #75: what each target still needs once kept orders count against it

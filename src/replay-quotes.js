@@ -212,6 +212,7 @@ export function replayVariants(env) {
     // PR #87 (Thierry): rest longer so the price comes to our quotes (today 30 s, cap about 60 s)
     { label: 'rest 45 s', env: { ...env, QUOTE_MIN_REST_S: '45' } },
     { label: 'rest 60 s', env: { ...env, QUOTE_MIN_REST_S: '60' } },
+    { label: 'adaptive rest', env: { ...env, QUOTE_REST_ADAPT: 'on', QUOTE_REST_MIN_S: '2', QUOTE_REST_MAX_S: '60' } },
     { label: 'no flat rule', env: { ...env, QUOTE_FLAT_AFTER_S: '0' } },
     { label: 'flat, floor 1.5', env: { ...env, QUOTE_FLAT_MIN_HALF_BPS: '1.5' } },
     { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },
