@@ -185,7 +185,8 @@ await t('PR #78 monitor: bars carry the position, the exit price and the average
   assert.deepEqual(b1.exit, [101.5, 101.2, null, null], 'flat = no exit; older rows have none');
   assert.deepEqual(b1.entry, [99, 99.3, null, null]);
   const b15 = await readBars({ list: st.list, tf: '15m', from: m, to: m + 240_000 });
-  assert.deepEqual([b15.pos[0], b15.exit[0]], [0.0002, null], 'the bar\'s close: its last minute');
+  assert.deepEqual([b15.pos[0], b15.exit[0], b15.entry[0], b15.xpos[0], b15.xpx[0]], [0.0002, 101.2, 99.3, 0.0004, 100],
+    'PR #84: position at the close, but the exit from the bar\'s last minute with one (a position closed inside the bar still shows)');
 });
 
 await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/good blue, sell/down/bad red', async () => {
