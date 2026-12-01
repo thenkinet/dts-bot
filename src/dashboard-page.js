@@ -1,5 +1,5 @@
 // dashboard-page.js: the trade dashboard page (PR #63; timeframes and UTC+1 in PR #65; paper orders, the Tuning
-// screen and a 1 s refresh in PR #66), a Telegram Mini App served at /app. READ-ONLY.
+// screen and a 1 s refresh in PR #66; tidied in PR #77), a Telegram Mini App served at /app. READ-ONLY.
 // The page holds no data and no secret: it asks /app/data with Telegram's signed launch data, which only the
 // owner's Telegram account can produce. It has no button that trades.
 // Scripts: Telegram's own Mini App script, and Lightweight Charts 4.2.0 (pinned) from unpkg.
@@ -57,6 +57,8 @@ th,td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--grid);white
 th:first-child,td:first-child{text-align:left}
 th{color:var(--muted);font-weight:500}
 .tblwrap{overflow-x:auto;background:var(--card);border-radius:10px;padding:4px 6px}
+#settings td:last-child{white-space:normal;text-align:left;color:var(--muted)}
+#settings td:nth-child(2){font-weight:600}
 #msg{padding:24px 0;text-align:center;color:var(--muted)}
 #msg:empty{display:none}
 </style>
@@ -84,7 +86,7 @@ th{color:var(--muted);font-weight:500}
   </div>
   <div class="legend" id="olegend">
     <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>Each paper order while it rests (thicker = bigger; dashed = exit)</span>
-    <span>a bar ends = cancelled or filled</span><span style="color:var(--fast)">× fast cancel</span><span>× pulled (quoting blocked)</span><span>● fill</span>
+    <span id="odetail"><span>a bar ends = cancelled or filled</span> <span style="color:var(--fast)">× fast cancel</span> <span>× pulled (quoting blocked)</span></span><span>● fill</span>
     <span id="onote"></span>
   </div>
   <div id="chart"><canvas id="ov"></canvas><div id="hover"></div></div>
@@ -98,6 +100,9 @@ th{color:var(--muted);font-weight:500}
       <span class="sp"></span><span class="when" id="twhen"></span>
     </div>
     <div class="grid" id="ttiles"></div>
+    <h3>Quoting now</h3>
+    <p class="sub">What the paper quoting is doing at this moment, and its counters since the engine last started.</p>
+    <div class="tblwrap"><table id="settings"></table></div>
     <h3>Paper PnL, split</h3>
     <p class="sub">From the start of the window, in $. Total = spread captured + inventory − fees. Spread captured: each fill's distance to our centre price × size. Inventory: what holding the position won or lost.</p>
     <div class="legend">
@@ -267,23 +272,10 @@ th{color:var(--muted);font-weight:500}
       t.push(tile('Paper PnL', (p.pnl >= 0 ? '+' : '') + n(p.pnl, 2) + ' $', 'after ' + n(p.fees, 3) + ' $ fees', p.pnl >= 0 ? 'ok' : 'bad'));
       t.push(tile('Paper fills', String(p.fills), '$' + n(p.volume, 0) + ' traded, since ' + dur(p.upMs) + ' ago'));
       t.push(tile('Quoting (paper)', p.quoting ? 'Yes' : 'No', p.quoting ? 'nearest ' + n(p.halfBps) + ' bp from centre' : esc((p.reasons || []).join('; ')), p.quoting ? 'ok' : 'bad'));
-      if (p.now) {
-        var W = p.now, kd = W.kappas || {}, wd = W.width || {};
-        t.push(tile('Quotes now', 'bids ' + n(wd.BUY) + ' bp · asks ' + n(wd.SELL) + ' bp', 'κ bids ' + n(kd.BUY) + ' · asks ' + n(kd.SELL) + ' · skew ' + n(W.lean, 2) + ' (+1 = buy side favoured)'));
-        if (W.fillTarget) t.push(tile('Fill rate', n(W.fillsPerH, 1) + ' / h', 'target ' + n(W.fillTarget, 0) + ' / h → ' + esc(W.adapt || '') + ' factor ×' + n(W.fillMult, 2) + ' (below 1 = tighter)'));
-      }
-      if (p.limit != null) t.push(tile('Position limit', n(p.limit, 4) + ' BTC', 'MAX_POSITION · now ' + n(p.position, 5) + (p.drawdown != null ? ' · worst drawdown ' + n(p.drawdown, 2) + ' $' : '')));
-      if (p.marti && p.marti.levels) t.push(tile('Martingale', p.marti.resting ? 'Averaging order out' : p.marti.used ? p.marti.used + ' of ' + p.marti.levels + ' used' : 'Ready', 'adds risk · placed ' + p.marti.placed + ', filled ' + p.marti.filled + ' since start', p.marti.resting || p.marti.used ? 'bad' : ''));
-      if (p.track) {
-        var T = p.track, lv = function (a) { return (a || []).map(function (x) { return n(x, 1); }).join(' ') || '–'; };
-        t.push(tile('Orders (paper)', String(T.orders.placed) + ' placed', T.orders.filled + ' filled · ' + T.orders.cancelCycle + ' cancelled new cycle · ' + T.orders.cancelToxic + ' toxic flow · ' + T.orders.cancelPull + ' gate'));
-        t.push(tile('Positions closed', String(T.cycles.n), T.cycles.byExit + ' by an exit · open ' + dur(T.cycles.avgMs) + ' on average, longest ' + dur(T.cycles.maxMs)));
-        t.push(tile('Lots per level', 'bids ' + lv(T.levels.BUY), 'asks ' + lv(T.levels.SELL) + ' · beta when flat ' + (T.levels.flat || []).join(' ')));
-      }
-      if (p.params) t.push(tile('Parameters', esc(p.params.src), 'q* ' + n(p.params.qstar, 2) + ', ω ' + n(p.params.omega, 2) + ', κ ' + n(p.params.kappa, 0)));
     } else t.push(tile('Paper quoting', 'Off', 'QUOTING is not "shadow"'));
     if (L.bbo) t.push(tile('Paradex best', n(L.bbo.bid) + ' / ' + n(L.bbo.ask), 'fair ' + n(L.fair) + (L.perp ? ' · perp ' + n(L.perp) : '')));
     $('tiles').innerHTML = t.join('');
+    settings(p);
     var f = ['<div><b>Feeds</b><span>' + (L.gate ? (L.gate.ok ? '<span class="ok">quoting allowed</span>' : '<span class="bad">quoting blocked</span>') : '') + '</span></div>'];
     Object.keys(L.feeds || {}).forEach(function (k) {
       var x = L.feeds[k];
@@ -292,6 +284,37 @@ th{color:var(--muted);font-weight:500}
     if (L.paradexState) f.push('<div><span>Paradex state</span><span>' + esc(L.paradexState) + '</span></div>');
     f.push('<div><span>Updated</span><span>' + hms(L.at) + ' UTC+1' + '</span></div>');
     $('feeds').innerHTML = f.join('');
+  }
+
+  // PR #77: the quoting settings and counters (PRs #73–#76) as one table on the Tuning tab, not a dozen tiles
+  // under the chart. One row each: what, now, details.
+  function settings(p) {
+    var r = [];
+    var row = function (k, v, s, cls) { r.push('<tr><td>' + k + '</td><td class="' + (cls || '') + '">' + v + '</td><td>' + (s || '') + '</td></tr>'); };
+    if (!p) row('Paper quoting', 'Off', 'QUOTING is not "shadow"');
+    else {
+      row('Quoting', p.quoting ? 'Yes' : 'No', p.quoting ? 'nearest ' + n(p.halfBps) + ' bp from centre' : esc((p.reasons || []).join('; ')), p.quoting ? 'ok' : 'bad');
+      if (p.now) {
+        var W = p.now, kd = W.kappas || {}, wd = W.width || {};
+        row('Width (bp from centre)', 'bids ' + n(wd.BUY) + ' · asks ' + n(wd.SELL), 'nearest level each side');
+        row('κ (concentration)', 'bids ' + n(kd.BUY) + ' · asks ' + n(kd.SELL), 'high = bunched near the centre');
+        row('Skew', n(W.lean, 2), '+1 = buy side favoured, −1 = sell side');
+        if (W.fillTarget) row('Fill rate', n(W.fillsPerH, 1) + ' / h', 'target ' + n(W.fillTarget, 0) + ' / h → ' + esc(W.adapt || '') + ' factor ×' + n(W.fillMult, 2) + ' (below 1 = tighter)');
+      }
+      if (p.limit != null) row('Position', n(p.position, 5) + ' of ' + n(p.limit, 4) + ' BTC', 'MAX_POSITION' + (p.drawdown != null ? ' · worst drawdown ' + n(p.drawdown, 2) + ' $' : ''));
+      if (p.marti && p.marti.levels) row('Martingale', p.marti.resting ? 'Averaging order out' : p.marti.used ? p.marti.used + ' of ' + p.marti.levels + ' used' : 'Ready', 'adds risk · placed ' + p.marti.placed + ', filled ' + p.marti.filled + ' since start', p.marti.resting || p.marti.used ? 'bad' : '');
+      else if (p.marti) row('Martingale', 'Off', 'QUOTE_MARTI_LEVELS = 0');
+      if (p.track) {
+        var T = p.track, lv = function (a) { return (a || []).map(function (x) { return n(x, 1); }).join(' ') || '–'; };
+        row('Orders placed', String(T.orders.placed), T.orders.filled + ' filled · cancelled: ' + T.orders.cancelCycle + ' new cycle, ' + T.orders.cancelToxic + ' toxic flow, ' + T.orders.cancelPull + ' gate');
+        row('Positions closed', String(T.cycles.n), T.cycles.byExit + ' by an exit · open ' + dur(T.cycles.avgMs) + ' on average, longest ' + dur(T.cycles.maxMs));
+        row('Lots per level, bids', lv(T.levels.BUY), 'average, nearest first · beta when flat ' + (T.levels.flat || []).join(' '));
+        row('Lots per level, asks', lv(T.levels.SELL), '');
+      }
+      if (p.params) row('Parameters', esc(p.params.src), 'q* ' + n(p.params.qstar, 2) + ', ω ' + n(p.params.omega, 2) + ', κ ' + n(p.params.kappa, 0));
+      row('Since', dur(p.upMs) + ' ago', 'counters restart with each deploy');
+    }
+    $('settings').innerHTML = r.join('');
   }
 
   function buttons() {
@@ -347,19 +370,26 @@ th{color:var(--muted);font-weight:500}
     octx.clearRect(0, 0, w, h);
     if (state.tf !== '1m' || !state.data || !O.list.length && !O.fills.length) return;
     var now = Date.now(), lot = O.lot || 0.0002;
+    // PR #77: zoomed out (less than ~24 px per minute: more than ~40 minutes on a phone-wide chart), the thousands of orders made a
+    // solid band over the candles: draw them thin and faint, without the × marks. Zoom in for the full detail.
+    var x0b = chart.timeScale().logicalToCoordinate(0), x1b = chart.timeScale().logicalToCoordinate(1);
+    var detail = x0b != null && x1b != null && x1b - x0b >= 24;
+    $('odetail').style.display = detail ? '' : 'none';
+    $('onote').textContent = O.truncated ? '(newest 30,000 orders shown: zoom in for all)' : detail ? '' : '(zoom in to see each order clearly)';
     octx.lineCap = 'butt';
     O.list.forEach(function (o) {
       var x0 = xOf(o[0]), x1 = xOf(o[1] == null ? now : o[1]), y = S.fair.priceToCoordinate(o[3]);
       if (x0 == null || x1 == null || y == null || x1 < 0 || x0 > w || y < -5 || y > h + 5) return;
-      var buy = o[2] > 0, th = Math.max(1.5, Math.min(10, 2.5 * o[4] / lot));
-      octx.globalAlpha = o[1] == null ? 0.9 : 0.6;
+      // PR #77: thickness grows with the square root of the lots (the single exit can hold 10 lots since PR #75-#76)
+      var buy = o[2] > 0, lots = Math.max(1, o[4] / lot), th = detail ? Math.min(7, 1 + 1.5 * Math.sqrt(lots)) : 1;
+      octx.globalAlpha = detail ? (o[1] == null ? 0.9 : 0.55) : (o[1] == null ? 0.7 : 0.18);
       octx.strokeStyle = buy ? BUYC : SELLC; octx.lineWidth = th;
       octx.setLineDash(o[6] === 1 ? [4, 3] : []);
-      octx.beginPath(); octx.moveTo(x0, y); octx.lineTo(Math.max(x1, x0 + 2), y); octx.stroke();
+      octx.beginPath(); octx.moveTo(x0, y); octx.lineTo(Math.max(x1, x0 + (detail ? 2 : 1)), y); octx.stroke();
       octx.setLineDash([]);
-      if (o[7] === 2 || o[7] === 3) {   // a plain re-quote cancel just ends its bar
-        var k = o[7] === 2 ? 4 : 2.5;
-        octx.globalAlpha = 1; octx.strokeStyle = o[7] === 2 ? FASTC : MUTEDC; octx.lineWidth = o[7] === 2 ? 2 : 1;
+      if (detail && (o[7] === 2 || o[7] === 3)) {   // a plain re-quote cancel just ends its bar
+        var k = o[7] === 2 ? 3 : 2.5;
+        octx.globalAlpha = 0.8; octx.strokeStyle = o[7] === 2 ? FASTC : MUTEDC; octx.lineWidth = o[7] === 2 ? 1.5 : 1;
         octx.beginPath(); octx.moveTo(x1 - k, y - k); octx.lineTo(x1 + k, y + k); octx.moveTo(x1 + k, y - k); octx.lineTo(x1 - k, y + k); octx.stroke();
       }
     });
