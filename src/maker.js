@@ -156,9 +156,10 @@ export class Maker {
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
   onFill(f) {
     this.trackEntry(f);
-    if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; this.exitAtAverage(f.at); return; }
+    if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; if (this.cfg.exitMode !== 'average') this.exitAtAverage(f.at); return; }
     if (f.role === 'hang') { this.stats.hangsFilled++; return; }
     this.fillRate.add(f.at);              // PR #73: ladder fills set the width (tighter when few, wider when many)
+    if (this.cfg.exitMode === 'average') return;   // PR #76: the single average exit is kept in tidyHangs
     const side = f.side === 'BUY' ? 'SELL' : 'BUY';
     // The other half of the pair: the exit sits where the opposite quote was when we got filled (twice the
     // half-width past the fill price), plus QUOTE_HANG_EDGE_BPS.
@@ -166,7 +167,7 @@ export class Maker {
     const e = (2 * half + this.cfg.hangEdgeBps) / 10_000, tick = this.cfg.tick;
     const raw = side === 'SELL' ? f.price * (1 + e) : f.price * (1 - e);
     const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
-    this.oms.place({ side, price, size: f.size, role: 'hang', meta: { entry: f.price, at: f.at } }, f.at);
+    this.oms.place({ side, price, size: f.size, role: 'hang', meta: { entry: f.price, at: f.at, startBps: 2 * half + this.cfg.hangEdgeBps } }, f.at);
     this.stats.hangs++;
   }
 
@@ -176,9 +177,9 @@ export class Maker {
     const e = this.entry, sgn = f.side === 'BUY' ? 1 : -1, before = e.qty, after = Math.round((before + sgn * f.size) * 1e8) / 1e8;
     if (Math.abs(after) < 1e-12) { this.closeCycle(f); this.entry = { qty: 0, px: 0, since: null, marti: 0 }; return; }
     if (before !== 0 && Math.sign(after) !== Math.sign(before)) this.closeCycle(f);
-    if (before === 0 || Math.sign(after) !== Math.sign(before)) { this.entry = { qty: after, px: f.price, since: f.at, marti: 0 }; return; }
+    if (before === 0 || Math.sign(after) !== Math.sign(before)) { this.entry = { qty: after, px: f.price, since: f.at, changed: f.at, marti: 0 }; return; }
     if (Math.abs(after) > Math.abs(before)) e.px = (e.px * Math.abs(before) + f.price * f.size) / Math.abs(after);
-    e.qty = after;
+    e.qty = after; e.changed = f.at;
   }
 
   // PR #75: a position went back to flat (or through it): how long it was open and whether an exit closed it.
@@ -234,19 +235,78 @@ export class Maker {
     const pending = (this.oms.inflight?.(t) || []).filter((o) => o.side === side && o.role === 'hang').reduce((a, o) => a + o.remaining, 0);
     const size = Math.round((Math.abs(pos) - pending) * 1e8) / 1e8;
     if (size < 1e-12) return;
-    this.oms.place({ side, price, size, role: 'hang', meta: { entry: e.px, at: t, marti: true } }, t);
+    this.oms.place({ side, price, size, role: 'hang', meta: { entry: e.px, at: t, marti: true, startBps: this.cfg.martiEdgeBps } }, t);
     this.stats.hangs++;
   }
 
   // Exits that are too old or too far go; exits larger than the position (a ladder order closed some of it)
   // shrink, so a hanging order never adds to the position.
   tidyHangs(t, px) {
+    if (this.cfg.exitMode === 'average') return this.averageExit(t, px);
+    const cfg = this.cfg, tick = cfg.tick;
     const cap = { SELL: Math.max(0, this.oms.position), BUY: Math.max(0, -this.oms.position) };
-    for (const o of this.oms.resting().filter((x) => x.role === 'hang').sort((a, b) => b.meta.at - a.meta.at)) {
-      const far = (Math.abs(o.price - px) / px) * 10_000 > this.cfg.hangMaxBps, old = t - o.meta.at > this.cfg.hangMaxMs;
-      if (far || old || cap[o.side] < o.remaining - 1e-12) { this.oms.cancel(o.id, t); this.stats.hangsDropped++; continue; }
-      cap[o.side] -= o.remaining;
+    // PR #76: replacements wait until no cancelled exit on that side can still fill (no flip past flat).
+    const inflight = { BUY: 0, SELL: 0 };
+    for (const o of this.oms.inflight?.(t) || []) if (o.role === 'hang') inflight[o.side] += o.remaining;
+    for (const o of this.oms.resting().filter((x) => x.role === 'hang')) cap[o.side] -= o.remaining;
+    const queue = this.hangQueue || [];
+    this.hangQueue = [];
+    for (const h of queue) {
+      if (inflight[h.side] > 1e-12) { this.hangQueue.push(h); continue; }
+      const size = Math.round(Math.min(h.size, cap[h.side]) * 1e8) / 1e8;
+      if (size < 1e-12) continue;
+      this.oms.place({ side: h.side, price: this.exitPrice(h.meta, h.side, t, px), size, role: 'hang', meta: h.meta }, t);
+      cap[h.side] -= size;
     }
+    const cap2 = { SELL: Math.max(0, this.oms.position), BUY: Math.max(0, -this.oms.position) };
+    for (const o of this.oms.resting().filter((x) => x.role === 'hang').sort((a, b) => b.meta.at - a.meta.at)) {
+      const far = (Math.abs(o.price - px) / px) * 10_000 > cfg.hangMaxBps, old = t - o.meta.at > cfg.hangMaxMs;
+      if (far || old || cap2[o.side] <= 1e-12) { this.oms.cancel(o.id, t); this.stats.hangsDropped++; continue; }
+      const want = Math.round(Math.min(o.remaining, cap2[o.side]) * 1e8) / 1e8;
+      cap2[o.side] -= want;
+      // PR #76: an exit larger than the position shrinks (it used to be dropped), and an ageing exit moves closer.
+      const target = cfg.hangDecayMs > 0 ? this.exitPrice(o.meta, o.side, t, px) : o.price;
+      if (want < o.remaining - 1e-12 || Math.abs(target - o.price) >= tick * 0.5 && (Math.abs(target - o.price) / px) * 10_000 >= 1) {
+        this.oms.cancel(o.id, t);
+        this.hangQueue.push({ side: o.side, size: want, meta: o.meta });
+        this.stats.hangsMoved = (this.stats.hangsMoved || 0) + 1;
+      }
+    }
+  }
+
+  // PR #76 (Thierry's model): one exit for the whole position, at the average entry + QUOTE_EXIT_BPS, redone when
+  // the position changes; it moves toward breakeven (then QUOTE_HANG_LOSS_BPS past it) as time passes since that
+  // change. Always passive. A new exit waits until the old one's cancel has landed (never more than the position).
+  averageExit(t, px) {
+    const cfg = this.cfg, e = this.entry, pos = this.oms.position, tick = cfg.tick;
+    const hangs = this.oms.resting().filter((o) => o.role === 'hang');
+    if (Math.abs(pos) < 1e-12 || e.since == null) { for (const o of hangs) this.oms.cancel(o.id, t); return; }
+    const side = pos > 0 ? 'SELL' : 'BUY', size = Math.round(Math.abs(pos) * 1e8) / 1e8;
+    const meta = { entry: e.px, at: e.changed ?? e.since, startBps: cfg.exitBps, avgExit: true };
+    const price = this.exitPrice(meta, side, t, px);
+    const ok = hangs.length === 1 && hangs[0].side === side && Math.abs(hangs[0].remaining - size) < 1e-12
+      && hangs[0].meta?.at === meta.at && Math.abs((hangs[0].meta?.entry ?? 0) - meta.entry) < 1e-9
+      && (Math.abs(price - hangs[0].price) < tick * 0.5 || (Math.abs(price - hangs[0].price) / px) * 10_000 < Math.max(1, cfg.requoteMaxBps))
+      // placed at least the floor away from the centre; kept while the centre has not gone past it (a centre moving
+      // toward our exit is the chance to be filled, not a reason to move it away)
+      && (side === 'SELL' ? hangs[0].price >= px : hangs[0].price <= px);
+    if (ok) return;
+    for (const o of hangs) { this.oms.cancel(o.id, t); this.stats.hangsMoved = (this.stats.hangsMoved || 0) + 1; }
+    if ((this.oms.inflight?.(t) || []).some((o) => o.role === 'hang')) return;   // next tick
+    this.oms.place({ side, price, size, role: 'hang', meta }, t);
+    this.stats.hangs++;
+  }
+
+  // PR #76: where an exit should rest now. Starts meta.startBps past the entry (the paired quote), then moves
+  // linearly to QUOTE_HANG_LOSS_BPS on the losing side of the entry over QUOTE_HANG_DECAY_S. Always passive.
+  exitPrice(meta, side, t, px) {
+    const cfg = this.cfg, tick = cfg.tick;
+    const s0 = meta.startBps ?? 0, k = cfg.hangDecayMs > 0 ? Math.min(1, Math.max(0, t - meta.at) / cfg.hangDecayMs) : 0;
+    const off = (s0 - (s0 + cfg.hangLossBps) * k) / 10_000;
+    let p = side === 'SELL' ? meta.entry * (1 + off) : meta.entry * (1 - off);
+    const floor = cfg.absMinHalfBps / 10_000;
+    p = side === 'SELL' ? Math.max(p, px * (1 + floor)) : Math.min(p, px * (1 - floor));
+    return Number((side === 'SELL' ? Math.ceil(p / tick - 1e-9) * tick : Math.floor(p / tick + 1e-9) * tick).toFixed(6));
   }
 
   pullAll(t, why) {
@@ -384,7 +444,7 @@ export function describeMaker(st) {
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
   if (top) lines.push(`  blocked by: ${top}`);
   lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);
-  lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}`);
+  lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}, moved closer or resized ${s.hangsMoved || 0}`);
   const T = st.track;
   if (T) {
     lines.push(`  orders: placed ${T.orders.placed}, filled ${T.orders.filled}, cancelled ${T.orders.cancelCycle} (new cycle) + ${T.orders.cancelToxic} (toxic flow) + ${T.orders.cancelPull} (gate closed)`);
