@@ -2,6 +2,8 @@
 // screen and a 1 s refresh in PR #66; tidied in PR #77), a Telegram Mini App served at /app. READ-ONLY.
 // The page holds no data and no secret: it asks /app/data with Telegram's signed launch data, which only the
 // owner's Telegram account can produce. It has no button that trades.
+// PR #78: Thierry is colour-blind: never red and green together. Blue = buy / up / good, red = sell / down / bad;
+// other series in gold and purple.
 // Scripts: Telegram's own Mini App script, and Lightweight Charts 4.2.0 (pinned) from unpkg.
 export const DASHBOARD_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
@@ -12,11 +14,11 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{color-scheme:light;--bg:#ffffff;--card:#f5f5f4;--text:#191919;--muted:#666666;--grid:#ececec;--line:#d6d6d6;
-  --book:#9a9a9a;--fair:#257de0;--perp:#f47230;--paper:#00a383;--buy:#008a17;--sell:#ec4647;--ok:#008a17;--bad:#c62d2e;
-  --s1:#257de0;--s2:#f47230;--s3:#00b894;--fast:#f2a600}
+  --book:#9a9a9a;--fair:#1f6fd1;--perp:#b07d00;--paper:#7b3fd6;--buy:#1f6fd1;--sell:#d63a3a;--ok:#1f6fd1;--bad:#d63a3a;
+  --s1:#1f6fd1;--s2:#b07d00;--s3:#7b3fd6;--fast:#b07d00}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#191919;--card:#242424;--text:#efefef;--muted:#9c9c9c;--grid:#2b2b2b;--line:#3a3a3a;
-  --book:#7d7d7d;--fair:#338ced;--perp:#e76624;--paper:#00a888;--buy:#0aac23;--sell:#eb6263;--ok:#0aac23;--bad:#eb6263;
-  --s1:#338ced;--s2:#e76624;--s3:#00a888;--fast:#d28e05}
+  --book:#7d7d7d;--fair:#4a95f0;--perp:#d9a520;--paper:#a77bf3;--buy:#4a95f0;--sell:#ef6464;--ok:#4a95f0;--bad:#ef6464;
+  --s1:#4a95f0;--s2:#d9a520;--s3:#a77bf3;--fast:#d9a520}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,sans-serif}
 .wrap{max-width:1100px;margin:0 auto;padding:10px 16px 24px}
@@ -122,20 +124,23 @@ th{color:var(--muted);font-weight:500}
     <div class="tblwrap"><table id="acts"></table></div>
   </div>
   <div id="monView" class="hidden">
-    <div class="bar" id="mwins">
-      <button data-mwin="1">1 h</button><button data-mwin="6" class="on">6 h</button><button data-mwin="24">24 h</button><button data-mwin="168">7 days</button>
+    <div class="bar" id="mtfs">
+      <button data-mtf="1m" class="on">1m</button><button data-mtf="15m">15m</button><button data-mtf="1h">1h</button><button data-mtf="4h">4h</button><button data-mtf="1D">1D</button>
       <span class="sp"></span><span class="when" id="mwhen"></span>
     </div>
     <div class="legend">
+      <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>Price candles (fair price): blue up, red down</span>
       <span><i class="sw" style="border-color:var(--buy)"></i>Paradex best bid</span>
       <span><i class="sw" style="border-color:var(--sell)"></i>Paradex best ask (Pro book)</span>
-      <span><i class="sw" style="border-color:var(--fair);border-top-width:3px"></i>Exit price (moves when the position changes)</span>
+      <span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>Exit of a long (a sell)</span>
+      <span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>Exit of a short (a buy)</span>
       <span><i class="sw dash" style="border-color:var(--muted)"></i>Average entry</span>
-      <span style="color:var(--buy)">▲ paper buy</span><span style="color:var(--sell)">▼ paper sell</span><span>● exit fill</span>
+      <span style="color:var(--buy)">▲ paper buy</span><span style="color:var(--sell)">▼ paper sell</span>
+      <span><b style="color:var(--sell)">●</b> <b style="color:var(--buy)">●</b> exit hit, at its price and time inside the bar (red = a long closed, blue = a short closed)</span>
     </div>
     <div id="monPrice" style="height:44vh;min-height:240px;position:relative"></div>
-    <h3>Position</h3>
-    <p class="sub">Paper position in BTC, same time axis (zoom and scroll move both); dashed lines = MAX_POSITION either way.</p>
+    <h3>Distance to the exit</h3>
+    <p class="sub">How far the price (Paradex mid) still has to move to reach the exit, in % of the price: 0 = at the exit; below 0 = the price is already past it. Empty = flat (no exit). Faint step line, left scale = the position in BTC. Same time axis as above (zoom and scroll move both).</p>
     <div id="monPos" style="height:22vh;min-height:150px;position:relative"></div>
     <p class="sub" id="mnote"></p>
   </div>
@@ -541,62 +546,87 @@ th{color:var(--muted);font-weight:500}
     };
   });
 
-  // ---------- PR #77: the Monitor (Thierry): price + exit price above, position below, one time axis ----------
-  var M = { win: 6, charts: null, busy: false, lines: [], sync: false, n: 0 };
+  // ---------- The Monitor (PR #77; PR #78, Thierry): candles, Pro best bid/ask and the exit above; below, how far
+  // the price is from the exit (%) and the position, on one time axis. Same timeframes as the Chart tab.
+  var M = { tf: '1m', charts: null, busy: false, lines: [], sync: false, n: 0 };
   function makeMonCharts() {
     var opts = function (showTime) {
       return { autoSize: true, layout: { background: { color: C('bg') }, textColor: C('muted'), fontSize: 11 },
         grid: { vertLines: { color: C('grid') }, horzLines: { color: C('grid') } },
-        rightPriceScale: { borderColor: C('line'), minimumWidth: 78 },
-        timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false, visible: showTime, rightOffset: 3, minBarSpacing: 0.05 },   // up to 3,600 points fit the window
+        rightPriceScale: { borderColor: C('line'), minimumWidth: 78 }, leftPriceScale: { visible: false, borderColor: C('line') },
+        timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false, visible: showTime, rightOffset: 3, minBarSpacing: 0.5 },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal } };
     };
     var a = LightweightCharts.createChart($('monPrice'), opts(false)), b = LightweightCharts.createChart($('monPos'), opts(true));
     a.applyOptions({ localization: { priceFormatter: function (p) { return p.toFixed(1); } } });
+    b.applyOptions({ leftPriceScale: { visible: true, minimumWidth: 60 } });
     M.charts = { a: a, b: b,
-      bid: a.addLineSeries({ color: C('buy'), lineWidth: 1, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'bid' }),
-      ask: a.addLineSeries({ color: C('sell'), lineWidth: 1, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'ask' }),
+      candles: a.addCandlestickSeries({ upColor: C('buy'), downColor: C('sell'), borderVisible: false, wickUpColor: C('buy'), wickDownColor: C('sell'), priceLineVisible: false, lastValueVisible: false }),
+      bid: a.addLineSeries({ color: C('buy'), lineWidth: 1, lineType: 1, lineStyle: 1, priceLineVisible: false, lastValueVisible: true, title: 'bid', crosshairMarkerVisible: false }),
+      ask: a.addLineSeries({ color: C('sell'), lineWidth: 1, lineType: 1, lineStyle: 1, priceLineVisible: false, lastValueVisible: true, title: 'ask', crosshairMarkerVisible: false }),
       entry: a.addLineSeries({ color: C('muted'), lineWidth: 1, lineStyle: 2, lineType: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
-      exit: a.addLineSeries({ color: C('fair'), lineWidth: 3, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'exit' }),
-      pos: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, title: 'BTC', priceFormat: { type: 'price', precision: 4, minMove: 0.0001 } }) };
-    // The two charts share one axis: the same points in both, and a move in one moves the other.
+      exit: a.addLineSeries({ color: C('text'), lineWidth: 3, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'exit' }),
+      // PR #78 (Thierry): bid and ask are each bar's close, so each exit fill is drawn as a dot at its own price
+      hits: a.addLineSeries({ color: C('text'), lineVisible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
+      gap: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: '%', priceFormat: { type: 'price', precision: 3, minMove: 0.001 } }),
+      pos: b.addLineSeries({ color: C('muted'), lineWidth: 1, lineType: 1, priceScaleId: 'left', priceLineVisible: false, lastValueVisible: true, title: 'BTC', priceFormat: { type: 'price', precision: 4, minMove: 0.0001 } }) };
+    M.charts.zero = M.charts.gap.createPriceLine({ price: 0, color: C('line'), lineWidth: 1, lineStyle: 0, axisLabelVisible: false, title: '' });
+    // The two charts share one axis: the same bars in both, and a move in one moves the other.
     var link = function (from, to) {
       from.timeScale().subscribeVisibleLogicalRangeChange(function (r) { if (M.sync || !r) return; M.sync = true; to.timeScale().setVisibleLogicalRange(r); M.sync = false; });
     };
     link(a, b); link(b, a);
   }
-  function monMarkers(d) {
-    return (d.fills || []).map(function (f) {
-      var buy = f[1] > 0, exit = f[4] === 1;
-      return { time: toChart(f[0] - (f[0] % d.stepMs)), position: buy ? 'belowBar' : 'aboveBar', color: buy ? C('buy') : C('sell'), shape: exit ? 'circle' : (buy ? 'arrowUp' : 'arrowDown'), size: 1 };
-    }).sort(function (x, y) { return x.time - y.time; });
+  // The exit's side follows the position: long -> a sell exit (the ask's red), short -> a buy exit (the bid's blue).
+  function monRows(d) {
+    var out = [];
+    for (var i = 0; i < d.t.length; i++) {
+      var q = d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
+      var mid = bid != null && ask != null ? (bid + ask) / 2 : d.c[i];
+      var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit, +1 = buy exit
+      var gap = side && mid ? (side < 0 ? (x - mid) / mid : (mid - x) / mid) * 100 : null;
+      out.push({ t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, pos: q, entry: d.entry ? d.entry[i] : null });
+    }
+    return out;
   }
+  function barStart(t, bar) { return Math.floor((t + TZ * 1000) / bar) * bar - TZ * 1000; }
   function drawMon(d, first) {
     if (!M.charts) makeMonCharts();
-    var c = M.charts, keep = first ? null : c.a.timeScale().getVisibleLogicalRange();
+    var c = M.charts, keep = first ? null : c.a.timeScale().getVisibleLogicalRange(), R = monRows(d);
     var ser = function (v) { return d.t.map(function (t, i) { return v[i] == null ? { time: toChart(t) } : { time: toChart(t), value: v[i] }; }); };
+    c.candles.setData(d.t.map(function (_, i) { return candle(d, i); }));
     c.bid.setData(ser(d.bid)); c.ask.setData(ser(d.ask));
-    c.exit.setData(ser(d.exit)); c.entry.setData(ser(d.entry)); c.pos.setData(ser(d.position));
-    c.bid.setMarkers(monMarkers(d));
+    c.exit.setData(R.map(function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('sell') : C('buy') }; }));
+    c.entry.setData(R.map(function (r) { return r.entry == null || r.exit == null ? { time: r.t } : { time: r.t, value: r.entry }; }));
+    c.gap.setData(R.map(function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: r.side < 0 ? C('sell') : C('buy') }; }));
+    c.pos.setData(R.map(function (r) { return r.pos == null ? { time: r.t } : { time: r.t, value: r.pos }; }));
+    // Exit fills: a dot at the fill's price in its bar (the last one when a bar has several); a sell exit
+    // (long closed) red, a buy exit (short closed) blue. The other fills keep their arrows.
+    var hit = {};
+    (d.fills || []).forEach(function (f) { if (f[4] === 1) hit[toChart(barStart(f[0], d.bar))] = f; });
+    var ht = Object.keys(hit).map(Number).sort(function (x, y) { return x - y; });
+    c.hits.setData(ht.map(function (t) { return { time: t, value: hit[t][2] }; }));
+    c.hits.setMarkers(ht.map(function (t) { return { time: t, position: 'inBar', shape: 'circle', size: 1.4, color: hit[t][1] > 0 ? C('buy') : C('sell') }; }));
+    c.candles.setMarkers(markers({ bar: d.bar, fills: (d.fills || []).filter(function (f) { return f[4] !== 1; }) }).map(function (m) { if (!/^\d+$/.test(m.text)) m.text = ''; return m; }));   // counts only, no prices
     M.lines.forEach(function (l) { c.pos.removePriceLine(l); });
-    M.lines = d.limit ? [d.limit, -d.limit].map(function (v) { return c.pos.createPriceLine({ price: v, color: C('bad'), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'limit' }); }).concat([c.pos.createPriceLine({ price: 0, color: C('line'), lineWidth: 1, lineStyle: 0, axisLabelVisible: false, title: '' })]) : [];
-    c.pos.applyOptions({ autoscaleInfoProvider: d.limit ? function (orig) { var r = orig(); var m = Math.max(d.limit * 1.15, r ? Math.max(Math.abs(r.priceRange.minValue), Math.abs(r.priceRange.maxValue)) : 0); return { priceRange: { minValue: -m, maxValue: m } }; } : undefined });
-    if (keep && d.t.length === M.n) { c.a.timeScale().setVisibleLogicalRange(keep); }
-    else { c.a.timeScale().fitContent(); c.b.timeScale().fitContent(); }
+    var lim = d.live && d.live.paper ? d.live.paper.limit : null;
+    M.lines = lim ? [lim, -lim].map(function (v) { return c.pos.createPriceLine({ price: v, color: C('muted'), lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' }); }) : [];
+    if (keep && d.t.length === M.n) c.a.timeScale().setVisibleLogicalRange(keep);
+    else { var n = d.t.length; if (n > 120) c.a.timeScale().setVisibleLogicalRange({ from: n - 120, to: n + 3 }); else c.a.timeScale().fitContent(); }
     M.n = d.t.length;
-    var withExit = d.exit.some(function (x) { return x != null; });
-    $('mnote').textContent = d.t.length ? (withExit ? '' : 'No exit order in this window (flat the whole time, or before PR #77, when the exit price was not recorded yet).') + (d.stepMs > 1000 ? ' One point per ' + (d.stepMs >= 60000 ? d.stepMs / 60000 + ' min' : d.stepMs / 1000 + ' s') + '.' : '') : 'No recorded data in this window yet.';
-    $('mwhen').textContent = fmt(d.from) + ' → ' + fmt(d.to) + ' (UTC+1)';
+    var withExit = R.some(function (r) { return r.exit != null; });
+    $('mnote').textContent = !d.t.length ? 'No recorded data in this window yet.' : withExit ? 'Drag or pinch to see earlier bars.' : 'No exit in this window (flat the whole time, or before PR #77, when the exit price was not recorded yet).';
+    $('mwhen').textContent = M.tf + ' · ' + fmt(d.from) + ' → ' + fmt(d.to) + ' (UTC+1)';
   }
   function loadMon(first) {
     if (M.busy) return;
     M.busy = true;
     var to = Date.now();
-    api({ view: 'monitor', from: to - M.win * 3600000, to: to }).then(function (d) { drawMon(d, first); msg(''); })
+    api({ tf: M.tf, from: to - WINDOW[M.tf], to: to, lite: 1 }).then(function (d) { drawMon(d, first); msg(''); })
       .catch(function (e) { msg('Could not load: ' + e.message); }).then(function () { M.busy = false; });
   }
-  [].forEach.call(document.querySelectorAll('#mwins button'), function (b) {
-    b.onclick = function () { M.win = Number(b.dataset.mwin); [].forEach.call(document.querySelectorAll('#mwins button'), function (x) { x.classList.toggle('on', x === b); }); loadMon(true); };
+  [].forEach.call(document.querySelectorAll('#mtfs button'), function (b) {
+    b.onclick = function () { M.tf = b.dataset.mtf; [].forEach.call(document.querySelectorAll('#mtfs button'), function (x) { x.classList.toggle('on', x === b); }); loadMon(true); };
   });
 
   // ---------- PR #66: the live push, 4 frames a second (250 ms) ----------

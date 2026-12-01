@@ -273,7 +273,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
     if (t >= from) {
       const b = barStart(t, bar, tzMs);
       let x = bars.get(b);
-      if (!x) bars.set(b, (x = { o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null }));
+      if (!x) bars.set(b, (x = { o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null }));
       if (close != null) {
         if (x.o == null) x.o = prev ?? close;
         const hi = Math.max(r[5] ?? close, close, x.o), lo = Math.min(r[6] ?? close, close, x.o);
@@ -282,13 +282,15 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
         x.c = close;
       }
       [['bid', 1], ['ask', 2], ['perp', 4], ['qBid', 7], ['qAsk', 8]].forEach(([k, i]) => { if (r[i] != null) x[k] = r[i]; });
+      // PR #78 (Monitor): position, exit price and average entry at the bar's close (exit null = none resting)
+      if (r[9] != null) { x.pos = r[9]; x.exit = r[11] ?? null; x.entry = r[13] ?? null; }
       for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
   }
   const ts = [...bars.keys()].sort((a, b) => a - b);
   const out = { tf, bar, tzMs, from, to, t: ts };
-  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk']) out[k] = ts.map((t) => bars.get(t)[k]);
+  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry']) out[k] = ts.map((t) => bars.get(t)[k]);
   fills.sort((a, b) => a[0] - b[0]);
   out.fills = fills.slice(-1000);
   out.fillCols = FILL_COLS;
@@ -318,67 +320,6 @@ export async function readOrders({ list, from, to, live = null, resting = [], no
   fills.sort((a, b) => a[0] - b[0]);
   const truncated = orders.length > maxRows;
   return { from, to, now, cols: ORDER_COLS, how: ORDER_HOW, orders: truncated ? orders.slice(-maxRows) : orders, fills: fills.slice(-2000), fillCols: FILL_COLS, truncated };
-}
-
-// ---------- Monitor (PR #77, Thierry): price, exit price and position on the same time axis ----------
-// One point per step (the last value in it): bid, ask = Paradex's Pro (API) best bid and ask (Thierry: the DEX
-// price; with a ~15 bp spread, the two lines show whether the exit is in reach), centre = our centre price,
-// exit = the resting exit's price (null = none), entry = average entry (null = flat), position in BTC; the fills.
-// Up to 2 h from the per-second rows, beyond from the minute summaries. Rows before PR #77 have no exit.
-export async function readMonitor({ list, snapPrefix, from, to, live = null }) {
-  to = Math.floor(Number(to)); from = Math.floor(Number(from));
-  if (!(to > from)) throw new Error('bad range');
-  if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
-  const { fine, stepMs } = chartStep(to - from);
-  const B = new Map();   // bucket -> [centre, bid, ask, exit, entry, position, hasQuote]
-  const at = (t) => { if (t < from || t > to) return null; const b = t - (t % stepMs); let r = B.get(b); if (!r) B.set(b, (r = [null, null, null, null, null, null, false])); return r; };
-  const fills = [];
-  const addFills = (fs) => { for (const f of fs || []) if (f[0] >= from && f[0] <= to) fills.push(f); };
-  const m0 = from - (from % 60_000);
-  const quoteIn = (cols, rows) => {
-    const ix = ['centre', 'exit', 'entry', 'position'].map((c) => (cols || QUOTE_COLS).indexOf(c));
-    for (const r of rows || []) {
-      const x = at(r[0]); if (!x) continue;
-      if (ix[0] >= 0 && r[ix[0]] != null) x[0] = r[ix[0]];
-      x[3] = ix[1] >= 0 ? r[ix[1]] ?? null : null; x[4] = ix[2] >= 0 ? r[ix[2]] ?? null : null;
-      if (ix[3] >= 0 && r[ix[3]] != null) x[5] = r[ix[3]];
-      x[6] = true;
-    }
-  };
-  if (fine) {
-    const snaps = await list({ prefix: snapPrefix, start: key(snapPrefix, m0), end: key(snapPrefix, to + 1) });
-    const quotes = await list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, m0), end: key(H1_QUOTE_PREFIX, to + 1) });
-    const snapIn = (cols, rows) => {
-      const b = (cols || []).indexOf('bid'), a = (cols || []).indexOf('ask');
-      for (const r of rows || []) { const x = at(r[0]); if (!x) continue; if (b >= 0 && r[b] != null) x[1] = r[b]; if (a >= 0 && r[a] != null) x[2] = r[a]; }
-    };
-    for (const v of snaps.values()) snapIn(v.cols, v.rows);
-    for (const q of quotes.values()) { quoteIn(q.cols, q.rows); addFills(q.fills); }
-    if (live && live.minute != null && live.minute + 60_000 > from) { snapIn(live.cols, live.rows); quoteIn(QUOTE_COLS, live.qrows); addFills(live.fills); }
-  } else {
-    const mins = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, m0), end: key(H1_MIN_PREFIX, to + 1) });
-    const rows = [...mins.values()];
-    if (live && live.minute != null && !mins.has(key(H1_MIN_PREFIX, live.minute))) rows.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length ? { cols: QUOTE_COLS, rows: live.qrows, fills: live.fills || [] } : null));
-    for (const v of rows) {
-      const r = v.row, x = at(r[0]); if (!x) continue;
-      if (r[12] != null) x[0] = r[12];
-      if (r[1] != null) x[1] = r[1];
-      if (r[2] != null) x[2] = r[2];
-      if (r[9] != null) { x[5] = r[9]; x[6] = true; x[3] = r[11] ?? null; x[4] = r[13] ?? null; }
-      addFills(v.fills);
-    }
-  }
-  const ts = [...B.keys()].sort((a, b) => a - b);
-  const out = { from, to, stepMs, fine, t: ts, bid: [], ask: [], centre: [], exit: [], entry: [], position: [] };
-  for (const t of ts) {
-    const r = B.get(t);
-    out.bid.push(r[1]); out.ask.push(r[2]); out.centre.push(r[0]);
-    out.exit.push(r[6] ? r[3] : null); out.entry.push(r[6] ? r[4] : null); out.position.push(r[5]);
-  }
-  fills.sort((a, b) => a[0] - b[0]);
-  out.fills = fills.slice(-2000);
-  out.fillCols = FILL_COLS;
-  return out;
 }
 
 // The tuning screen, from the one-row-per-minute summaries (h1m:) plus the minute not saved yet:

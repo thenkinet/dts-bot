@@ -159,27 +159,28 @@ await t('quoteRow: nearest paper bid and ask, position and PnL from the shadow m
   assert.equal(minuteSummary(0, null, null).row.length, 14);
 });
 
-await t('PR #77 monitor: Pro best bid and ask, exit price, average entry and position on one time axis', async () => {
-  const { readMonitor, QUOTE_COLS } = await import('../src/dashboard.js');
-  const st = fakeStorage(), m = 1_800_000_000_000 - (1_800_000_000_000 % 60_000);
-  st.m.set(key('h1s:', m), { cols: SNAPSHOT_COLS, rows: [row(m, 100, 99, 101), row(m + 1500, 100, 98, 102)] });
-  st.m.set(key(H1_QUOTE_PREFIX, m), { cols: QUOTE_COLS, rows: [[m, 98, 102, 0, 0, 1, null, 100, null], [m + 1000, 98, 102, 0.0002, 0, 1, 101.5, 100, 99]], fills: [[m + 900, 1, 99, 0.0002, 0, 100, 0]] });
-  const d = await readMonitor({ list: st.list, snapPrefix: 'h1s:', from: m, to: m + 59_000 });
-  assert.equal(d.stepMs, 1000);
-  assert.deepEqual(d.t, [m, m + 1000]);
-  assert.deepEqual(d.position, [0, 0.0002]);
-  assert.deepEqual(d.exit, [null, 101.5], 'no exit while flat; the exit once a position is open');
-  assert.deepEqual(d.entry, [null, 99]);
-  assert.deepEqual([d.bid, d.ask], [[100, 100], [101, 101]], 'Paradex Pro best bid and ask');
-  assert.equal(d.fills.length, 1);
-  // beyond 2 h: the minute summaries (exit, entry from PR #77 on)
-  const s2 = fakeStorage();
-  s2.m.set(key(H1_MIN_PREFIX, m), { row: [m, 99, 101, 100, 100, 100, 100, 98, 102, 0.0002, 0, 101.5, 100, 99], fills: [] });
-  s2.m.set(key(H1_MIN_PREFIX, m + 60_000), { row: [m + 60_000, 99, 101, 100, 100, 100, 100, 98, 102, 0, 0, null, 100, null], fills: [] });
-  const w = await readMonitor({ list: s2.list, snapPrefix: 'h1s:', from: m - 3 * 3_600_000, to: m + 120_000 });
-  assert.equal(w.stepMs, 60_000);
-  assert.deepEqual([w.bid[0], w.ask[0], w.exit[0], w.entry[0], w.position[0]], [99, 101, 101.5, 99, 0.0002]);
-  assert.deepEqual([w.exit[1], w.position[1]], [null, 0]);
+await t('PR #78 monitor: bars carry the position, the exit price and the average entry at their close', async () => {
+  const st = fakeStorage(), m = 1_800_000_000_000 - (1_800_000_000_000 % 900_000) - 3_600_000;
+  st.m.set(key(H1_MIN_PREFIX, m), { row: [m, 99, 101, 100, 100, 100, 100, 98, 102, 0.0002, 0, 101.5, 100, 99], fills: [] });
+  st.m.set(key(H1_MIN_PREFIX, m + 60_000), { row: [m + 60_000, 99, 101, 100, 100, 100, 100, 98, 102, 0.0004, 0, 101.2, 100, 99.3], fills: [] });
+  st.m.set(key(H1_MIN_PREFIX, m + 120_000), { row: [m + 120_000, 99, 101, 100, 100, 100, 100, 98, 102, 0, 0, null, 100, null], fills: [] });
+  st.m.set(key(H1_MIN_PREFIX, m + 180_000), { row: [m + 180_000, 99, 101, 100, 100, 100, 100, 98, 102, 0.0002, 0], fills: [] });   // before PR #77
+  const b1 = await readBars({ list: st.list, tf: '1m', from: m, to: m + 240_000 });
+  assert.deepEqual(b1.pos, [0.0002, 0.0004, 0, 0.0002]);
+  assert.deepEqual(b1.exit, [101.5, 101.2, null, null], 'flat = no exit; older rows have none');
+  assert.deepEqual(b1.entry, [99, 99.3, null, null]);
+  const b15 = await readBars({ list: st.list, tf: '15m', from: m, to: m + 240_000 });
+  assert.deepEqual([b15.pos[0], b15.exit[0]], [0.0002, null], 'the bar\'s close: its last minute');
+});
+
+await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/good blue, sell/down/bad red', async () => {
+  const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
+  const hexes = [...DASHBOARD_HTML.matchAll(/--([a-z0-9]+):#([0-9a-f]{6})/g)].map(([, k, h]) => [k, [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))]);
+  assert.ok(hexes.length > 30);
+  for (const [k, [r, g, b]] of hexes) assert.ok(!(g > r + 40 && g > b + 40), `--${k} is green`);
+  for (const [k, [r, , b]] of hexes) if (k === 'buy' || k === 'ok') assert.ok(b > r + 80, `--${k} must be blue`);
+  for (const [k, [r, , b]] of hexes) if (k === 'sell' || k === 'bad') assert.ok(r > b + 80, `--${k} must be red`);
+  assert.match(DASHBOARD_HTML, /data-mtf="1m"[\s\S]*data-mtf="15m"[\s\S]*data-mtf="1h"[\s\S]*data-mtf="4h"[\s\S]*data-mtf="1D"/, 'Monitor timeframes as the Chart tab');
 });
 
 // ---------- PR #66: tuning views ----------
