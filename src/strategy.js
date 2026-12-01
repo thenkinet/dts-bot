@@ -17,6 +17,7 @@ import { FeedHealth, describeHealth } from './health.js';
 import { ParadexState, describeState, inReleaseWindow } from './paradex-state.js';
 import { dashboardEntries } from './dashboard.js';
 import { TRADE_COLS, tradeLine } from './trades.js';
+import { describeRace } from './race.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
@@ -398,7 +399,9 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     ...describeSpreads(st.spreads),
     ...(st.trades ? [`Paradex trades: ${st.trades.count}${st.trades.lastAgoMs != null ? `, last ${Math.round(st.trades.lastAgoMs / 1000)} s ago` : ''}`] : []),
     '',
-    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}${st.ageMs.binancePerp != null ? `, Binance perp best ${ms(st.ageMs.binancePerp)} (via relay${st.perpRelay ? ` ${st.perpRelay.slot}, ${st.perpRelay.where}` : ''})` : ''}`,
+    `Age on arrival: Paradex best ${ms(st.ageMs.bbo)}, book ${ms(st.ageMs.book)}, trades ${ms(st.ageMs.trades)}; Binance trades ${ms(st.ageMs.binanceTrades)}${st.ageMs.binancePerp != null ? `, Binance perp best ${ms(st.ageMs.binancePerp)}, trades ${ms(st.ageMs.binancePerpTrades)} (via relay${st.perpRelay ? ` ${st.perpRelay.slot}, ${st.perpRelay.where}` : ''})` : ''}`,
+    // PR #72: on Binance, does a trade reach us before the best-price change that goes with it?
+    ...(st.race ? ['', 'Trade vs best price on Binance (last hour, our arrival times):', describeRace('Spot', st.race.spot), describeRace('Perp (via relay)', st.race.perp)] : []),
     '',
     'Who leads (last 10 min, 5 ms steps):',
     describeLag('Binance spot', 'Paradex best', lags?.binanceVsBbo),

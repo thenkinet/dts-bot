@@ -10,6 +10,7 @@ import { binanceSockets, binancePerpSocket } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
 import { Observer, h1Config, describeFeed, describeLatency, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
 import { fakeFetch } from './fake-ws.mjs';
+import { TradeBookRace, describeRace } from '../src/race.js';
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -418,7 +419,7 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   withRelay.feed.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 1, ask: 3, exchTs: 990, at: 1000 });
   const text2 = describeFeed(withRelay.status(), withRelay.leadLag());
   assert.match(text2, /Binance perp 2\.0 USD/);
-  assert.match(text2, /Binance perp best 10 ms \(via relay\)/);
+  assert.match(text2, /Binance perp best 10 ms, trades \? \(via relay\)/);
   assert.match(text2, /Binance perp vs Binance spot: not enough data yet/);
   // PR #58: slot "auto"; the relay's hello names the slot and city, and /feed shows it.
   assert.equal(h1Config({ PERP_RELAY_SLOT: 'auto' }).perpSlot, 'auto');
@@ -429,7 +430,7 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   relay2.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT loc=JP' });
   assert.deepEqual(withRelay.feed.perpRelay, { slot: 'relay-0', where: 'colo=NRT loc=JP', at: 1000 });
   assert.equal(withRelay.feed.binancePerpUsd(), 2, 'a hello is not a price');
-  assert.match(describeFeed(withRelay.status(), withRelay.leadLag()), /Binance perp best 10 ms \(via relay relay-0, colo=NRT loc=JP\)/);
+  assert.match(describeFeed(withRelay.status(), withRelay.leadLag()), /Binance perp best 10 ms, trades \? \(via relay relay-0, colo=NRT loc=JP\)/);
 });
 
 await t('Observer: a snapshot row every 100 ms, saved once a minute with the trades', async () => {
@@ -471,6 +472,46 @@ await t('H1 is off unless H1_FEED = "on"', () => {
   assert.equal(h1Config({}).on, false);
   assert.equal(h1Config({ H1_FEED: 'on', SNAPSHOT_MS: '250' }).snapshotMs, 250);
   assert.match(describeFeed(null), /off/);
+});
+
+await t('trade vs best price race (PR #72): trade first, book first, ties, not caught up', () => {
+  const r = new TradeBookRace();
+  r.onBook(1000, 100, 101);
+  r.onTrade(1005, 'SELL', 99);          // bid still 100 > 99: trade first
+  r.onBook(1012, 99.5, 101);            // not yet (99.5 > 99)
+  r.onBook(1020, 98.5, 101);            // caught up: 15 ms
+  r.onBook(1030, 98.5, 100.5);          // ask moves first...
+  r.onTrade(1034, 'BUY', 101);          // ...ask 100.5 < 101? that's trade first (book shows a lower ask) -> pending
+  r.onBook(1040, 98.5, 101.5);          // caught up: 6 ms
+  r.onBook(1050, 97, 101.5);            // bid moved past 98 at 1050
+  r.onTrade(1058, 'SELL', 98);          // book first by 8 ms
+  r.onTrade(1060, 'SELL', 97);          // at the best: tie
+  r.onTrade(1061, 'BUY', 200);          // trade first, never caught up
+  r.onBook(4000, 97, 101.5);            // > 2 s later: counted as not caught up
+  const st = r.stats(4000);
+  assert.equal(st.n, 3); assert.equal(Math.round(st.tradeFirstPct), 67);
+  assert.equal(st.tradeFirst.n, 2); assert.equal(st.tradeFirst.p50, 15);
+  assert.equal(st.bookFirst.n, 1); assert.equal(st.bookFirst.p50, 8);
+  assert.equal(st.ties, 1); assert.equal(st.notCaughtUp, 1);
+  assert.match(describeRace('Perp', st), /Perp: trade first 67%\. Trade first 2 .*book first 1 \(median 8 ms/);
+  assert.match(describeRace('Spot', new TradeBookRace().stats(0)), /no timed trades yet/);
+  assert.equal(r.stats(4000 + 3_600_001).n, 0, 'only the last hour counts');
+});
+
+await t('trade vs best price race is fed by the Binance streams and shown in /feed', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP' });
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 100, ask: 101, exchTs: 990, at: 1000 });
+  f.onBinance({ kind: 'perpTrade', symbol: 'BTCUSDT', price: 99, size: 1, side: 'SELL', exchTs: 1001, at: 1004 });
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 98, ask: 101, exchTs: 1003, at: 1010 });
+  f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: 100, ask: 101, exchTs: null, at: 1000 });
+  f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: 99, ask: 101, exchTs: null, at: 1003 });
+  f.onBinance({ kind: 'trade', symbol: 'BTCUSDT', price: 100, size: 1, side: 'SELL', exchTs: 1001, at: 1009 });
+  const st = f.status(1010);
+  assert.equal(st.race.perp.tradeFirst.p50, 6); assert.equal(st.race.spot.bookFirst.p50, 6);
+  assert.equal(st.ageMs.binancePerpTrades, 3);
+  const text = describeFeed({ ...st, sockets: [], fills: [], depthUsd: 25000, upMs: 0, snapshotMs: 100 }, {});
+  assert.match(text, /Trade vs best price on Binance/); assert.match(text, /Perp \(via relay\): trade first 100%/);
+  assert.match(text, /Spot: trade first 0%/);
 });
 
 if (fails) { console.log(`\n${fails} h1 test(s) FAILED`); process.exit(1); }
