@@ -304,7 +304,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
     if (t >= from) {
       const b = barStart(t, bar, tzMs);
       let x = bars.get(b);
-      if (!x) bars.set(b, (x = { lo: null, lh: null, ll: null, lc: null, o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null }));
+      if (!x) bars.set(b, (x = { lo: null, lh: null, ll: null, lc: null, o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null, xpos: null, xpx: null }));
       if (close != null) {
         if (x.o == null) x.o = prev ?? close;
         const hi = Math.max(r[5] ?? close, close, x.o), lo = Math.min(r[6] ?? close, close, x.o);
@@ -323,7 +323,10 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
       }
       [['bid', 1], ['ask', 2], ['perp', 4], ['qBid', 7], ['qAsk', 8]].forEach(([k, i]) => { if (r[i] != null) x[k] = r[i]; });
       // PR #78 (Monitor): position, exit price and average entry at the bar's close (exit null = none resting)
-      if (r[9] != null) { x.pos = r[9]; x.exit = r[11] ?? null; x.entry = r[13] ?? null; }
+      if (r[9] != null) x.pos = r[9];
+      // PR #85: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
+      // position opened and closed inside a 15m/1h bar still shows (it used to vanish when flat at the close).
+      if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
       for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
@@ -331,7 +334,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   }
   const ts = [...bars.keys()].sort((a, b) => a - b);
   const out = { tf, bar, tzMs, from, to, t: ts };
-  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc']) out[k] = ts.map((t) => bars.get(t)[k]);
+  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx']) out[k] = ts.map((t) => bars.get(t)[k]);
   fills.sort((a, b) => a[0] - b[0]);
   out.fills = fills.slice(-1000);
   out.fillCols = FILL_COLS;

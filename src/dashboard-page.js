@@ -179,7 +179,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     fair: chart.addCandlestickSeries({ upColor: C('buy'), downColor: C('sell'), borderVisible: false, wickUpColor: C('buy'), wickDownColor: C('sell'), title: 'fair', priceLineVisible: false }),
   };
   var lines = ['perp', 'qBid', 'qAsk'];
-  var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc'];   // every per-bar column
+  var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx'];   // every per-bar column
 
   var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null };
 
@@ -633,12 +633,13 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     return !d.lc || d.lc[i] == null ? { time: t } : { time: t, open: d.lo[i], high: d.lh[i], low: d.ll[i], close: d.lc[i] };
   }
   function monRow(d, i) {
-      var q = d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
-      var mid = d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
+      // PR #85: the position, exit and price at the bar's last minute with an exit (xpos, xpx), else at its close
+      var q = d.xpos && d.xpos[i] != null ? d.xpos[i] : d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
+      var mid = d.xpx && d.xpx[i] != null ? d.xpx[i] : d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
       var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit (long), +1 = buy exit (short)
       var gap = side && mid ? (side < 0 ? (x - mid) / mid : (mid - x) / mid) * 100 : null;
       var e = d.entry && q ? d.entry[i] : null;
-      return { t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e };
+      return { open: !!(d.pos && d.pos[i]), t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e };
   }
   function monRows(d) { var out = []; for (var i = 0; i < d.t.length; i++) out.push(monRow(d, i)); return out; }
   var exitPt = function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('sell') : C('buy') }; };
@@ -655,11 +656,11 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   // PR #83: when flat now, no stale value on the axes (the last exit, entry and % stay drawn in the past) and a
   // "Flat" tag on the % chart; while a position is open the labels show the live values.
   function monState(last, n) {
-    var c = M.charts, open = !!(last && last.exit != null);
+    var c = M.charts, open = !!(last && last.open && last.exit != null);
     if (M.open !== open) {
-      M.open = open;
-      c.exit.applyOptions({ lastValueVisible: open }); c.gap.applyOptions({ lastValueVisible: open });
-      c.entry.applyOptions({ lastValueVisible: !!(last && last.entry != null) });
+      M.open = open;   // PR #85: titles off too (the axis kept an empty "exit" / "entry" tag)
+      c.exit.applyOptions({ lastValueVisible: open, title: open ? 'exit' : '' }); c.gap.applyOptions({ lastValueVisible: open });
+      c.entry.applyOptions({ lastValueVisible: open, title: open ? 'entry' : '' });
     }
     var el = $('mnote');
     el.className = 'empty' + (n && !open ? ' flat' : '');
@@ -730,7 +731,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
         d.ll[j] = Math.min(d.ll[j] == null ? lp : d.ll[j], lp, d.lo[j]);
         d.lc[j] = lp;
       }
-      if ('position' in p && d.pos) { d.pos[j] = p.position; if ('exit' in p) d.exit[j] = p.exit; if ('entry' in p) d.entry[j] = p.entry; }
+      // PR #85: the bar keeps its last exit when the position closes inside it (the push only adds, never clears)
+      if ('position' in p && d.pos) { d.pos[j] = p.position; if (p.exit != null) { d.exit[j] = p.exit; d.entry[j] = p.entry; if (d.xpos) { d.xpos[j] = p.position; d.xpx[j] = p.last != null ? p.last : d.lc[j]; } } }
       try { S.fair.update(candle(d, j)); lines.forEach(function (k) { S[k].update(pt(d, k, j)); }); } catch (e) {}
       monLive(d, j);
     }

@@ -674,7 +674,7 @@ await t('PR #79 martingale: on drawdown, or after QUOTE_MARTI_TIME_S with the pr
   assert.ok(tries.martiPlaced <= 10, `at most one try per minute (${tries.martiPlaced} in 10 min)`);
 });
 
-await t('PR #84 flat rule: after QUOTE_FLAT_AFTER_S flat, width x0.6 and floor 1 bp (never inside the 1 s move), κ cap 20', () => {
+await t('PR #85 flat rule: after QUOTE_FLAT_AFTER_S flat, width x0.6 and floor 1 bp (never inside the 1 s move), κ cap 20', () => {
   const c = quoteConfig({ ...ENV, QUOTE_FLAT_AFTER_S: '300', QUOTE_FLAT_RAMP_S: '600', QUOTE_FLAT_MULT: '0.6', QUOTE_FLAT_MIN_HALF_BPS: '1', QUOTE_FLAT_KAPPA_MAX: '20', QUOTE_KAPPA_ADAPT_MAX: '8' });
   const base = widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10 });
   const full = widths(c, { sigma1sBps: 0.1, apiSpreadBps: 10, flat: 1 });
