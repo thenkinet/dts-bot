@@ -73,6 +73,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
 
   // Log in first, so the first cycle doesn't carry the login's round trips.
   if (px.ensureLogin) await px.ensureLogin();
+  if (retail) px.headerLog = {};   // PR #71: keep Paradex's reply headers (any rate-limit counters?)
   const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [], iocAck: [], iocDone: [] };
   const open = new Map();    // id -> clientId, orders not yet confirmed closed
   const errors = [];
@@ -136,7 +137,34 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
     }
   }
   const stats = Object.fromEntries(Object.entries(legs).map(([k, a]) => [k, { n: a.length, p50: pct(a, 0.5), p99: pct(a, 0.99), max: a.length ? Math.max(...a) : null }]));
-  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, errors, leftOpen: [...open.keys()] };
+  const headers = retail && px.headerLog ? px.headerLog : null;
+  if (retail) px.headerLog = null;
+  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, errors, leftOpen: [...open.keys()], headers };
+}
+
+// PR #71: Paradex documents no way to read Retail rate-limit usage (3/s, 30/min, 300/h, 1,000/day). These
+// lines show whether its replies carry limit-like headers anyway. Values only for limit-like names.
+export const LIMIT_HEADER = /rate|limit|remaining|quota|bucket|retry|throttl|weight|usage|reset|credit/i;
+const NEVER_SHOW = /cookie|authorization|token|signature/i;
+export function describeHeaders(log) {
+  const kinds = Object.keys(log || {});
+  if (!kinds.length) return [];
+  const order = (k) => (k.startsWith('POST /orders') ? 0 : k.startsWith('DELETE') ? 1 : 2);
+  const out = ['Paradex reply headers (looking for a rate-limit counter):'];
+  let found = 0;
+  for (const k of kinds.sort((a, b) => order(a) - order(b) || a.localeCompare(b))) {
+    const { status, headers = {} } = log[k];
+    const names = Object.keys(headers).filter((h) => !NEVER_SHOW.test(h)).sort();
+    const lim = names.filter((h) => LIMIT_HEADER.test(h));
+    found += lim.length;
+    out.push(lim.length
+      ? `• ${k} (HTTP ${status}): ${lim.map((h) => `${h} = ${String(headers[h]).slice(0, 60)}`).join(', ')}`
+      : `• ${k} (HTTP ${status}): none. Seen: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ` +${names.length - 12}` : ''}`);
+  }
+  out.push(found
+    ? 'Limit-like headers found: send me this message and I will check what they count (orders, cancels, batches).'
+    : 'No rate-limit headers: Retail usage can\'t be read from Paradex\'s replies. Remaining ways: Paradex support, or a limit probe on a separate Retail subaccount.');
+  return out;
 }
 
 // The answer in Telegram.
@@ -161,6 +189,7 @@ export function describeLatencyTest(r) {
       : rest >= 250 ? `Speed bump visible: the order rested after ~${Math.round(rest)} ms (Pro: ~46 ms, 2026-11-29).`
         : `No speed bump seen: the order rested after ~${Math.round(rest)} ms. Check that Paradex classed it as Retail.`);
     if (r.ioc) lines.push('IOC: sent 10% below the bid, so it cannot fill; "closed" = Paradex expired it.');
+    lines.push(...describeHeaders(r.headers));
   }
   if (r.polled) lines.push('Seen, resting and gone are read back over REST every few ms (our orders feed cannot see this account): about ±10 ms.');
   else if (!r.feed) lines.push('Our orders feed is off: only the REST legs are timed.');
