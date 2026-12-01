@@ -7,6 +7,7 @@ import { Trades } from './trades.js';
 import { ReadOnlyOms } from './oms.js';
 import { Series } from './leadlag.js';
 import { FEEDS } from './health.js';
+import { TradeBookRace } from './race.js';
 
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -92,7 +93,9 @@ export class Feed {
     this.tradeListeners = new Set();   // fn(trade) with trade = { t, at, px, sz, side, id }
     this.refListeners = new Set();     // fn(at) after each Binance spot or perp best bid/ask
     this.spreads = new SpreadLog();
-    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age() };
+    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age(), binancePerpTrades: new Age() };
+    // PR #72: on Binance, does a trade or its best-price change reach us first? (race.js)
+    this.race = { spot: new TradeBookRace(), perp: new TradeBookRace() };
     // Price series for lead-lag: one point per change, our arrival time.
     this.series = { binance: new Series(seriesCap), binancePerp: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap) };
   }
@@ -160,6 +163,7 @@ export class Feed {
     this.count(`binance ${e.kind} ${e.symbol}`);
     if (e.kind === 'bbo' && e.symbol === this.binanceSymbol) {
       this.binance = { bid: e.bid, ask: e.ask, at: e.at };
+      this.race.spot.onBook(e.at, e.bid, e.ask);
       const usd = this.binanceUsd();
       if (usd) this.series.binance.push(e.at, usd);
       this.tellRef(e.at);
@@ -167,13 +171,17 @@ export class Feed {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
       this.age.binanceTrades.add(e.at - e.exchTs);
+      if (e.symbol === this.binanceSymbol) this.race.spot.onTrade(e.at, e.side, e.price);
     } else if (e.kind === 'perpTrade' && e.symbol === this.binanceSymbol) {
       if (e.size > 0) this.perpFlow[e.side === 'SELL' ? 'sell' : 'buy'] += e.size;   // side = the taker's (m = buyer is maker)
+      this.age.binancePerpTrades.add(e.at - e.exchTs);
+      this.race.perp.onTrade(e.at, e.side, e.price);
     } else if (e.kind === 'perpRelay') {
       this.perpRelay = { slot: e.slot, where: e.where, at: e.at };
     } else if (e.kind === 'perpBbo' && e.symbol === this.binanceSymbol) {
       this.binancePerp = { bid: e.bid, ask: e.ask, at: e.at };
       this.age.binancePerp.add(e.at - e.exchTs);
+      this.race.perp.onBook(e.at, e.bid, e.ask);
       const usd = this.binancePerpUsd();
       if (usd) this.series.binancePerp.push(e.at, usd);
       this.trackBasis(e.at);
@@ -274,6 +282,7 @@ export class Feed {
         now: this.lob.receivedAt != null || this.lobRetail.receivedAt != null ? this.spreadsNow(now) : null,
         hour: this.spreads.stats(now, 3_600_000), day: this.spreads.stats(now, 24 * 3_600_000),
       },
+      race: { spot: this.race.spot.stats(now), perp: this.race.perp.stats(now) },
       trades: { count: this.tradesKept || 0, lastAgoMs: this.trades.last() ? now - this.trades.last().at : null },
       points: Object.fromEntries(Object.entries(this.series).map(([k, s]) => [k, s.length])),
     };
