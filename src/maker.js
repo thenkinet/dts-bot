@@ -84,7 +84,8 @@ export class Maker {
     this.martingale(t, c.price, w);
     const hanging = this.oms.resting().filter((o) => o.role === 'hang' || o.role === 'avg');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
-    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, depthBps: w.depthBps, bestBid: m.apiBid, bestAsk: m.apiAsk,
+    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, depthBps: w.depthBps,
+      noLossEntry: this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px : null, bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
 
     // ---- 3. Keep / cancel / place ----
@@ -202,8 +203,14 @@ export class Maker {
     for (const o of avg) if (Math.abs(pos) < 1e-12 || o.side !== side || (Math.abs(o.price - px) / px) * 10_000 > cfg.hangMaxBps) this.oms.cancel(o.id, t);
     if (!cfg.martiLevels || Math.abs(pos) < 1e-12 || e.since == null || e.marti >= cfg.martiLevels) return;
     if (avg.some((o) => o.side === side) || t - e.since < cfg.martiAfterMs) return;
+    // PR #79: one try per QUOTE_MARTI_AFTER_S (an averaging order pulled by a fast cancel or the price is not
+    // re-sent at once: 1,111 placed for 4 filled), and never while a fast cancel keeps that side out.
+    if ((e.martiTry != null && t - e.martiTry < cfg.martiAfterMs) || t < (this.block?.[side] ?? 0)) return;
+    // The open position's drawdown, in bp of its average entry: the martingale only helps a position in trouble.
     const against = pos > 0 ? ((e.px - px) / e.px) * 10_000 : ((px - e.px) / e.px) * 10_000;
-    if (against < cfg.martiStepBps * (e.marti + 1)) return;
+    const longEnough = cfg.martiTimeMs > 0 && t - e.since >= cfg.martiTimeMs * (e.marti + 1) && against > 0;
+    if (against < cfg.martiStepBps * (e.marti + 1) && !longEnough) return;
+    const byTime = against < cfg.martiStepBps * (e.marti + 1);
     const cap = side === 'BUY' ? cfg.maxPosition - pos : cfg.maxPosition + pos;
     if (cap + 1e-12 < cfg.lot) { if (!e.noRoom) { e.noRoom = true; this.stats.martiNoRoom++; } return; }   // counted once per position
     // PR #75: sized to the position (QUOTE_MARTI_MULT x |position|), whole lots, at least 1, within MAX_POSITION
@@ -215,11 +222,15 @@ export class Maker {
       for (const o of this.oms.resting()) if (o.side === side && o.role === 'ladder') this.oms.cancel(o.id, t);
       return;                             // placed on a later tick, once those cancels have landed
     }
-    const half = (w.side?.[side] ?? w.halfBps) / 10_000, tick = cfg.tick;
+    // PR #79: at the nearest quote's distance, but never further than the drawdown step (a wide, volatile moment
+    // used to put it past QUOTE_HANG_MAX_BPS, where it was cancelled at the next tick)
+    const half = Math.min(w.side?.[side] ?? w.halfBps, cfg.martiStepBps) / 10_000, tick = cfg.tick;
     const raw = side === 'BUY' ? px * (1 - half) : px * (1 + half);
     const price = Number((side === 'BUY' ? Math.floor(raw / tick + 1e-9) * tick : Math.ceil(raw / tick - 1e-9) * tick).toFixed(6));
     this.oms.place({ side, price, size, role: 'avg', meta: { entry: e.px, at: t } }, t);
     this.stats.martiPlaced++;
+    if (byTime) this.stats.martiByTime = (this.stats.martiByTime || 0) + 1;
+    e.martiTry = t;
   }
 
   // PR #74: after an averaging fill, every exit is replaced by one for the whole position at the new average
@@ -302,7 +313,8 @@ export class Maker {
   exitPrice(meta, side, t, px) {
     const cfg = this.cfg, tick = cfg.tick;
     const s0 = meta.startBps ?? 0, k = cfg.hangDecayMs > 0 ? Math.min(1, Math.max(0, t - meta.at) / cfg.hangDecayMs) : 0;
-    const off = (s0 - (s0 + cfg.hangLossBps) * k) / 10_000;
+    const loss = cfg.noLossClose ? 0 : cfg.hangLossBps;   // PR #79: breakeven at worst
+    const off = (s0 - (s0 + loss) * k) / 10_000;
     let p = side === 'SELL' ? meta.entry * (1 + off) : meta.entry * (1 - off);
     const floor = cfg.absMinHalfBps / 10_000;
     p = side === 'SELL' ? Math.max(p, px * (1 + floor)) : Math.min(p, px * (1 - floor));
@@ -453,7 +465,7 @@ export function describeMaker(st) {
     lines.push(`  beta profile when flat (κ ${n(T.levels.kappa, 0)}): ${T.levels.flat.join(' ')} lots`);
   }
   lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
-  if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced}, filled ${s.martiFilled}, no room under MAX_POSITION ${s.martiNoRoom}`);
+  if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped at MAX_POSITION ${s.martiNoRoom}`);
   lines.push('', 'Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
   return lines.join('\n');
 }
