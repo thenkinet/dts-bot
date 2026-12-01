@@ -409,7 +409,15 @@ export function livePanel(obs, maker, now = Date.now()) {
       upMs: s.upMs, position: s.position, pnl: s.pnl, fees: s.fees, fills: s.counts.fills, volume: s.counts.volume,
       quoting: Boolean(L?.quoting), reasons: L?.quoting ? [] : L?.reasons || [], centre: L?.centre?.price ?? null,
       halfBps: L?.width?.halfBps ?? null, params: L?.params ? { src: L.params.src, qstar: L.params.qstar, omega: L.params.omega, kappa: L.params.kappa } : null,
-      resting: s.resting.map((o) => ({ side: o.side, price: o.price, size: o.remaining, exit: o.role === 'hang' })),
+      resting: s.resting.map((o) => ({ side: o.side, price: o.price, size: o.remaining, exit: o.role === 'hang', avg: o.role === 'avg' })),
+      track: s.track || null, drawdown: s.maxDrawdown ?? null,   // PR #75
+      // PR #75: the settings as they act now (live)
+      now: L?.quoting ? {
+        width: L.width?.side ? { BUY: L.width.side.BUY, SELL: L.width.side.SELL } : null, kappas: L.kappas || null, lean: L.lean ?? null,
+        fillsPerH: s.fillsPerH ?? null, fillTarget: s.cfg?.fillTargetPerH ?? null, fillMult: s.fillMult ?? null, adapt: s.cfg?.adapt ?? null,
+      } : null,
+      limit: s.cfg?.maxPosition ?? null,
+      marti: s.cfg ? { levels: s.cfg.martiLevels, used: s.entry?.marti ?? 0, resting: s.resting.some((o) => o.role === 'avg'), placed: s.stats.martiPlaced, filled: s.stats.martiFilled } : null,
     };
   }
   return out;

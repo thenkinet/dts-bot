@@ -50,25 +50,26 @@ QUOTING = "shadow"
 QUOTE_FAIR = "reference"         # centre of the quotes: "reference" = Binance perp (spot + last gap when the relay is down)
                                  # plus Paradex's own premium, smoothed ~1 min; or "api-vamp" / "retail-vamp". Not decided yet.
 QUOTE_LEVELS = "5"               # price levels per side
-QUOTE_LOT = "0.0002"             # one paper order (~$18; Paradex minimum $10). With MAX_POSITION 0.0004: at most 2 per side
+QUOTE_LOT = "0.0002"             # one paper order (~$18; Paradex minimum $10). With MAX_POSITION 0.002: at most 10 per side
 QUOTE_TICK = "0.1"               # Paradex BTC-USD-PERP price tick (check with /check)
 QUOTE_MIN_HALF_BPS = "3"         # nearest level at least 3 bp from the centre...
 QUOTE_VOL_MULT = "1"             # ...or 1x the expected 1-second move...
 QUOTE_SPREAD_MULT = "0.25"       # ...or 1/4 of Paradex's API spread, whichever is widest
 QUOTE_DEPTH_BPS = "10"           # the ladder goes 10 bp further out
-QUOTE_INV_GAIN = "2"             # inventory skew (PR #73: 2, was 1): at half MAX_POSITION long, quotes already lean fully to sell
-QUOTE_INV_WIDEN = "2"            # PR #73: the side that adds to the position sits further out (at full MAX_POSITION: 3x as far)...
-QUOTE_INV_TIGHTEN = "0.5"        # ...and the side that reduces it comes closer (at full MAX_POSITION: half as far)
+QUOTE_INV_GAIN = "4"             # inventory skew at its maximum (PR #75, Thierry): at 1/4 of MAX_POSITION long, quotes already lean fully to sell
+QUOTE_INV_WIDEN = "3"            # PR #75 max skew: the side that adds to the position sits further out (at full MAX_POSITION: 4x as far)...
+QUOTE_INV_TIGHTEN = "0.9"        # ...and the side that reduces it comes closer (down to the 1.5 bp floor / the 1 s move)
 QUOTE_MODE_BASE = "0"            # PR #73: when flat, the volume sits on the nearest levels (was 0.5: level 1 stayed empty)
 QUOTE_MARTI_LEVELS = "1"         # PR #74: small martingale, 1 averaging level (max 2; "0" = off). ADDS RISK. Never past MAX_POSITION:
 QUOTE_MARTI_AFTER_S = "60"       # ...after the position has waited 60 s...
 QUOTE_MARTI_STEP_BPS = "8"       # ...and the price is 8 bp against its average entry (16 bp for a 2nd level), one more lot averages it...
+QUOTE_MARTI_MULT = "1"           # PR #75: the averaging order is 1x the position (it doubles it), whole lots, within MAX_POSITION
 QUOTE_MARTI_EDGE_BPS = "1"       # ...and once filled, the exit for the whole position moves to the new average + 1 bp
-QUOTE_MIN_REST_S = "10"          # PR #73: a quote rests at least 10 s (fast cancel still pulls it)...
-QUOTE_REQUOTE_MAX_BPS = "3"      # ...while within 3 bp of where it should be (9 bp when it sits further out, the safe side)
+QUOTE_MIN_REST_S = "30"          # PR #75: a quote rests at least 30 s (was 10) (fast cancel still pulls it)...
+QUOTE_REQUOTE_MAX_BPS = "5"      # ...while within 5 bp of where it should be (15 bp when further out, the safe side; was 3)
 QUOTE_REQUOTE_TOL_BPS = "2"      # after that, a quote within 2 bp of its target keeps its place (was 1)
-QUOTE_INV_KAPPA = "2"            # PR #73: inventory also shapes κ: the reducing side bunches near the centre (x3 at full size), the adding side spreads out (/3)
-QUOTE_ADAPT = "kappa"            # PR #73: the fill rate moves κ ("kappa": few fills -> κ up, bunched near the centre), or "width", or "both"
+QUOTE_INV_KAPPA = "4"            # PR #75 max skew: reducing side κ x5 at full size (bunched near), adding side κ /5 (spread out)
+QUOTE_ADAPT = "both"             # PR #75 (Thierry): the fill rate moves both κ (few fills -> κ up, bunched near) and the width (few fills -> tighter)
 QUOTE_FILL_TARGET_PER_H = "6"    # PR #73: without a signal, aim at ~6 ladder fills an hour ("0" = off, as before)...
 QUOTE_FILL_WINDOW_MIN = "60"     # ...counted over the last 60 min...
 QUOTE_FILL_MULT_MIN = "0.5"      # ...factor f = sqrt(rate / target) within 0.5..2: κ x 1/f^2 (x4 .. x1/4, then 1..50), or width x f...
@@ -90,7 +91,8 @@ LATENCY_TEST = "on"              # "on" = the command works; anything else = it 
 # Cloudflare dashboard, else the main account.
 
 # Risk limits: the bot refuses to trade if either is missing
-MAX_POSITION = "0.0004"          # hard cap on |position| (~$25), checked before every order
+MAX_POSITION = "0.002"           # hard cap on |position| (PR #75, Thierry: 10 lots of 0.0002, room for the beta shape and the martingale).
+                                 # It ALSO caps live trading (signals, /flatten) once the bot is unpaused. Checked before every order
 MAX_DAILY_LOSS = "10"            # USD drop in account value since 00:00 UTC that halts the bot
 FLATTEN_CAP_BPS = "100"          # /flatten: IOC limit at most 1% beyond the touch
 DISASTER_STOP_BPS = "500"        # every position carries a reduce-only stop 5% beyond its entry, resting at Paradex

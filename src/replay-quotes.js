@@ -168,6 +168,7 @@ export function describeReplay(out) {
     '',
     retailLine(out.runs),
     riskLine(out.runs),
+    trackLine(first),
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
@@ -183,12 +184,23 @@ export function retailLine(runs) {
   return `New orders per day at this pace (Retail allows 1,000/day): ${[0, 1, 3].map((i) => runs[i]).filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
 }
 
+// PR #75: today's orders split by outcome and how long positions stayed open.
+export function trackLine(r) {
+  const T = r?.st?.track;
+  if (!T) return '';
+  const d = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`);
+  const n = (x) => (Number.isFinite(x) ? x.toFixed(1) : '-');
+  return `Today's orders: placed ${T.orders.placed}, filled ${T.orders.filled}, cancelled ${T.orders.cancelCycle} new cycle + ${T.orders.cancelToxic} toxic flow + ${T.orders.cancelPull} gate. `
+    + `Positions closed ${T.cycles.n} (${T.cycles.byExit} by an exit), open ${d(T.cycles.avgMs)} on average, longest ${d(T.cycles.maxMs)}. `
+    + `Average lots per level, nearest first: bids ${T.levels.BUY.map(n).join(' ')}, asks ${T.levels.SELL.map(n).join(' ')} (beta when flat: ${T.levels.flat.join(' ')}).`;
+}
+
 // PR #74: the martingale's extra risk, side by side: worst position and worst drawdown with and without it.
 export function riskLine(runs) {
   const a = runs[0], b = runs.find((r) => r.label === 'no martingale');
   if (!a || !b) return '';
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d)), s = a.st.stats;
-  return `Martingale (adds risk): placed ${s.martiPlaced}, filled ${s.martiFilled}, no room under MAX_POSITION ${s.martiNoRoom}. `
+  return `Martingale (adds risk): placed ${s.martiPlaced}, filled ${s.martiFilled}, skipped ${s.martiNoRoom} time${s.martiNoRoom === 1 ? '' : 's'} (position already at MAX_POSITION). `
     + `Worst position ${n(s.maxAbsPos, 5)} BTC with it, ${n(b.st.stats.maxAbsPos, 5)} without; worst drawdown $${n(s.maxDrawdown, 2)} with it, $${n(b.st.stats.maxDrawdown, 2)} without.`;
 }
 

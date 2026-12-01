@@ -93,6 +93,7 @@ export function quoteConfig(env = {}) {
     martiAfterMs: Math.max(0, num(env.QUOTE_MARTI_AFTER_S, 60)) * 1000,
     martiStepBps: Math.max(1, num(env.QUOTE_MARTI_STEP_BPS, 8)),
     martiEdgeBps: Math.max(0, num(env.QUOTE_MARTI_EDGE_BPS, 1)),
+    martiMult: clamp(num(env.QUOTE_MARTI_MULT, 1), 0.1, 2),   // PR #75: averaging order = this x the position (1 = double it), in whole lots, within MAX_POSITION
     minRestMs: Math.max(0, num(env.QUOTE_MIN_REST_S, 0)) * 1000,
     requoteMaxBps: Math.max(0, num(env.QUOTE_REQUOTE_MAX_BPS, 3)),
     invWiden: Math.max(0, num(env.QUOTE_INV_WIDEN, 1)),                 // side that adds to the position: x (1 + this x |pos|/max)
@@ -273,21 +274,34 @@ export function quoteBook(cfg, s) {
 // centre (orders slow down; fast cancel still works).
 export function diffOrders(resting, desired, { tolBps = 1, centre: c, t = 0, minRestMs = 0, maxBps = 0, floorBps = 0 } = {}) {
   const keep = [], cancel = [], used = new Set();
+  const left = desired.map((d) => d.size);   // PR #75: what each target still needs once kept orders count against it
   for (const r of [...resting].sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))) {
-    let best = -1, bestD = Infinity;
-    desired.forEach((d, j) => {
-      if (used.has(j) || d.side !== r.side || Math.abs(d.size - r.size) > 1e-12) return;
-      const dist = Math.abs(d.price - r.price);
-      if (dist < bestD) { bestD = dist; best = j; }
-    });
-    const ref = c || r.price;
     const young = minRestMs > 0 && r.sentAt != null && t - r.sentAt < minRestMs;
+    // Same size first; a young order may also stand for part of a larger target (never more than the target,
+    // so the book never holds more than the profile asks for).
+    const pick = (fits) => {
+      let best = -1, bestD = Infinity;
+      desired.forEach((d, j) => {
+        if (used.has(j) || d.side !== r.side || !fits(j)) return;
+        const dist = Math.abs(d.price - r.price);
+        if (dist < bestD) { bestD = dist; best = j; }
+      });
+      return { best, bestD };
+    };
+    let { best, bestD } = pick((j) => Math.abs(left[j] - r.size) <= 1e-12);
+    if (best < 0 && young) ({ best, bestD } = pick((j) => r.size < left[j] - 1e-12));
+    const ref = c || r.price;
     // A young order further out than its target (safer) may drift 3x as far as one that ended up nearer.
     const further = best >= 0 && (r.side === 'BUY' ? r.price < desired[best].price : r.price > desired[best].price);
     const lim = young ? Math.max(tolBps, further ? 3 * maxBps : maxBps) : tolBps;
     const safe = !young || !c || (r.side === 'BUY' ? (c - r.price) / c : (r.price - c) / c) * 10_000 >= floorBps - 1e-9;
-    if (best >= 0 && safe && (bestD / ref) * 10_000 <= lim + 1e-9) { used.add(best); keep.push(r); } else cancel.push(r);
+    if (best >= 0 && safe && (bestD / ref) * 10_000 <= lim + 1e-9) {
+      left[best] = Math.round((left[best] - r.size) * 1e8) / 1e8;
+      if (left[best] <= 1e-12) used.add(best);
+      keep.push(r);
+    } else cancel.push(r);
   }
-  const place = desired.filter((_, j) => !used.has(j));
+  const place = [];
+  desired.forEach((d, j) => { if (!used.has(j)) place.push(left[j] === d.size ? d : { ...d, size: left[j] }); });
   return { keep, cancel, place };
 }

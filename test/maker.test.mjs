@@ -7,7 +7,8 @@ import { contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, 
 import { PaperOms } from '../src/paper-oms.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker } from '../src/maker.js';
 import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
-import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD } from './quote-replay.mjs';
+import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD, BASE_ENV as WR } from './quote-replay.mjs';
+const WR_MAX = Number(WR.MAX_POSITION);
 import { SNAPSHOT_COLS } from '../src/feed.js';
 
 let fails = 0;
@@ -224,7 +225,7 @@ await t('Settings: off unless QUOTING = "shadow"; wrangler.toml turns shadow on;
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
   assert.match(toml, /^QUOTING = "shadow"/m);
   assert.equal(quoteConfig({ QUOTE_HANG_FAST_CANCEL: 'on' }).hangFastCancel, true); assert.equal(quoteConfig({}).hangFastCancel, false);
-  assert.match(toml, /^MAX_POSITION = "0\.0004"/m, 'tiny limit unchanged');
+  assert.match(toml, /^MAX_POSITION = "0\.002"/m, 'limit as Thierry set it in PR #75 (10 lots); changed only by his PR');
 });
 
 await t('No order path: the step-2 files import no Paradex client, signer or fetch', () => {
@@ -318,7 +319,7 @@ await t('Replayed 30-minute session: within limits, fast cancel avoids picked-of
   const W = { QUOTE_HANG_FAST_CANCEL: 'on' };   // as in wrangler.toml
   const on = runSession(ev, W), off = runSession(ev, { ...W, QUOTE_FAST_CANCEL_BPS: 'off' });
   console.log(`      ${SUMMARY_HEAD}\n      ${summaryLine('defaults', on)}\n      ${summaryLine('fast cancel off', off)}`);
-  for (const r of [on, off]) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `max position ${r.st.stats.maxAbsPos}`);
+  for (const r of [on, off]) assert.ok(r.st.stats.maxAbsPos <= WR_MAX + 1e-12, `max position ${r.st.stats.maxAbsPos}`);
   assert.ok(on.informedHit <= off.informedHit, 'fewer fills from the fast traders');
   assert.ok(on.st.stats.fastCancels > 10);
   assert.equal(on.st.stats.onDefaults, on.st.stats.quoting, 'no signal: always on the defaults');
@@ -354,7 +355,7 @@ await t('Stored replay over hours: read a slice at a time, every setting within 
   let pauses = 0;
   const out = await replayStored({ ...fakeStore(1), variants: replayVariants(BASE_ENV), pause: async () => { pauses++; } });
   assert.equal(pauses, 6, '10-minute slices'); assert.equal(out.rows, 36_000);
-  for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= 0.0004 + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);
+  for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= WR_MAX + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);
   assert.match(describeReplay(out), /Replay of 1\.0 h recorded \(36,000 rows/);
   assert.match(describeReplay({ rows: 0, trades: 0, from: 0, to: 3_600_000, runs: [{ st: { stats: { ticks: 0 } } }] }), /no saved rows/);
 });
@@ -496,6 +497,73 @@ await t('PR #74 martingale: no room under MAX_POSITION -> nothing placed; off wh
   assert.equal(quoteConfig({ ...ENV, QUOTE_MARTI_LEVELS: '5' }).martiLevels, 2, 'at most 2 levels');
   const { riskLine } = await import('../src/replay-quotes.js');
   assert.match(riskLine([{ label: 'today', ...r1 }, { label: 'no martingale', ...r0 }]), /adds risk[\s\S]*Worst position [\d.]+ BTC with it, [\d.]+ without; worst drawdown \$[\d.]+ with it/);
+});
+
+await t('PR #75 order counts: placed, filled, cancelled for a new cycle, for toxic flow, for a closed gate', () => {
+  const oms = new PaperOms({ now: () => 0 });
+  const a = oms.place({ side: 'BUY', price: 100, size: 1 }, 0), b = oms.place({ side: 'BUY', price: 99, size: 1 }, 0);
+  const c = oms.place({ side: 'SELL', price: 101, size: 1 }, 0), d = oms.place({ side: 'SELL', price: 102, size: 1 }, 0);
+  oms.cancel(a, 100); oms.cancel(b, 100, 'fast'); oms.cancel(c, 100, 'flow'); oms.cancel(d, 100, 'pull');
+  assert.deepEqual(oms.counts.cancelBy, { cycle: 1, toxic: 2, pull: 1 });
+  oms.place({ side: 'BUY', price: 100, size: 1 }, 0);
+  oms.onTrade({ at: 1000, px: 99, sz: 0.4, side: 'SELL' }); assert.equal(oms.counts.filledOrders, 0, 'partly filled is not filled');
+  oms.onTrade({ at: 1001, px: 99, sz: 0.6, side: 'SELL' }); assert.equal(oms.counts.filledOrders, 1); assert.equal(oms.counts.fills, 2);
+});
+
+await t('PR #75 positions: how long each stayed open, and whether an exit closed it; lots per level vs the beta profile', () => {
+  let px = 100_000, clock = 0;
+  const c = quoteConfig({ ...ENV, MAX_POSITION: '0.002', QUOTE_MODE_BASE: '0', QUOTE_FILL_TARGET_PER_H: '0', QUOTE_SPREAD_MULT: '0' });
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(c, { market, oms, now: () => clock });
+  mk.tick(0);
+  const bid = Math.max(...oms.resting().filter((o) => o.side === 'BUY').map((o) => o.price));
+  oms.onTrade({ at: 100, px: bid, sz: 0.0002, side: 'SELL' });
+  const exit = oms.resting().find((o) => o.role === 'hang');
+  assert.ok(exit, 'an exit hangs');
+  for (clock = 200; clock <= 45_000; clock += 100) mk.tick(clock);
+  oms.onTrade({ at: 45_000, px: exit.price, sz: 0.0002, side: 'BUY' });
+  const T = mk.status(45_000).track;
+  assert.equal(T.cycles.n, 1); assert.equal(T.cycles.byExit, 1); near(T.cycles.exitAvgMs, 44_900, 1, 'open from 100 ms to 45 s');
+  assert.equal(T.levels.BUY.length, 5); assert.equal(T.levels.flat.length, 5);
+  assert.equal(T.levels.flat.reduce((a, b) => a + b, 0), 10, '10 lots a side when flat');
+  assert.ok(T.levels.flat[0] >= T.levels.flat[4], 'mode 0: most volume nearest');
+  assert.ok(T.orders.placed > 0 && T.orders.cancelCycle >= 0);
+  const text = describeMaker(mk.status(45_000));
+  assert.match(text, /orders: placed \d+, filled \d+, cancelled \d+ \(new cycle\) \+ \d+ \(toxic flow\) \+ \d+ \(gate closed\)/);
+  assert.match(text, /positions closed 1, by an exit 1; open for 45 s/);
+  assert.match(text, /average lots per level, nearest first: bids [\d. ]+ · asks/);
+});
+
+await t('PR #75 martingale sized to the position (x QUOTE_MARTI_MULT), within MAX_POSITION', () => {
+  const env = { ...ENV, MAX_POSITION: '0.002', QUOTE_MARTI_LEVELS: '1', QUOTE_MARTI_AFTER_S: '60', QUOTE_MARTI_STEP_BPS: '8', QUOTE_MARTI_MULT: '1',
+    QUOTE_FILL_TARGET_PER_H: '0', QUOTE_SPREAD_MULT: '0' };
+  let px = 100_000, clock = 0;
+  const oms = new PaperOms({ now: () => clock });
+  const market = { gate: () => ({ ok: true }), snapshot: () => ({ reference: { src: 'perp', price: px }, apiVamp: px, apiBid: px - 50, apiAsk: px + 50, apiSpreadBps: 10, retailMid: px, retailVamp: px }) };
+  const mk = new Maker(quoteConfig(env), { market, oms, now: () => clock });
+  mk.tick(0);
+  oms.onTrade({ at: 100, px: 98_000, sz: 0.0006, side: 'SELL' });          // long 0.0006 from the bids
+  assert.equal(oms.position, 0.0006);
+  px = mk.entry.px * (1 - 10e-4);
+  for (clock = 200; clock < 70_000; clock += 100) mk.tick(clock);
+  const avg = oms.resting().filter((o) => o.role === 'avg');
+  assert.equal(avg.length, 1); assert.equal(avg[0].size, 0.0006, 'doubles the position');
+  const bids = [...oms.resting(), ...oms.inflight(clock)].filter((o) => o.side === 'BUY').reduce((a, o) => a + o.remaining, 0);
+  assert.ok(oms.position + bids <= 0.002 + 1e-12, `within MAX_POSITION: ${oms.position} + ${bids}`);
+});
+
+await t('PR #75 dashboard: live settings and counters in the side panel', async () => {
+  const { livePanel } = await import('../src/dashboard.js');
+  const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
+  const r = runSession(synthetic({ minutes: 20, tradeRate: 0.3 }), {});
+  const L = livePanel(null, { status: () => r.st });
+  assert.ok(L.paper.track && L.paper.track.orders.placed > 0);
+  assert.equal(L.paper.limit, WR_MAX); assert.ok(L.paper.marti && L.paper.marti.levels >= 1);
+  assert.ok(L.paper.now == null || (L.paper.now.kappas && L.paper.now.width));
+  for (const k of ['Quotes now', 'Position limit', 'Martingale', 'Orders (paper)', 'Positions closed', 'Lots per level']) assert.ok(DASHBOARD_HTML.includes(k), k);
+  const { trackLine } = await import('../src/replay-quotes.js');
+  assert.match(trackLine(r), /placed \d+, filled \d+, cancelled \d+ new cycle \+ \d+ toxic flow/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
