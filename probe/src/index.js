@@ -7,6 +7,7 @@
 //   gateway   Workers VPC binding EGRESS (network_id "cf1:network"): out through Cloudflare Gateway
 // Public market data and "what is my IP" services only. No key, no account, never trades.
 // GET /        plain-text summary;  GET /?json=1  raw numbers
+// GET /rest/... Binance REST (public market data) through a container (PR #70)
 import { Container } from '@cloudflare/containers';
 
 export class ProbeBox extends Container {
@@ -129,7 +130,7 @@ export function forgetPick() { picked = null; }
 export function describeSlots(rows) {
   const L = ['Relay container slots (each runs somewhere in Asia-Pacific). With PERP_RELAY_SLOT = "auto" the engine uses the one in Tokyo (colo=NRT) by itself:'];
   for (const [slot, r] of Object.entries(rows)) {
-    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
+    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.rest?.calls || r.rest?.refused || r.rest?.limited ? `\n      REST (PR #70): ${r.rest.calls} calls to Binance, ${r.rest.refused} refused (not allowed), ${r.rest.limited} over the limit, Binance weight used ${r.rest.lastWeight ?? '?'}/min` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
   }
   return L.join('\n');
 }
@@ -150,6 +151,24 @@ export default {
         request = new Request(url, request);
       }
       return box(env, slot).fetch(request);
+    }
+    // PR #70: Binance REST through a container (public market data only, GET only; the container keeps
+    // the allow-list). Same slot as the perp relay: ?slot=relay-N, or "auto" (the default) = Tokyo first.
+    // Also works in a browser, e.g. /rest/fapi/v1/openInterest?symbol=BTCUSDT.
+    if (url.pathname.startsWith('/rest/')) {
+      if (request.method !== 'GET') return new Response('GET only', { status: 405 });
+      let slot = url.searchParams.get('slot') || 'auto';
+      url.searchParams.delete('slot');   // not passed to Binance
+      if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
+      if (slot === 'auto') {
+        const p = await pickSlot(env);
+        if (!p) return new Response('no relay slot answered', { status: 503 });
+        slot = p.slot;
+      }
+      const r = await box(env, slot).fetch(new Request(`http://container${url.pathname}${url.search}`));
+      const out = new Response(r.body, r);
+      out.headers.set('x-relay-slot', slot);
+      return out;
     }
     if (url.pathname === '/slots') {
       const r = await slots(env);

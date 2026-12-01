@@ -163,14 +163,55 @@ wss.on('connection', (client, req) => {
   });
 });
 
+// PR #70: Binance REST through the container (Binance refuses Worker fetches with 403, see the top).
+// GET /rest/<path>?<query>, e.g. /rest/fapi/v1/openInterest?symbol=BTCUSDT. Read-only: only the public
+// market-data paths below, GET only, nothing from the caller's headers is passed on (no key can go out),
+// and at most REST_PER_S calls a second so nobody can spend our Binance weight. Answers Binance's own
+// status and body, plus x-relay-ms (time to Binance and back) and Binance's x-mbx-used-weight-1m.
+export const REST_HOSTS = { fapi: 'https://fapi.binance.com', futures: 'https://fapi.binance.com', api: 'https://api.binance.com' };
+export const REST_PATHS = new Set([
+  // perp (USDⓈ-M): open interest now and its 5 min..1 d history, funding, mark, book, candles, prices
+  '/fapi/v1/openInterest', '/futures/data/openInterestHist',
+  '/futures/data/topLongShortAccountRatio', '/futures/data/topLongShortPositionRatio',
+  '/futures/data/globalLongShortAccountRatio', '/futures/data/takerlongshortRatio',
+  '/fapi/v1/premiumIndex', '/fapi/v1/fundingRate', '/fapi/v1/depth', '/fapi/v1/klines',
+  '/fapi/v1/ticker/24hr', '/fapi/v1/ticker/bookTicker', '/fapi/v1/time',
+  // spot
+  '/api/v3/depth', '/api/v3/klines', '/api/v3/ticker/bookTicker', '/api/v3/ticker/24hr', '/api/v3/time',
+]);
+const REST_PER_S = Number(process.env.REST_PER_S || 10);
+const restStats = { calls: 0, refused: 0, limited: 0, lastWeight: null };
+let restWindow = 0, restCount = 0;
+async function rest(req, res) {
+  const u = new URL(req.url, 'http://x');
+  const path = u.pathname.slice('/rest'.length);
+  const send = (status, body, extra = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...extra }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+  if (req.method !== 'GET') { restStats.refused++; return send(405, { error: 'GET only' }); }
+  if (!REST_PATHS.has(path)) { restStats.refused++; return send(403, { error: 'path not allowed', allowed: [...REST_PATHS] }); }
+  const sec = Math.floor(Date.now() / 1000);
+  if (sec !== restWindow) { restWindow = sec; restCount = 0; }
+  if (++restCount > REST_PER_S) { restStats.limited++; return send(429, { error: `more than ${REST_PER_S} calls a second` }); }
+  const host = process.env.BINANCE_REST || REST_HOSTS[path.split('/')[1]];   // overridden only by the local test
+  const t0 = Date.now();
+  try {
+    const r = await fetch(`${host}${path}${u.search}`, { headers: { accept: 'application/json', 'user-agent': 'dts-probe' }, signal: AbortSignal.timeout(4000) });
+    const body = await r.text();
+    restStats.calls++; restStats.lastWeight = r.headers.get('x-mbx-used-weight-1m') ?? restStats.lastWeight;
+    const extra = { 'x-relay-ms': String(Date.now() - t0) };
+    if (r.headers.get('x-mbx-used-weight-1m')) extra['x-mbx-used-weight-1m'] = r.headers.get('x-mbx-used-weight-1m');
+    send(r.status, body, extra);
+  } catch (e) { send(502, { error: short(e.cause?.code || e.message || e) }); }
+}
+
 http.createServer(async (req, res) => {
+  if (req.url.startsWith('/rest/')) return rest(req, res);
   if (req.url.startsWith('/where?quick=1')) {
     // For slot "auto" (PR #58): only where it runs, no Binance ping.
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: await where() }));
   } else if (req.url.startsWith('/where')) {
     // For /slots: where this container runs and how far Binance is.
     const [loc, clk] = await Promise.all([where(), clock()]);
-    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay }));
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay, rest: restStats }));
   } else if (req.url.startsWith('/probe')) {
     const out = await probe().catch((e) => ({ error: String(e) }));
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out));

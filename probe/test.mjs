@@ -74,5 +74,20 @@ assert.equal(res.status, 503);
 assert.equal((await worker.fetch(new Request('https://dts-probe/perp?slot=auto'), env2)).status, 426);
 forgetPick();
 assert.equal(sl.split('\n').length, 6);
+
+// PR #70: /rest goes to the chosen container, without the slot in the query; GET only.
+const restEnv = autoEnv({ 'relay-0': 'BOM', 'relay-1': 'NRT', 'relay-2': 'down', 'relay-3': 'HKG', 'relay-4': 'KIX' });
+const restBox = []; const realGet = restEnv.BOX.getByName;
+restEnv.BOX.getByName = (n, o) => { const b = realGet(n, o); return { fetch: async (req) => { if (typeof req !== 'string') { restBox.push([n, req.url, req.method]); return Response.json({ openInterest: '1' }, { headers: { 'x-relay-ms': '3' } }); } return b.fetch(req); } }; };
+forgetPick();
+res = await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/openInterest?symbol=BTCUSDT'), restEnv);
+assert.equal(res.status, 200); assert.equal(res.headers.get('x-relay-slot'), 'relay-1'); assert.equal(res.headers.get('x-relay-ms'), '3');
+assert.deepEqual(restBox.at(-1), ['relay-1', 'http://container/rest/fapi/v1/openInterest?symbol=BTCUSDT', 'GET']);
+res = await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/time?slot=relay-4'), restEnv);
+assert.equal(res.headers.get('x-relay-slot'), 'relay-4'); assert.equal(restBox.at(-1)[1], 'http://container/rest/fapi/v1/time');
+assert.equal((await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/time?slot=evil'), restEnv)).status, 400);
+assert.equal((await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/time', { method: 'POST' }), restEnv)).status, 405);
+assert.match(describeSlots({ 'relay-1': { where: 'colo=NRT', clock: { rttMs: 4 }, rest: { calls: 5, refused: 1, limited: 0, lastWeight: '12' } } }), /REST \(PR #70\): 5 calls to Binance, 1 refused \(not allowed\), 0 over the limit, Binance weight used 12\/min/);
+forgetPick();
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
