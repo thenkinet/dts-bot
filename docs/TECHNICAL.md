@@ -144,8 +144,9 @@ curl -H "x-admin-token: <ADMIN_TOKEN>" https://<worker>.workers.dev/check
      starts (`/killall`, the daily-loss stop) stops it before the next order. Only the owner runs it; Claude never does.
    - `/latencytest retail` explains, `/latencytest retail go [n]` runs the same test with a **Retail** login token
      (`/auth?token_usage=interactive`; Paradex classes each order by its token): 0 fees, a 300 ms speed bump on
-     every order and cancel, limits 3/s, 30/min, 300/h, 1,000/day (over them the account switches to Pro behaviour).
-     3 cycles by default, at most 5; each cycle adds one IOC BUY at the same far price (cannot fill, expires), 0.5 s
+     every order (docs say cancels too; measured 2026-11-30: cancels have none), limits 3/s, 30/min, 300/h, 1,000/day (over them the account switches to Pro behaviour).
+     PR #71: the answer also lists the headers of Paradex's replies per call kind (values only for limit-like
+     names), since Paradex documents no way to read Retail rate-limit usage. 3 cycles by default, at most 5; each cycle adds one IOC BUY at the same far price (cannot fill, expires), 0.5 s
      between actions and 3 s between cycles (3 orders a cycle). On the Retail subaccount when the optional secrets
      `PARADEX_RETAIL_ACCOUNT` and `PARADEX_RETAIL_PRIVATE_KEY` (its trade-only subkey) are set, else on the main
      account. Our orders feed follows the main account only, so on the subaccount each order is read back over

@@ -2,7 +2,8 @@
 // refusals, clean-up of anything left open, and the Engine's and Telegram's safety refusals.
 // Nothing here reaches Paradex.
 import assert from 'node:assert/strict';
-import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from '../src/latency-test.js';
+import { runLatencyTest, describeLatencyTest, describeHeaders, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from '../src/latency-test.js';
+import { Paradex } from '../src/paradex-client.js';
 import { Feed } from '../src/feed.js';
 const { default: worker, Engine } = await import('../src/worker.js');
 
@@ -131,6 +132,38 @@ await t('Retail mode (PR #68): at most 5 cycles, each adds an IOC at the same fa
   const text = describeLatencyTest(r);
   assert.match(text, /RETAIL latency test \(interactive token, 300 ms speed bump expected\).*Retail subaccount/);
   assert.match(text, /IOC -> ack/); assert.match(text, /Speed bump visible: the order rested after ~310 ms/);
+});
+
+await t('PR #71: Retail test keeps Paradex reply headers per call kind and says whether any count the rate limit', async () => {
+  // The client keeps private reply headers only while headerLog is set; secrets never shown.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => new Response(JSON.stringify({ id: '1234567890123', status: 'OPEN' }), { status: init.method === 'POST' ? 201 : 200,
+    headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '29', 'set-cookie': 'secret=1' } });
+  try {
+    const px = new Paradex({ env: 'testnet', account: '0x1', privateKey: '0x2', interactive: true });
+    px.jwt = 'j'; px.jwtAt = Date.now(); px.chainId = '1';
+    await px.getOrder('1234567890123');
+    assert.equal(px.headerLog, undefined, 'off unless asked');
+    px.headerLog = {};
+    await px.getOrder('1234567890123'); await px.cancelOrder('1234567890123');
+    assert.deepEqual(Object.keys(px.headerLog).sort(), ['DELETE /orders/{id}', 'GET /orders/{id}']);
+    assert.equal(px.headerLog['DELETE /orders/{id}'].headers['x-ratelimit-remaining'], '29');
+    const lines = describeHeaders(px.headerLog).join('\n');
+    assert.match(lines, /DELETE \/orders\/\{id\} \(HTTP 200\): x-ratelimit-remaining = 29/);
+    assert.match(lines, /Limit-like headers found/);
+    assert.ok(!lines.includes('secret'), 'cookie values never shown');
+  } finally { globalThis.fetch = realFetch; }
+  const none = describeHeaders({ 'POST /orders': { status: 201, headers: { date: 'x', 'content-type': 'y', 'cf-ray': 'z' } } }).join('\n');
+  assert.match(none, /POST \/orders \(HTTP 201\): none\. Seen: cf-ray, content-type, date/);
+  assert.match(none, /No rate-limit headers.*Paradex support/s);
+  assert.deepEqual(describeHeaders(null), []);
+  // In the run: a Retail test hands px a log, returns it, and turns it off again; a Pro test doesn't.
+  const v = fakeVenue({ restMs: 310, seenMs: 305 });
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 1, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer, retail: true, ioc: true });
+  assert.deepEqual(r.headers, {}); assert.equal(v.px.headerLog, null);
+  const p = fakeVenue();
+  const rp = await runLatencyTest({ px: p.px, market: 'M', cycles: 1, listen: p.listen, now: p.now, sleep: p.sleep, setTimer: p.setTimer });
+  assert.equal(rp.headers, null); assert.ok(!/reply headers/.test(describeLatencyTest(rp)));
 });
 
 await t('Retail mode on a subaccount our feed cannot see: orders are read back over REST', async () => {

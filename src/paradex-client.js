@@ -14,7 +14,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // - GET and DELETE (idempotent), or a POST explicitly marked idempotent (login). Orders are never
 //   retried here: placeOrder checks by client id first (review D5);
 // - and only on HTTP 429, HTTP 5xx, a timeout or a network error. Honours Retry-After.
-async function call(base, method, path, { jwt, headers = {}, body, timeoutMs = 5000, idempotent } = {}) {
+// onResponse(res, { method, path }): optional, sees every reply (PR #71: the headers Paradex sends back).
+async function call(base, method, path, { jwt, headers = {}, body, timeoutMs = 5000, idempotent, onResponse } = {}) {
   const canRetry = idempotent ?? (method === 'GET' || method === 'DELETE');
   const attempts = canRetry ? 3 : 1;
   let lastErr;
@@ -32,6 +33,7 @@ async function call(base, method, path, { jwt, headers = {}, body, timeoutMs = 5
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (onResponse) { try { onResponse(res, { method, path }); } catch { /* never breaks a call */ } }
       const text = await res.text();
       let data;
       try { data = text ? JSON.parse(text) : {}; } catch { data = text; }
@@ -127,13 +129,24 @@ export class Paradex {
   // Private call: fresh token, and one re-login on HTTP 401.
   async priv(method, path, opts = {}) {
     await this.ensureLogin();
+    const onResponse = this.headerLog ? (res, c) => this.#logHeaders(res, c) : undefined;
     try {
-      return await call(this.base, method, path, { ...opts, jwt: this.jwt });
+      return await call(this.base, method, path, { ...opts, jwt: this.jwt, onResponse });
     } catch (e) {
       if (e.status !== 401) throw e;
       await this.login();
-      return call(this.base, method, path, { ...opts, jwt: this.jwt });
+      return call(this.base, method, path, { ...opts, jwt: this.jwt, onResponse });
     }
+  }
+
+  // PR #71: Paradex documents no way to see Retail rate-limit usage. When headerLog is set (to {}),
+  // private replies keep their headers here, per call kind ("POST /orders", "DELETE /orders/{id}", ...),
+  // so /latencytest retail can show whether Paradex sends any limit headers anyway. Read-only.
+  #logHeaders(res, { method, path }) {
+    const kind = `${method} ${path.split('?')[0].replace(/\/[0-9a-zA-Z_-]{8,}$/, '/{id}')}`;
+    const h = {};
+    for (const [k, v] of res.headers) h[k.toLowerCase()] = v;
+    this.headerLog[kind] = { status: res.status, headers: h };
   }
 
   async market(symbol) {
