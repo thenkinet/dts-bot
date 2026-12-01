@@ -39,11 +39,12 @@ export function acctRow(info, t) {
   const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
   return [t, n(info?.account_value), n(info?.initial_margin_requirement), n(info?.maintenance_margin_requirement), n(info?.free_collateral)];
 }
-export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl', 'exit', 'centre', 'entry'];   // the last three from PR #77
+export const MIN_COLS = ['t', 'bid', 'ask', 'fair', 'perp', 'fairHi', 'fairLo', 'qBid', 'qAsk', 'position', 'pnl', 'exit', 'centre', 'entry', 'last', 'lastHi', 'lastLo'];   // exit, centre, entry from PR #77; last* from PR #82
 export const FINE_MAX_MS = 2 * 3_600_000;     // up to 2 h: read the 100 ms rows; beyond: the minute summaries
+// PR #82: last, lastHi, lastLo = the Paradex last trade price (close, high, low in the minute), for the Monitor's candles.
 export const MAX_SPAN_MS = 8 * 24 * 3_600_000;
 export const TARGET_POINTS = 4000;
-const BACKFILL_CURSOR = 'dash:backfill';
+const BACKFILL_CURSOR = 'dash:backfill:82';   // PR #82: a new cursor, so the kept days are rebuilt once with the last trade columns
 const key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 const minuteOf = (k, prefix) => Number(k.slice(prefix.length));
 
@@ -134,10 +135,13 @@ export function minuteSummary(m, snap, quotes) {
   const fi = col(snap, 'fair');
   if (fi >= 0) for (const r of snap.rows || []) { const v = r[fi]; if (v == null) continue; if (hi == null || v > hi) hi = v; if (lo == null || v < lo) lo = v; }
   const perp = last(snap, 'perpUsd') ?? null;
+  let lh = null, ll = null;   // PR #82: the Paradex last trade price's high and low in the minute
+  const li = col(snap, 'lastTrade');
+  if (li >= 0) for (const r of snap.rows || []) { const v = r[li]; if (v == null) continue; if (lh == null || v > lh) lh = v; if (ll == null || v < ll) ll = v; }
   const out = {
     row: [m, last(snap, 'bid'), last(snap, 'ask'), last(snap, 'fair'), perp, hi, lo,
       last(quotes, 'qBid'), last(quotes, 'qAsk'), last(quotes, 'position'), last(quotes, 'pnl'),
-      lastRow(quotes, 'exit'), last(quotes, 'centre'), lastRow(quotes, 'entry')],
+      lastRow(quotes, 'exit'), last(quotes, 'centre'), lastRow(quotes, 'entry'), last(snap, 'lastTrade'), lh, ll],
     fills: quotes?.fills || [],
   };
   // PR #66: what the tuning screen needs, per minute.
@@ -170,7 +174,8 @@ export function dashboardEntries(m, rows, qrows, fills, snapshotMs, { orders = [
 
 // Minutes saved before this PR have 100 ms rows but no summary: build up to `batch` of them per call,
 // oldest first, from a cursor. Called from the engine's minute alarm. Reads at most `batch` minutes.
-export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keepMs, batch = 20 }) {
+// PR #82: also rebuilds a summary saved before the last trade columns existed (shorter row).
+export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keepMs, batch = 60 }) {
   const from = Math.max(Number(await st.get(BACKFILL_CURSOR)) || 0, now - keepMs);
   const end = now - 2 * 60_000;   // the last minutes are saved with their summary by the Observer
   if (from >= end) return 0;
@@ -183,7 +188,8 @@ export async function backfillSummaries(st, { snapPrefix, now = Date.now(), keep
   const out = {};
   for (const [k, snap] of snaps) {
     const m = minuteOf(k, snapPrefix);
-    if (!have.has(key(H1_MIN_PREFIX, m))) out[key(H1_MIN_PREFIX, m)] = minuteSummary(m, snap, quotes.get(key(H1_QUOTE_PREFIX, m)) || null);
+    const old = have.get(key(H1_MIN_PREFIX, m));
+    if (!old || !old.row || old.row.length < MIN_COLS.length) out[key(H1_MIN_PREFIX, m)] = minuteSummary(m, snap, quotes.get(key(H1_QUOTE_PREFIX, m)) || null);
   }
   out[BACKFILL_CURSOR] = hi;
   await st.put(out);
@@ -275,13 +281,13 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   }
   mins.sort((a, b) => a.row[0] - b.row[0]);
   const bars = new Map(), fills = [];
-  let prev = null;
+  let prev = null, prevLast = null;
   for (const m of mins) {
     const r = m.row, t = r[0], close = r[3];
     if (t >= from) {
       const b = barStart(t, bar, tzMs);
       let x = bars.get(b);
-      if (!x) bars.set(b, (x = { o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null }));
+      if (!x) bars.set(b, (x = { lo: null, lh: null, ll: null, lc: null, o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null }));
       if (close != null) {
         if (x.o == null) x.o = prev ?? close;
         const hi = Math.max(r[5] ?? close, close, x.o), lo = Math.min(r[6] ?? close, close, x.o);
@@ -289,16 +295,26 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
         x.l = x.l == null ? lo : Math.min(x.l, lo);
         x.c = close;
       }
+      // PR #82: candles of the Paradex last trade price (the Monitor)
+      const lc = r[14] ?? null;
+      if (lc != null) {
+        if (x.lo == null) x.lo = prevLast ?? lc;
+        const hi = Math.max(r[15] ?? lc, lc, x.lo), lo = Math.min(r[16] ?? lc, lc, x.lo);
+        x.lh = x.lh == null ? hi : Math.max(x.lh, hi);
+        x.ll = x.ll == null ? lo : Math.min(x.ll, lo);
+        x.lc = lc;
+      }
       [['bid', 1], ['ask', 2], ['perp', 4], ['qBid', 7], ['qAsk', 8]].forEach(([k, i]) => { if (r[i] != null) x[k] = r[i]; });
       // PR #78 (Monitor): position, exit price and average entry at the bar's close (exit null = none resting)
       if (r[9] != null) { x.pos = r[9]; x.exit = r[11] ?? null; x.entry = r[13] ?? null; }
       for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
+    if (r[14] != null) prevLast = r[14];
   }
   const ts = [...bars.keys()].sort((a, b) => a - b);
   const out = { tf, bar, tzMs, from, to, t: ts };
-  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry']) out[k] = ts.map((t) => bars.get(t)[k]);
+  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc']) out[k] = ts.map((t) => bars.get(t)[k]);
   fills.sort((a, b) => a[0] - b[0]);
   out.fills = fills.slice(-1000);
   out.fillCols = FILL_COLS;

@@ -57,7 +57,7 @@ function fakeStorage() {
 }
 const key = (p, t) => `${p}${String(t).padStart(15, '0')}`;
 // A 100 ms row in SNAPSHOT_COLS order.
-const row = (t, bid, fair, perp) => SNAPSHOT_COLS.map((c) => ({ t, bid, ask: bid + 1, fair, perpUsd: perp }[c] ?? null));
+const row = (t, bid, fair, perp, lastTrade = null) => SNAPSHOT_COLS.map((c) => ({ t, bid, ask: bid + 1, fair, perpUsd: perp, lastTrade }[c] ?? null));
 
 await t('chart step: 1 s up to 1 h, then coarser; minute summaries beyond 2 h', () => {
   assert.deepEqual(chartStep(3_600_000), { fine: true, stepMs: 1000 });
@@ -123,11 +123,24 @@ await t('minute summary and backfill: older minutes get their summary, a few per
   st.m.set(key(H1_QUOTE_PREFIX, m - 7 * 60_000), { cols: ['t', 'qBid', 'qAsk', 'position', 'pnl'], rows: [[m - 7 * 60_000, 95, 105, 0.0002, 0.5]], fills: [[m - 7 * 60_000 + 1, 1, 95, 0.0002, 0]] });
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 3);
   const s7 = st.m.get(key(H1_MIN_PREFIX, m - 7 * 60_000));
-  assert.deepEqual(s7.row, [m - 7 * 60_000, 101, 102, 106, 98, 107, 106, 95, 105, 0.0002, 0.5, null, null, null], 'rows before PR #77: no exit, centre, entry');
+  assert.deepEqual(s7.row, [m - 7 * 60_000, 101, 102, 106, 98, 107, 106, 95, 105, 0.0002, 0.5, null, null, null, null, null, null], 'rows before PR #77: no exit, centre, entry; no trade: no last price');
   assert.equal(s7.fills.length, 1);
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 2);
   assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000, batch: 3 }), 0);
   assert.equal([...st.m.keys()].filter((k) => k.startsWith(H1_MIN_PREFIX)).length, 5);
+});
+
+await t('PR #82: the last trade price per minute (close, high, low); summaries saved before it are rebuilt once', async () => {
+  const st = fakeStorage(), now = 1_800_000_000_000, m = now - (now % 60_000) - 5 * 60_000;
+  st.m.set(key('h1s:', m), { cols: SNAPSHOT_COLS, rows: [row(m, 100, 100, 100, 100.5), row(m + 100, 100, 100, 100, 102), row(m + 200, 100, 100, 100, 99), row(m + 300, 100, 100, 100, 101)] });
+  st.m.set(key(H1_MIN_PREFIX, m), { row: [m, 100, 101, 100, 100, 100, 100, null, null, null, null, null, null, null], fills: [] });   // saved before PR #82
+  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000 }), 1);
+  assert.deepEqual(st.m.get(key(H1_MIN_PREFIX, m)).row.slice(14), [101, 102, 99]);
+  assert.equal(await backfillSummaries(st, { snapPrefix: 'h1s:', now, keepMs: 86_400_000 }), 0, 'once');
+  // bars: candles of the last price; the open is the previous minute's close
+  st.m.set(key(H1_MIN_PREFIX, m + 60_000), { row: [m + 60_000, 100, 101, 100, 100, 100, 100, null, null, null, null, null, null, null, 103, 104, 101], fills: [] });
+  const b = await readBars({ list: st.list, tf: '1m', from: m, to: m + 120_000 });
+  assert.deepEqual([b.lo, b.lh, b.ll, b.lc], [[101, 101], [102, 104], [99, 101], [101, 103]]);
 });
 
 await t('Observer: one paper-quote row a second and the paper fills, saved with the minute (h1q: and h1m:)', async () => {
@@ -156,7 +169,7 @@ await t('quoteRow: nearest paper bid and ask, position and PnL from the shadow m
     last: { quoting: true, centre: { price: 100.123 } }, entry: { qty: 0.0006, px: 99.5 } };
   assert.deepEqual(quoteRow(mk2, 5).slice(6), [104, 100.12, 99.5]);
   assert.deepEqual(dashboardEntries(0, [], [], [], 100), {}, 'nothing to save, nothing saved');
-  assert.equal(minuteSummary(0, null, null).row.length, 14);
+  assert.equal(minuteSummary(0, null, null).row.length, 17);
 });
 
 await t('PR #78 monitor: bars carry the position, the exit price and the average entry at their close', async () => {
@@ -250,6 +263,20 @@ await t('risk block (PR #81): account rows, margin at the start, leverage avg/ma
   assert.deepEqual(L.risk, { account: { at: 1, value: 200, imr: 4, mmr: 2, free: 196 }, maxDailyLoss: 10, maxDrawdown: null, today: { date: 'x', start: 203, loss: 3, breached: false } });
   assert.equal(livePanel(null, null, 1).risk, undefined);
   for (const k of ['Margin used at start', 'Leverage avg · max', 'Daily loss limit', 'Drawdown limit from start', 'Worst day drawdown', 'Max leverage']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
+});
+
+await t('PR #82 Monitor: last trade candles, entry line, × at exit hits, nothing between the two charts, live push', async () => {
+  const mon = DASHBOARD_HTML.slice(DASHBOARD_HTML.indexOf('<div id="monView"'), DASHBOARD_HTML.indexOf('<div id="tuneView"'));
+  assert.match(mon, /<div id="monPrice"[^]*<\/div>\s*<div id="monPos"/, 'the two charts touch');
+  assert.ok(mon.indexOf('class="legend"') > mon.indexOf('id="monPos"'), 'legend below both charts');
+  assert.doesNotMatch(mon, /<h3>/);
+  assert.match(DASHBOARD_HTML, /function lcandle/); assert.match(DASHBOARD_HTML, /title: 'entry'/); assert.match(DASHBOARD_HTML, /function drawHits/);
+  assert.match(DASHBOARD_HTML, /monLive\(d, j\)/);
+  const { LivePush } = await import('../src/live-push.js');
+  const row = SNAPSHOT_COLS.map((c) => ({ t: 5, lastTrade: 99.5 }[c] ?? null));
+  const maker = { oms: { resting: () => [{ side: 'SELL', price: 102, role: 'hang', remaining: 0.0002 }], position: 0.0002, pnl: () => 0 }, stats: {}, entry: { qty: 0.0002, px: 100 } };
+  const f = new LivePush(() => ({ obs: { rows: [row] }, maker }), { setInterval: () => 1, clearInterval: () => {} }).frame(9);
+  assert.deepEqual([f.last, f.exit, f.entry, f.position], [99.5, 102, 100, 0.0002]);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {

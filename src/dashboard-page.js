@@ -38,7 +38,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 .tabs{display:flex;gap:6px;margin-bottom:8px}
 .tabs button{font:inherit;font-weight:600;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
 .tabs button.on{background:var(--text);color:var(--bg);border-color:var(--text)}
-#ov{position:absolute;left:0;top:0;z-index:2;pointer-events:none}
+#ov,#mov{position:absolute;left:0;top:0;z-index:2;pointer-events:none}
 .hidden{display:none!important}
 h3{font-size:14px;margin:14px 0 4px}
 .sub{color:var(--muted);font-size:12px;margin:0 0 4px}
@@ -90,15 +90,16 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <div id="chart"><canvas id="ov"></canvas><div id="hover"></div></div>
   </div>
   <div id="monView" class="hidden">
-    <div class="legend">
-      <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>fair price</span>
-      <span><i class="sw" style="border-color:var(--buy)"></i>bid</span><span><i class="sw" style="border-color:var(--sell)"></i>ask</span>
-      <span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>exit of a long</span><span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>exit of a short</span>
-      <span><b style="color:var(--sell)">●</b><b style="color:var(--buy)">●</b> exit hit</span>
-    </div>
-    <div id="monPrice" class="big"></div>
-    <h3>Distance to the exit, %</h3>
+    <div id="monPrice" class="big"><canvas id="mov"></canvas></div>
     <div id="monPos" class="mid"><div class="empty" id="mnote"></div></div>
+    <div class="legend">
+      <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>last price</span>
+      <span><i class="sw" style="border-color:var(--buy)"></i>bid</span><span><i class="sw" style="border-color:var(--sell)"></i>ask</span>
+      <span><i class="sw dash" style="border-color:var(--text)"></i>entry</span>
+      <span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>exit of a long</span><span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>exit of a short</span>
+      <span><b style="color:var(--sell)">×</b><b style="color:var(--buy)">×</b> exit hit</span>
+      <span>below: distance to the exit, %</span>
+    </div>
   </div>
   <div id="tuneView" class="hidden">
     <h3>Risk</h3>
@@ -130,7 +131,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
     <h3>Monitor</h3>
-    <p>Candles as on the Chart. Blue = Paradex Pro best bid, red = best ask, at each bar's close. The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). A dot = an exit hit, at its price inside its bar. Below: how far the price (Paradex mid) still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Zoom and scroll move both charts. The exit is recorded from PR #77 on.</p>
+    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). × = an exit hit, at its price inside its bar. Below: how far the last trade price still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
     <h3>Stats</h3>
     <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
     <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
@@ -177,7 +178,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     fair: chart.addCandlestickSeries({ upColor: C('buy'), downColor: C('sell'), borderVisible: false, wickUpColor: C('buy'), wickDownColor: C('sell'), title: 'fair', priceLineVisible: false }),
   };
   var lines = ['perp', 'qBid', 'qAsk'];
-  var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry'];   // every per-bar column
+  var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc'];   // every per-bar column
 
   var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null };
 
@@ -597,44 +598,72 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       candles: a.addCandlestickSeries({ upColor: C('buy'), downColor: C('sell'), borderVisible: false, wickUpColor: C('buy'), wickDownColor: C('sell'), priceLineVisible: false, lastValueVisible: false }),
       bid: a.addLineSeries({ color: faint(C('buy')), lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: 'bid', crosshairMarkerVisible: false }),
       ask: a.addLineSeries({ color: faint(C('sell')), lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: 'ask', crosshairMarkerVisible: false }),
+      entry: a.addLineSeries({ color: C('text'), lineWidth: 1, lineStyle: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'entry', crosshairMarkerVisible: false }),
       exit: a.addLineSeries({ color: C('text'), lineWidth: 3, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'exit', crosshairMarkerVisible: false }),
-      hits: a.addLineSeries({ color: C('text'), lineVisible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
       gap: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }) };
     M.charts.gap.createPriceLine({ price: 0, color: C('muted'), lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
     var link = function (from, to) {
       from.timeScale().subscribeVisibleLogicalRangeChange(function (r) { if (M.sync || !r) return; M.sync = true; to.timeScale().setVisibleLogicalRange(r); M.sync = false; });
     };
     link(a, b); link(b, a);
+    a.timeScale().subscribeVisibleLogicalRangeChange(function () { hitsSoon(); });
+    new ResizeObserver(function () { hitsSoon(); }).observe($('monPrice'));
   }
-  function monRows(d) {
-    var out = [];
-    for (var i = 0; i < d.t.length; i++) {
+  // The chart rescales its price axis on its next frame: draw the × after it.
+  function hitsSoon() { if (M.raf) return; M.raf = requestAnimationFrame(function () { requestAnimationFrame(function () { M.raf = null; drawHits(); }); }); }
+  // PR #82 (Thierry): an × at each exit hit, at its price and time, drawn over the price chart.
+  function drawHits() {
+    var cv = $('mov'), box = $('monPrice'), c = M.charts;
+    if (!c || !cv) return;
+    var dpr = window.devicePixelRatio || 1, w = box.clientWidth, h = box.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    var g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    var right = w - c.a.priceScale('right').width();
+    (M.hits || []).forEach(function (f) {
+      var x = c.a.timeScale().timeToCoordinate(toChart(barStart(f[0], M.bar))), y = c.candles.priceToCoordinate(f[2]);
+      if (x == null || y == null || x > right) return;
+      g.strokeStyle = f[1] > 0 ? C('buy') : C('sell'); g.lineWidth = 2.5; g.lineCap = 'round';
+      var r = 6; g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x - r, y + r); g.lineTo(x + r, y - r); g.stroke();
+    });
+  }
+  // PR #82: the Monitor's candles are the Paradex last trade price (lo, lh, ll, lc); the gap is measured from it.
+  function lcandle(d, i) {
+    var t = toChart(d.t[i]);
+    return !d.lc || d.lc[i] == null ? { time: t } : { time: t, open: d.lo[i], high: d.lh[i], low: d.ll[i], close: d.lc[i] };
+  }
+  function monRow(d, i) {
       var q = d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
-      var mid = bid != null && ask != null ? (bid + ask) / 2 : d.c[i];
+      var mid = d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
       var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit (long), +1 = buy exit (short)
       var gap = side && mid ? (side < 0 ? (x - mid) / mid : (mid - x) / mid) * 100 : null;
-      out.push({ t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000 });
-    }
-    return out;
+      var e = d.entry && q ? d.entry[i] : null;
+      return { t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e };
+  }
+  function monRows(d) { var out = []; for (var i = 0; i < d.t.length; i++) out.push(monRow(d, i)); return out; }
+  var exitPt = function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('sell') : C('buy') }; };
+  var gapPt = function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: r.side < 0 ? C('sell') : C('buy') }; };
+  var entryPt = function (r) { return r.entry == null ? { time: r.t } : { time: r.t, value: r.entry }; };
+  // PR #82: the live push moves the last bar of the Monitor too (4 times a second), not only the 5 s poll.
+  function monLive(d, j) {
+    if (!M.charts || tab !== 'mon') return;
+    var c = M.charts, r = monRow(d, j), t = toChart(d.t[j]), v = function (a) { return a[j] == null ? { time: t } : { time: t, value: a[j] }; };
+    try { c.candles.update(lcandle(d, j)); c.bid.update(v(d.bid)); c.ask.update(v(d.ask)); c.exit.update(exitPt(r)); c.entry.update(entryPt(r)); c.gap.update(gapPt(r)); } catch (e) {}
+    hitsSoon();
   }
   function barStart(t, bar) { return Math.floor((t + TZ * 1000) / bar) * bar - TZ * 1000; }
   function drawMon(d, first) {
     if (!M.charts) makeMonCharts();
     var c = M.charts, keep = first ? null : c.a.timeScale().getVisibleLogicalRange(), R = monRows(d);
     var ser = function (v) { return d.t.map(function (t, i) { return v[i] == null ? { time: toChart(t) } : { time: toChart(t), value: v[i] }; }); };
-    c.candles.setData(d.t.map(function (_, i) { return candle(d, i); }));
+    c.candles.setData(d.t.map(function (_, i) { return lcandle(d, i); }));
     c.bid.setData(ser(d.bid)); c.ask.setData(ser(d.ask));
-    c.exit.setData(R.map(function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('sell') : C('buy') }; }));
-    c.gap.setData(R.map(function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: r.side < 0 ? C('sell') : C('buy') }; }));
-    var hit = {};
-    (d.fills || []).forEach(function (f) { if (f[4] === 1) hit[toChart(barStart(f[0], d.bar))] = f; });
-    var ht = Object.keys(hit).map(Number).sort(function (x, y) { return x - y; });
-    c.hits.setData(ht.map(function (t) { return { time: t, value: hit[t][2] }; }));
-    c.hits.setMarkers(ht.map(function (t) { return { time: t, position: 'inBar', shape: 'circle', size: 1.2, color: hit[t][1] > 0 ? C('buy') : C('sell') }; }));
+    c.exit.setData(R.map(exitPt)); c.entry.setData(R.map(entryPt)); c.gap.setData(R.map(gapPt));
+    M.hits = (d.fills || []).filter(function (f) { return f[4] === 1; }); M.bar = d.bar;
     // Both charts get the same view, set on each (the link only follows later zooms and scrolls).
     var n = d.t.length, r = keep || (n > 120 ? { from: n - 120, to: n + 3 } : { from: -0.5, to: n + 3 });
     M.sync = true; c.a.timeScale().setVisibleLogicalRange(r); c.b.timeScale().setVisibleLogicalRange(r); M.sync = false;
     M.first = false;
+    hitsSoon();
     var withExit = R.some(function (x) { return x.exit != null; });
     $('mnote').textContent = !n ? 'No data in this window' : withExit ? '' : 'Flat: no exit in this window';
   }
@@ -666,6 +695,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       if (b > last) {
         d.t.push(b); DKEYS.forEach(function (k) { if (d[k]) d[k].push(k === 'pos' || k === 'exit' || k === 'entry' ? d[k][n - 1] : null); });
         j = n; d.o[j] = n ? d.c[n - 1] : null;
+        if (d.lo) d.lo[j] = n ? d.lc[n - 1] : null;
       }
       var f = p.fair;
       if (f != null) {
@@ -678,11 +708,22 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       if (p.ask != null) d.ask[j] = p.ask;
       if (p.perp != null) d.perp[j] = p.perp;
       if ('qBid' in p) { d.qBid[j] = p.qBid; d.qAsk[j] = p.qAsk; }
+      // PR #82: the last trade price's candle, and the position, exit and entry, for the Monitor
+      var lp = p.last;
+      if (lp != null && d.lc) {
+        if (d.lo[j] == null) d.lo[j] = j ? (d.lc[j - 1] != null ? d.lc[j - 1] : lp) : lp;
+        d.lh[j] = Math.max(d.lh[j] == null ? lp : d.lh[j], lp, d.lo[j]);
+        d.ll[j] = Math.min(d.ll[j] == null ? lp : d.ll[j], lp, d.lo[j]);
+        d.lc[j] = lp;
+      }
+      if ('position' in p && d.pos) { d.pos[j] = p.position; if ('exit' in p) d.exit[j] = p.exit; if ('entry' in p) d.entry[j] = p.entry; }
       try { S.fair.update(candle(d, j)); lines.forEach(function (k) { S[k].update(pt(d, k, j)); }); } catch (e) {}
+      monLive(d, j);
     }
     if (p.fills && p.fills.length) {
       p.fills.forEach(function (x) { d.fills.push(x); O.fills.push(x); });
       S.fair.setMarkers(markers(d));
+      if (M.charts) { M.hits = d.fills.filter(function (f) { return f[4] === 1; }); hitsSoon(); }
     }
     if (p.resting) O.list = O.list.filter(function (o) { return o[1] != null; }).concat(p.orders || [], p.resting);
     drawOrders();
