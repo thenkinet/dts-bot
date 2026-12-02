@@ -117,6 +117,24 @@ await t('bars (PR #65): fair-price candles per timeframe, aligned to UTC+1, open
   await assert.rejects(readBars({ list: st.list, tf: '5m', to: day }), /timeframe/);
 });
 
+await t('PR #106 bars, No hanging exit book: a position with no exit order keeps its entry and position; an exit minute still wins', async () => {
+  const st = fakeStorage(), day = Date.UTC(2026, 10, 30) - 3_600_000;
+  const P = 'h1mn:';
+  // MIN_COLS: t bid ask fair perp fairHi fairLo qBid qAsk position pnl exit centre entry last
+  const r = (t, pos, exit, entry, last) => ({ row: [t, 99, 101, 100, 100, 100, 100, 99.5, 100.5, pos, 0, exit, 100, entry, last], fills: [] });
+  st.m.set(key(P, day), r(day, 0.0004, null, 99.8, 100.2));
+  st.m.set(key(P, day + 60_000), r(day + 60_000, 0, null, null, 100.1));
+  const b = await readBars({ list: st.list, tf: '1m', from: day, to: day + 2 * 60_000, book: 'nohang' });
+  assert.equal(b.entry[0], 99.8, 'entry shown with no exit order'); assert.equal(b.xpos[0], 0.0004); assert.equal(b.exit[0], null);
+  assert.equal(b.qAsk[0], 100.5, 'the closing ladder order the % is measured to');
+  assert.equal(b.entry[1], null, 'flat: no entry');
+  // 15m: one minute with an exit and one without: the exit minute wins
+  st.m.set(key(P, day + 2 * 60_000), r(day + 2 * 60_000, -0.0002, 100.3, 100.9, 100.4));
+  st.m.set(key(P, day + 3 * 60_000), r(day + 3 * 60_000, -0.0004, null, 101, 100.6));
+  const q = await readBars({ list: st.list, tf: '15m', from: day, to: day + 4 * 60_000, book: 'nohang' });
+  assert.equal(q.exit[0], 100.3); assert.equal(q.entry[0], 100.9); assert.equal(q.xpos[0], -0.0002);
+});
+
 await t('minute summary and backfill: older minutes get their summary, a few per call, from a cursor', async () => {
   const st = fakeStorage(), now = 1_800_000_000_000, m = now - (now % 60_000);
   for (let i = 3; i <= 7; i++) st.m.set(key('h1s:', m - i * 60_000), { cols: SNAPSHOT_COLS, rows: [row(m - i * 60_000, 100, 100 + i, 99), row(m - i * 60_000 + 100, 101, 99 + i, 98)] });
