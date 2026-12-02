@@ -444,5 +444,12 @@ await t('Telegram /dashboard: sets the chat\'s Dashboard button and sends a butt
   assert.equal(msg.body.reply_markup.inline_keyboard[0][0].web_app.url, 'https://dts-bot.example.workers.dev/app');
 });
 
+await t('PR #101: chart series never repeat a time (two fills in one second broke the Fill quality line)', async () => {
+  const { DASHBOARD_HTML: H } = await import('../src/dashboard-page.js');
+  const src = H.slice(H.indexOf('  function series(t, v) {'), H.indexOf('    return out;\n  }', H.indexOf('  function series(t, v) {')) + '    return out;\n  }'.length);
+  const series = new Function('toChart', `${src}; return series;`)((ms) => Math.floor(ms / 1000));
+  assert.deepEqual(series([1000, 1200, 1900, 3000, 2500], [1, 2, 3, null, 4]), [{ time: 1, value: 3 }, { time: 2, value: 4 }]);
+});
+
 if (fails) { console.log(`\n${fails} FAILED`); process.exit(1); }
 console.log('\ndashboard tests passed');

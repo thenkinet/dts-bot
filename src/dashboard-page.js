@@ -573,7 +573,18 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       position: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, title: 'BTC', priceFormat: { type: 'price', precision: 5, minMove: 0.00001 } }) };
   }
   var sgn = function (x, d) { return x == null ? '–' : (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(d == null ? 2 : d); };
-  function series(t, v) { var out = []; for (var i = 0; i < t.length; i++) if (v[i] != null) out.push({ time: toChart(t[i]), value: v[i] }); return out; }
+  // PR #101: the chart library needs strictly rising times, in whole seconds. Two fills in the same second (one trade
+  // through two of our levels) gave two points at one time and the Fill quality line drew nothing: keep the later one.
+  function series(t, v) {
+    var out = [];
+    for (var i = 0; i < t.length; i++) {
+      if (v[i] == null) continue;
+      var p = { time: toChart(t[i]), value: v[i] }, last = out[out.length - 1];
+      if (last && p.time <= last.time) { if (p.time === last.time) out[out.length - 1] = p; continue; }
+      out.push(p);
+    }
+    return out;
+  }
   function hist(svgId, capId, vals, label) {
     var svg = $(svgId), lo = -10, hi = 10, n = hi - lo, bins = [];
     for (var i = 0; i < n; i++) bins.push(0);
