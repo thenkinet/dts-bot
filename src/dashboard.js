@@ -22,11 +22,15 @@ export const H1_MIN_RPI_PREFIX = 'h1mr:';
 // skewed ladder, QUOTE_EXIT_MODE none), under its own keys too.
 export const H1_QUOTE_NOHANG_PREFIX = 'h1qn:';
 export const H1_MIN_NOHANG_PREFIX = 'h1mn:';
-export const BOOKS = ['pro', 'rpi', 'nohang'];
-export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit' };
+// PR #107 (Thierry): a fourth, "Pro + RPI, no hanging exit" (the Pro + RPI book with QUOTE_EXIT_MODE none).
+export const H1_QUOTE_RPI_NOHANG_PREFIX = 'h1qrn:';
+export const H1_MIN_RPI_NOHANG_PREFIX = 'h1mrn:';
+export const BOOKS = ['pro', 'rpi', 'nohang', 'rpinohang'];
+export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit', rpinohang: 'Pro + RPI, no hanging exit' };
 // Any ?book= value -> one of BOOKS ('pro' when unknown).
 export const parseBook = (b) => (BOOKS.includes(b) ? b : 'pro');
-const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX } };
+const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX },
+  rpinohang: { q: H1_QUOTE_RPI_NOHANG_PREFIX, m: H1_MIN_RPI_NOHANG_PREFIX } };
 export const bookPrefixes = (book) => PREFIXES[book] || PREFIXES.pro;
 // PR #103 (Thierry): "Same start". The books started at different times (Pro only from the start, Pro + RPI with PR #94,
 // No hanging exit with PR #100), so their totals were not comparable. bookStarts() = when each book's first paper row was

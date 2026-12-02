@@ -1002,7 +1002,7 @@ await t('PR #99 /replay: fill quality table and PnL split (spread + inventory - 
 });
 
 await t('PR #100 a third paper book "No hanging exit": own keys, its config, /quotes table with three rows', () => {
-  assert.deepEqual(BOOKS, ['pro', 'rpi', 'nohang']);
+  assert.deepEqual(BOOKS, ['pro', 'rpi', 'nohang', 'rpinohang']);
   assert.equal(parseBook('nohang'), 'nohang'); assert.equal(parseBook('rpi'), 'rpi'); assert.equal(parseBook(null), 'pro'); assert.equal(parseBook('x'), 'pro');
   assert.deepEqual(bookPrefixes('nohang'), { q: 'h1qn:', m: 'h1mn:' });
   assert.deepEqual(bookPrefixes('rpi'), { q: 'h1qr:', m: 'h1mr:' }); assert.deepEqual(bookPrefixes('pro'), { q: 'h1q:', m: 'h1m:' });
@@ -1127,6 +1127,19 @@ await t('PR #105 /replay: three internal ω rows and their line', async () => {
   const txt = describeReplay(out);
   assert.match(txt, /Internal ω \(Binance perp/); assert.match(txt, /ω flow: leaning long \d+% \/ short \d+%/);
   assert.match(txt, /ω flow \+ EMA: leaning long/);
+});
+
+await t('PR #107 a fourth paper book "Pro + RPI, no hanging exit": own keys, RPI on and no exit order, in the /quotes table', () => {
+  assert.equal(parseBook('rpinohang'), 'rpinohang');
+  assert.deepEqual(bookPrefixes('rpinohang'), { q: 'h1qrn:', m: 'h1mrn:' });
+  const rn = quoteConfig({ ...WR, QUOTE_RPI: 'on', QUOTE_EXIT_MODE: 'none' });
+  assert.equal(rn.exitMode, 'none'); assert.equal(rn.rpiShare, 0.5);
+  const st = (pnl) => ({ pnl, position: 0, maxDrawdown: 0.1, counts: { fills: 3, rpiFills: 1 }, cfg: rn });
+  const head = describeBooks(BOOKS.map((b, i) => [BOOK_LABEL[b], st(i)]));
+  assert.match(head, /Pro \+ RPI, no hanging exit\s+3\.00/);
+  const lines = head.split('\n').slice(1, 6);
+  assert.equal(new Set(lines.map((l) => l.indexOf('PnL$') >= 0 ? l.indexOf('PnL$') + 4 : l.search(/\d\.\d\d(?=\s+\d+\s+\d+)/) + 4)).size, 1, 'columns line up with the longest name');
+  assert.match(head, /RPI = fills/); assert.match(head, /No hanging exit = no exit order/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }

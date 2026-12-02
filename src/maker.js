@@ -513,12 +513,13 @@ export function describeBooks(books) {
   const on = books.filter(([, st]) => st);
   if (on.length < 2) return null;
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
-  const row = (label, st) => `${label.padEnd(16)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(6)}${String(st.counts.rpiFills || 0).padStart(5)}${n(st.position, 4).padStart(9)}${n(st.maxDrawdown, 2).padStart(7)}`;
-  const rpi = on.find(([l]) => l === 'Pro + RPI')?.[1];
-  return ['Paper books side by side (since the last restart)', `${'book'.padEnd(16)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
+  const w = Math.max(16, ...on.map(([l]) => l.length + 1));   // PR #107: the longest book name
+  const row = (label, st) => `${label.padEnd(w)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(6)}${String(st.counts.rpiFills || 0).padStart(5)}${n(st.position, 4).padStart(9)}${n(st.maxDrawdown, 2).padStart(7)}`;
+  const rpi = on.find(([l]) => /RPI/.test(l))?.[1];
+  return ['Paper books side by side (since the last restart)', `${'book'.padEnd(w)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
     ...on.map(([l, st]) => row(l, st)),
     ...(rpi ? [`RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp assumed, unverified).`] : []),
-    ...(on.some(([l]) => l === 'No hanging exit') ? ['No hanging exit = Pro only quoting with no exit order: positions close only through the skewed ladder (martingale and last resort the same).'] : [])].join('\n');
+    ...(on.some(([l]) => /no hanging exit/i.test(l)) ? ['No hanging exit = no exit order: positions close only through the skewed ladder (martingale and last resort the same).'] : [])].join('\n');
 }
 
 export function describeMaker(st) {
