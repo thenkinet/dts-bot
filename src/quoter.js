@@ -139,6 +139,12 @@ export function quoteConfig(env = {}) {
     // when a trade prints through it. "off" = trades only (as before).
     bookCross: env.QUOTE_BOOK_CROSS !== 'off',
     makerFeeBps: num(env.QUOTE_MAKER_FEE_BPS, 0.5),               // Pro maker fee, for the paper PnL
+    // PR #94 (Thierry): the "Pro + RPI" paper book. QUOTE_RPI = "on": besides the Pro ladder, an RPI ladder rests in
+    // the Retail book (against the Retail best bid/ask and spread) and fills only on RPI trades through its price.
+    // QUOTE_RPI_SHARE of each side's volume goes to it, the rest to Pro; one position, one MAX_POSITION for both.
+    // Exits and the martingale stay Pro orders. QUOTE_RPI_FEE_BPS: the RPI maker fee, 0.5 bp ASSUMED (unverified).
+    rpiShare: env.QUOTE_RPI === 'on' ? clamp(num(env.QUOTE_RPI_SHARE, 0.5), 0, 1) : 0,
+    rpiFeeBps: num(env.QUOTE_RPI_FEE_BPS, num(env.QUOTE_MAKER_FEE_BPS, 0.5)),
   };
 }
 

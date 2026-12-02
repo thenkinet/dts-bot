@@ -783,5 +783,121 @@ await t('PR #93 last resort: after the martingale, the exit walks down from brea
   assert.equal(off.lastResort(t5h), 0, 'off: never');
 });
 
+await t('PR #94 RPI orders: only an RPI trade THROUGH our price fills them, never a book cross; Pro orders unchanged', () => {
+  const oms = new PaperOms({ now: () => 0, makerFeeBps: 0.5, rpiFeeBps: 0.7 });
+  const r = oms.place({ side: 'BUY', price: 100_000, size: 0.0004, role: 'rpi' }, 0);
+  const p = oms.place({ side: 'BUY', price: 99_990, size: 0.0004 }, 0);
+  assert.equal(oms.onTrade({ at: 100, px: 99_980, sz: 1, side: 'SELL', rpi: false }).map((f) => f.id).join(), p, 'a Pro (non-RPI) trade fills only the Pro order');
+  assert.equal(oms.onTrade({ at: 200, px: 100_000, sz: 1, side: 'SELL', rpi: true }).length, 0, 'an RPI trade AT our price: no fill (last in line)');
+  assert.equal(oms.onBook(300, 99_900, 99_995).length, 0, 'the best ask crossing our RPI bid: no fill (Retail book can cross with no trade)');
+  oms.onBook(350, 99_900, 100_050);
+  assert.equal(oms.onBook(400, 99_900, 99_995).length, 0, 'still no book-cross fill after being seen uncrossed');
+  const f = oms.onTrade({ at: 500, px: 99_999.9, sz: 0.0002, side: 'SELL', kind: 'RPI' });
+  assert.equal(f.length, 1); assert.equal(f[0].id, r); assert.equal(f[0].size, 0.0002, 'up to the trade size'); assert.equal(f[0].role, 'rpi');
+  near(f[0].fee, 0.0002 * 100_000 * 0.7 / 1e4, 1e-9, 'RPI fee');
+  assert.equal(oms.counts.rpiFills, 1);
+  // a Pro order still fills on an RPI trade (a Retail taker walking the book reaches Pro orders too), as before
+  const q = oms.place({ side: 'SELL', price: 100_100, size: 0.0004 }, 600);
+  assert.equal(oms.onTrade({ at: 700, px: 100_100, sz: 1, side: 'BUY', rpi: true })[0].id, q);
+});
+
+await t('PR #94 Pro + RPI: an RPI ladder in the Retail book beside the Pro one, one MAX_POSITION; none without a Retail book', () => {
+  const E = { ...WR, QUOTE_RPI: 'on' };
+  const c = quoteConfig(E);
+  assert.equal(c.rpiShare, 0.5); assert.equal(c.rpiFeeBps, 0.5, 'RPI fee 0.5 bp assumed'); assert.equal(quoteConfig(WR).rpiShare, 0, 'off for Pro only');
+  let clock = 1_000_000, rb = 99_995, ra = 100_005;
+  const oms = new PaperOms({ now: () => clock, makerFeeBps: c.makerFeeBps, rpiFeeBps: c.rpiFeeBps });
+  const market = { gate: () => ({ ok: true, reasons: [] }),
+    snapshot: () => ({ reference: { src: 'perp', price: 100_000 }, apiVamp: 100_000, apiBid: 99_800, apiAsk: 100_200, apiSpreadBps: 40, retailMid: 100_000, retailVamp: 100_000, retailBid: rb, retailAsk: ra }) };
+  const mk = new Maker(c, { market, oms, now: () => clock });
+  for (let i = 0; i < 5; i++) { mk.tick(clock); clock += 100; }
+  const rest = oms.resting(), rpi = rest.filter((o) => o.role === 'rpi'), pro = rest.filter((o) => o.role === 'ladder');
+  assert.ok(rpi.length > 0 && pro.length > 0, 'both ladders rest');
+  for (const side of ['BUY', 'SELL']) {
+    const tot = rest.filter((o) => o.side === side).reduce((a, o) => a + o.remaining, 0);
+    assert.ok(tot <= c.maxPosition + 1e-12, `${side}: everything resting fits MAX_POSITION`);
+    near(rpi.filter((o) => o.side === side).reduce((a, o) => a + o.remaining, 0), c.sideMax * 0.5, 1e-9, `${side}: RPI gets half`);
+  }
+  for (const o of rpi) assert.ok(o.side === 'BUY' ? o.price < ra : o.price > rb, 'never crossing the Retail best price');
+  assert.ok(mk.last.rpi && !mk.last.rpi.off);
+  assert.match(describeMaker(mk.status()), /RPI ladder \(Retail book/);
+  // the Retail book goes away: RPI orders are cancelled, Pro stays
+  rb = null; ra = null;
+  mk.tick(clock); clock += 100;
+  assert.equal(oms.resting().filter((o) => o.role === 'rpi').length, 0);
+  assert.ok(oms.resting().some((o) => o.role === 'ladder'));
+  assert.equal(mk.last.rpi.off, 'no fresh Retail book');
+  // Pro only: no RPI order ever
+  const o2 = new PaperOms({ now: () => clock });
+  const mk2 = new Maker(quoteConfig(WR), { market: { ...market, snapshot: () => ({ ...market.snapshot(), retailBid: 99_995, retailAsk: 100_005 }) }, oms: o2, now: () => clock });
+  mk2.tick(clock);
+  assert.equal(o2.resting().filter((o) => o.role === 'rpi').length, 0);
+});
+
+await t('PR #94 /replay: "Pro + RPI" row beside today, RPI fills only on RPI trades, and its line in the answer', async () => {
+  const { replayVariants, rpiLine, describeReplay } = await import('../src/replay-quotes.js');
+  assert.equal(replayVariants(WR)[1].label, 'Pro + RPI');
+  // the synthetic market with a tight Retail book around the level, and some Retail takers (RPI trades) sweeping it
+  let x = 3; const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647);
+  const ev = [];
+  for (const e of synthetic({ minutes: 40, apiHalfBps: 3 })) {
+    if (e.kind === 'paradex') {
+      const rbx = Math.floor(e.level * (1 - 0.7e-4) * 10) / 10, rax = Math.ceil(e.level * (1 + 0.7e-4) * 10) / 10;
+      ev.push({ ...e, rb: rbx, ra: rax });
+      if (rnd() < 0.04) { const side = rnd() < 0.5 ? 'BUY' : 'SELL'; ev.push({ at: e.at + 2, kind: 'trade', px: side === 'BUY' ? e.level * (1 + 8e-4) : e.level * (1 - 8e-4), sz: 0.001, side, rpi: true }); }
+    } else ev.push(e);
+  }
+  ev.sort((a, b) => a.at - b.at);
+  const a = { label: 'today', ...runSession(ev, {}) }, b = { label: 'Pro + RPI', ...runSession(ev, { QUOTE_RPI: 'on' }) };
+  assert.ok(b.st.counts.rpiFills > 0, 'RPI orders filled by RPI trades');
+  assert.ok(!(a.st.counts.rpiFills > 0), 'Pro only never has RPI fills');
+  assert.ok(b.fills.filter((f) => f.role === 'rpi').every((f) => f.how === 'trade'), 'never by book cross');
+  const line = rpiLine([a, b]);
+  assert.match(line, /^Pro \+ RPI vs Pro only: PnL \$-?[\d.]+ vs \$-?[\d.]+, fills \d+ \(\d+ on RPI orders/);
+  assert.match(line, /0\.5 bp assumed \(unverified\)/);
+  const text = describeReplay({ rows: 1, trades: ev.length, from: 0, to: 1, runs: [a, b] });
+  assert.ok(text.includes('Pro + RPI vs Pro only'));
+});
+
+await t('PR #94 two books live: each records its own quotes, fills and orders under its own keys; the dashboard reads either', async () => {
+  const { readBars, readOrders, readPerf, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX } = await import('../src/dashboard.js');
+  let clock = 1_800_000_000_000 - (1_800_000_000_000 % 60_000);
+  const saved = {};
+  const obs = new Observer(h1Config({ H1_FEED: 'on', PARADEX_RETAIL_BOOK_FEED: 'off' }), { now: () => clock, save: (e) => { Object.assign(saved, e); }, fetchFn: async () => ({ status: 503 }), setTimer: () => {}, every: () => 0, stopEvery: () => {} });
+  const fake = (name) => {
+    const oms = new PaperOms({ now: () => clock });
+    const mk = new Maker(quoteConfig({ ...WR, ...(name === 'rpi' ? { QUOTE_RPI: 'on' } : {}) }), { market: { gate: () => ({ ok: false, reasons: ['test'] }), snapshot: () => ({}) }, oms, now: () => clock });
+    return { oms, mk };
+  };
+  const A = fake('pro'), B = fake('rpi');
+  attachMaker(obs, A.mk);
+  const rec = obs.addBook('rpi');
+  attachMaker(obs, B.mk, rec);
+  assert.equal(obs.book('rpi'), rec); assert.equal(obs.book('pro'), obs);
+  obs.tick(clock);
+  const id = B.oms.place({ side: 'BUY', price: 100_000, size: 0.0002, role: 'rpi' }, clock);
+  clock += 50;
+  B.oms.onTrade({ at: clock, px: 99_990, sz: 0.0002, side: 'SELL', rpi: true });
+  assert.equal(rec.fills.length, 1, 'the RPI book records its fill'); assert.equal(obs.fills.length, 0, 'not in the Pro book');
+  assert.equal(rec.orders.length, 1, 'its filled order');
+  assert.equal(rec.unsaved().fills.length, 1);
+  clock += 1000; obs.tick(clock);
+  assert.ok(rec.qrows.length >= 1, 'its quote rows, once a second');
+  clock += 60_000; obs.tick(clock);   // the minute ends: saved
+  await new Promise((r) => setImmediate(r));
+  const keys = Object.keys(saved);
+  assert.ok(keys.some((k) => k.startsWith(H1_QUOTE_RPI_PREFIX)) && keys.some((k) => k.startsWith(H1_MIN_RPI_PREFIX)), 'saved under h1qr: / h1mr:');
+  assert.ok(keys.some((k) => k.startsWith(H1_MIN_PREFIX)), 'Pro only still under h1m:');
+  const list = async ({ prefix, start, end }) => new Map(Object.entries(saved).filter(([k]) => k.startsWith(prefix) && k >= start && k < end).sort());
+  const o = await readOrders({ list, from: clock - 120_000, to: clock, book: 'rpi' });
+  assert.equal(o.fills.length, 1); assert.equal(o.orders[0][3], 100_000);
+  assert.equal((await readOrders({ list, from: clock - 120_000, to: clock })).fills.length, 0, 'Pro only has none');
+  const bars = await readBars({ list, tf: '1m', to: clock, from: clock - 600_000, book: 'rpi' });
+  assert.equal(bars.fills.length, 1);
+  const perf = await readPerf({ list, from: clock - 600_000, to: clock, book: 'rpi' });
+  assert.equal(perf.totals.fills, 1);
+  void id; void H1_QUOTE_PREFIX;
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');

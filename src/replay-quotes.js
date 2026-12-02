@@ -11,6 +11,8 @@
 // account. They rest only in the Retail book and fill only against Retail takers, so quotes are placed against
 // the Retail best bid/ask and spread, and only trades Paradex marks RPI can fill them. QUOTE_RPI_FILL = "strict":
 // the trade must go through our price (RPI orders are last in line at their price).
+// PR #94, "Pro + RPI" (env QUOTE_RPI = "on", live too): the Pro quoting AND an RPI ladder in the Retail book, one
+// position. Each order fills by its own rule (paper-oms.js): Pro = trades + book cross, RPI = RPI trades through it.
 import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
@@ -45,10 +47,11 @@ export class QuoteReplay {
           apiVamp: s.px?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
           apiSpreadBps: b ? ((b.ask - b.bid) / ((b.ask + b.bid) / 2)) * 1e4 : null,
           retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
+          retailBid: s.px?.rb > 0 ? s.px.rb : null, retailAsk: s.px?.ra > 0 ? s.px.ra : null,   // PR #94: the RPI ladder's book
         };
       },
     };
-    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps });
+    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
     this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
     this.fills = [];                        // the last 200 only (hours of data must not pile up)
     this.pending = [];                      // fills waiting for their 1 s markout
@@ -167,6 +170,7 @@ export function describeReplay(out) {
     ...out.runs.map(line),
     '',
     retailLine(out.runs),
+    rpiLine(out.runs),
     riskLine(out.runs),
     trackLine(first),
     stuckLine(out.runs),
@@ -183,6 +187,16 @@ export function retailLine(runs) {
   const perDay = (r) => (r.st.counts.placed / Math.max(1e-9, r.minutes)) * 1440;
   const fmt = (x) => (x >= 10_000 ? `${Math.round(x / 1000)}k` : Math.round(x).toLocaleString('en-US'));
   return `New orders per day at this pace (Retail allows 1,000/day): ${[runs[0], runs.find((r) => r.label === 'fast re-quote')].filter(Boolean).map((r) => `${r.label} ${fmt(perDay(r))}`).join(', ')}.`;
+}
+
+// PR #94: Pro only (today) against Pro + RPI, the two books the dashboard shows.
+export function rpiLine(runs) {
+  const a = runs[0], b = runs.find((r) => r.label === 'Pro + RPI');
+  if (!a?.st || !b?.st) return '';
+  const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
+  const c = b.st.counts;
+  return `Pro + RPI vs Pro only: PnL $${n(b.st.pnl, 2)} vs $${n(a.st.pnl, 2)}, fills ${c.fills} (${c.rpiFills || 0} on RPI orders, $${n(c.rpiVolume || 0, 0)}) vs ${a.st.counts.fills}, worst DD $${n(b.st.stats.maxDrawdown, 2)} vs $${n(a.st.stats.maxDrawdown, 2)}. `
+    + `RPI orders get ${Math.round((b.cfg.rpiShare ?? 0.5) * 100)}% of each side's volume and fill only on RPI trades through their price (${(b.rpiTrades || 0).toLocaleString('en-US')} RPI trades in the window); RPI fee ${b.cfg.rpiFeeBps} bp assumed (unverified).`;
 }
 
 // PR #75: today's orders split by outcome and how long positions stayed open.
@@ -227,6 +241,8 @@ export function riskLine(runs) {
 export function replayVariants(env) {
   return [
     { label: 'today', env },
+    // PR #94 (Thierry): the second paper book, Pro quoting plus RPI orders in the Retail book (one position)
+    { label: 'Pro + RPI', env: { ...env, QUOTE_RPI: 'on' } },
     // PR #92 (Thierry): today fills on trades AND when the best opposite price reaches our order; this row is the old model
     { label: 'trades only', env: { ...env, QUOTE_BOOK_CROSS: 'off' } },
     // PR #93 (Thierry): a wider position limit, same lot and same resting volume per side (QUOTE_SIDE_MAX stays at

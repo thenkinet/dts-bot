@@ -15,7 +15,7 @@ import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
 import { FeedHealth, describeHealth } from './health.js';
 import { ParadexState, describeState, inReleaseWindow } from './paradex-state.js';
-import { dashboardEntries } from './dashboard.js';
+import { dashboardEntries, bookPrefixes } from './dashboard.js';
 import { TRADE_COLS, tradeLine } from './trades.js';
 import { describeRace } from './race.js';
 
@@ -60,6 +60,7 @@ export class Observer {
     this.actRow = null; // PR #66: the minute's activity counts (ACT_COLS), set by attachMaker
     this.quoteRow = null;
     this.lastQuoteSec = null;
+    this.books = new Map();   // PR #94: extra paper books (name -> BookRecorder), saved under their own keys
     this.startedAt = now();
     this.sockets = [
       paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
@@ -128,7 +129,16 @@ export class Observer {
       this.lastQuoteSec = sec;
       try { this.qrows.push(this.quoteRow(sec)); } catch { /* the record never breaks the tick */ }
     }
+    for (const b of this.books.values()) b.tick(t, sec);   // PR #94: the other paper books, same tick
   }
+
+  // PR #94: one more paper book (e.g. 'rpi' = Pro + RPI), recorded beside the main one under its own keys.
+  addBook(name) {
+    let b = this.books.get(name);
+    if (!b) this.books.set(name, (b = new BookRecorder(this, name)));
+    return b;
+  }
+  book(name) { return !name || name === 'pro' ? this : this.books.get(name) || null; }
 
   // Dashboard (PR #63): one paper fill, [t, side, price, size, exit] (dashboard.js FILL_COLS).
   recordFill(row) { this.fills.push(row); this.live('fill', row); }
@@ -149,8 +159,12 @@ export class Observer {
     let act = null;
     try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
     this.rows = []; this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
+    const extra = [...this.books.values()].map((b) => b.drain());
     if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length)) return null;
     const out = {};
+    for (const x of extra) {
+      try { Object.assign(out, dashboardEntries(m, rows, x.qrows, x.fills, this.cfg.snapshotMs, { orders: x.orders, marks: x.marks, act: x.act, prefixes: bookPrefixes(x.name) })); } catch (e) { console.log(JSON.stringify({ event: 'h1.book_save_failed', book: x.name, error: String(e.message || e) })); }
+    }
     // Dashboard (PR #63): the minute's paper quotes and fills (h1q:) and its one-row summary (h1m:).
     try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs, { orders, marks, act })); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
@@ -431,4 +445,39 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     '',
     'Ages include any clock difference between the exchanges and us. Lead-lag uses our clock only.',
   ].join('\n');
+}
+
+// PR #94: an extra paper book's record (the same fields attachMaker fills on the Observer for the main book).
+// Its quotes, fills, ended orders and markouts are kept per minute and saved with the Observer's minute under the
+// book's own keys (dashboard.js bookPrefixes), so the dashboard can show either book.
+export class BookRecorder {
+  constructor(obs, name) {
+    Object.assign(this, { obs, name });
+    this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
+    this.quoteRow = null; this.actRow = null; this.onTick = null; this.onRecord = null; this.lastQuoteSec = null;
+  }
+  tick(t, sec) {
+    if (this.onTick) { try { this.onTick(t); } catch (e) { console.log(JSON.stringify({ event: 'maker.tick_failed', book: this.name, error: String(e.message || e) })); } }
+    if (this.quoteRow && sec !== this.lastQuoteSec) {
+      this.lastQuoteSec = sec;
+      try { this.qrows.push(this.quoteRow(sec)); } catch { /* the record never breaks the tick */ }
+    }
+  }
+  recordFill(row) { this.fills.push(row); this.live('fill', row); }
+  recordOrder(row) { if (this.orders.length < 5000) this.orders.push(row); this.live('order', row); }
+  live(kind, row) { try { this.onRecord?.(kind, row); } catch { /* the push never breaks the record */ } }
+  recordMark(row) { this.marks.push(row); }
+  get rows() { return this.obs.rows; }
+  unsaved() {
+    let act = null;
+    try { act = this.actRow ? this.actRow(true) : null; } catch { /* the live view never breaks the engine */ }
+    return { minute: this.obs.minute, cols: SNAPSHOT_COLS, rows: this.obs.rows, qrows: this.qrows, fills: this.fills, orders: this.orders, marks: this.marks, act };
+  }
+  drain() {
+    let act = null;
+    try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
+    const out = { name: this.name, qrows: this.qrows, fills: this.fills, orders: this.orders, marks: this.marks, act };
+    this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
+    return out;
+  }
 }
