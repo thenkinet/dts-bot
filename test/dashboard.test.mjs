@@ -309,8 +309,8 @@ await t('PR #91 Monitor: resting orders as dots only (no line to the axis); the 
   assert.match(DASHBOARD_HTML, /color: !r\.side \? C\('muted'\)/);
   assert.match(DASHBOARD_HTML, /title: 'martingale'/, 'the drawdown trigger as a series on the % chart');
   assert.match(DASHBOARD_HTML, /martingale timer in /, 'the 30 min timer');
-  assert.match(DASHBOARD_HTML, /d\.xpx\[j\] = p\.fair != null \? p\.fair/, 'the % moves with the fair price, 4 times a second');
-  assert.match(DASHBOARD_HTML, /how far the fair price/);
+  assert.match(DASHBOARD_HTML, /var mid = side < 0 && bid != null \? bid : side > 0 && ask != null \? ask/, 'long: from the best bid; short: from the best ask');
+  assert.match(DASHBOARD_HTML, /the Pro best price that would hit it/);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
