@@ -925,5 +925,30 @@ await t('PR #97 ATR p80 range: ladder depth = p80 of the price range over one re
   assert.equal(quoteConfig(ENV).rangeMode, false, 'off by default');
 });
 
+await t('PR #98 centre RPI mid and the RPI ladder from the Retail touch (off = from the width, as PR #94)', () => {
+  // centre = the Retail mid when asked, none without a Retail book
+  const cr = quoteConfig({ ...WR, QUOTE_FAIR: 'retail-mid' });
+  assert.equal(cr.fair, 'retail-mid');
+  assert.deepEqual(centre(cr, { retailMid: 100_010, reference: { price: 100_000 } }, 0), { price: 100_010, src: 'retail-mid' });
+  assert.equal(centre(cr, { retailMid: null, reference: { price: 100_000 } }, 0), null);
+  // RPI ladder: the nearest level on each side at the Retail best price
+  const run = (extra) => {
+    const c = quoteConfig({ ...WR, QUOTE_RPI: 'on', ...extra });
+    let clock = 1_000_000;
+    const oms = new PaperOms({ now: () => clock, makerFeeBps: c.makerFeeBps, rpiFeeBps: c.rpiFeeBps });
+    const market = { gate: () => ({ ok: true, reasons: [] }),
+      snapshot: () => ({ reference: { src: 'perp', price: 100_000 }, apiVamp: 100_000, apiBid: 99_800, apiAsk: 100_200, apiSpreadBps: 40, retailMid: 100_000, retailVamp: 100_000, retailBid: 99_990, retailAsk: 100_010 }) };
+    const mk = new Maker(c, { market, oms, now: () => clock });
+    for (let i = 0; i < 5; i++) { mk.tick(clock); clock += 100; }
+    const rpi = oms.resting().filter((o) => o.role === 'rpi');
+    return { c, bid: Math.max(...rpi.filter((o) => o.side === 'BUY').map((o) => o.price)), ask: Math.min(...rpi.filter((o) => o.side === 'SELL').map((o) => o.price)) };
+  };
+  const on = run({}), off = run({ QUOTE_RPI_FROM_TOUCH: 'off' });
+  assert.equal(on.c.rpiFromTouch, true, 'on by default'); assert.equal(off.c.rpiFromTouch, false);
+  near(on.bid, 99_990, 0.11, 'nearest RPI bid at the Retail best bid'); near(on.ask, 100_010, 0.11, 'nearest RPI ask at the Retail best ask');
+  assert.ok(off.bid !== on.bid || off.ask !== on.ask, `from the width differs (${off.bid}/${off.ask})`);
+  assert.ok(off.bid < 100_010 && off.ask > 99_990, 'never crossing either way');
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');
