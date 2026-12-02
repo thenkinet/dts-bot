@@ -75,7 +75,9 @@ export function quoteConfig(env = {}) {
     hangDecayMs: Math.max(0, num(env.QUOTE_HANG_DECAY_S, 0)) * 1000,
     // PR #76 (Thierry): "average" = ONE exit for the whole position at its average entry + QUOTE_EXIT_BPS, redone every
     // time the position changes, ageing toward breakeven from that change; "per-fill" = one exit per fill (as before).
-    exitMode: env.QUOTE_EXIT_MODE === 'average' ? 'average' : 'per-fill',
+    // PR #95 (Thierry): "none" = no hanging exit at all; positions close only through the skewed ladder (the
+    // martingale and the last resort still apply: the last resort then walks the closing ladder's limit)
+    exitMode: env.QUOTE_EXIT_MODE === 'average' ? 'average' : env.QUOTE_EXIT_MODE === 'none' ? 'none' : 'per-fill',
     exitBps: Math.max(0, num(env.QUOTE_EXIT_BPS, 6)),
     hangLossBps: Math.max(0, num(env.QUOTE_HANG_LOSS_BPS, 0)),
     // PR #79 (Thierry): never close at a loss, breakeven at worst. "on": exits stop at the entry (QUOTE_HANG_LOSS_BPS

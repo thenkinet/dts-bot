@@ -196,10 +196,10 @@ export class Maker {
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
   onFill(f) {
     this.trackEntry(f);
-    if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; if (this.cfg.exitMode !== 'average') this.exitAtAverage(f.at); return; }
+    if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; if (this.cfg.exitMode === 'per-fill') this.exitAtAverage(f.at); return; }
     if (f.role === 'hang') { this.stats.hangsFilled++; return; }
     this.fillRate.add(f.at);              // PR #73: ladder fills set the width (tighter when few, wider when many)
-    if (this.cfg.exitMode === 'average') return;   // PR #76: the single average exit is kept in tidyHangs
+    if (this.cfg.exitMode !== 'per-fill') return;   // PR #76: the single average exit is kept in tidyHangs; PR #95: 'none' has no exit
     const side = f.side === 'BUY' ? 'SELL' : 'BUY';
     // The other half of the pair: the exit sits where the opposite quote was when we got filled (twice the
     // half-width past the fill price), plus QUOTE_HANG_EDGE_BPS.
@@ -295,6 +295,7 @@ export class Maker {
   // shrink, so a hanging order never adds to the position.
   tidyHangs(t, px) {
     if (this.cfg.exitMode === 'average') return this.averageExit(t, px);
+    if (this.cfg.exitMode === 'none') { for (const o of this.oms.resting()) if (o.role === 'hang') this.oms.cancel(o.id, t); return; }   // PR #95
     const cfg = this.cfg, tick = cfg.tick;
     const cap = { SELL: Math.max(0, this.oms.position), BUY: Math.max(0, -this.oms.position) };
     // PR #76: replacements wait until no cancelled exit on that side can still fill (no flip past flat).

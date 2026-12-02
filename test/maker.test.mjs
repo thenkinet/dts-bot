@@ -899,5 +899,15 @@ await t('PR #94 two books live: each records its own quotes, fills and orders un
   void id; void H1_QUOTE_PREFIX;
 });
 
+await t('PR #95 no hanging exit: QUOTE_EXIT_MODE none never places an exit; the ladder closes the position', () => {
+  const ev = synthetic({ minutes: 60, apiHalfBps: 3, tradeRate: 0.05 });
+  const r = runSession(ev, { QUOTE_EXIT_MODE: 'none' });
+  assert.equal(quoteConfig({ ...ENV, QUOTE_EXIT_MODE: 'none' }).exitMode, 'none');
+  assert.equal(r.st.stats.hangs, 0, 'no exit placed');
+  assert.ok(!r.fills.some((f) => f.role === 'hang'), 'no exit fill');
+  assert.ok(r.st.counts.fills > 0);
+  assert.ok(r.st.stats.maxAbsPos <= WR_MAX + 1e-12);
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');
