@@ -80,7 +80,13 @@ export function quoteConfig(env = {}) {
     hangLossBps: Math.max(0, num(env.QUOTE_HANG_LOSS_BPS, 0)),
     // PR #79 (Thierry): never close at a loss, breakeven at worst. "on": exits stop at the entry (QUOTE_HANG_LOSS_BPS
     // is ignored) and ladder orders that would reduce the position never sit past the average entry.
-    noLossClose: env.QUOTE_NO_LOSS_CLOSE === 'on',     // an exit further than this from the centre is dropped
+    noLossClose: env.QUOTE_NO_LOSS_CLOSE === 'on',
+    // PR #93 (Thierry): last resort. A loss is accepted only after the martingale: QUOTE_LAST_RESORT_S after it was
+    // first tried (or found no room at MAX_POSITION; with the martingale off, after the position opened), if the
+    // position is still open, the exit walks down from breakeven by QUOTE_LAST_RESORT_BPS_PER_MIN, step by step,
+    // with no cap (it stops only at the current price, always passive), and the closing ladder walks with it. 0 = off.
+    lastResortMs: Math.max(0, num(env.QUOTE_LAST_RESORT_S, 0)) * 1000,
+    lastResortBpsPerMin: Math.max(0.01, num(env.QUOTE_LAST_RESORT_BPS_PER_MIN, 0.5)),     // an exit further than this from the centre is dropped
     hangFastCancel: env.QUOTE_HANG_FAST_CANCEL === 'on',          // "on" = a fast cancel pulls exits too (default: exits stay)
     // PR #73: width adapts to the fill rate (defaults only) and to inventory (always). 0 turns each off.
     fillTargetPerH: Math.max(0, num(env.QUOTE_FILL_TARGET_PER_H, 3)),   // paper fills per hour we aim for

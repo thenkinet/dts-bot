@@ -355,7 +355,7 @@ await t('Stored replay over hours: read a slice at a time, every setting within 
   let pauses = 0;
   const out = await replayStored({ ...fakeStore(1), variants: replayVariants(BASE_ENV), pause: async () => { pauses++; } });
   assert.equal(pauses, 6, '10-minute slices'); assert.equal(out.rows, 36_000);
-  for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= WR_MAX + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);
+  for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= r.cfg.maxPosition + 1e-12 && r.cfg.maxPosition <= 5 * WR_MAX + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);   // PR #93: each row within its own limit (max pos x2/x5 rows)
   assert.match(describeReplay(out), /Replay of 1\.0 h recorded \(36,000 rows/);
   assert.match(describeReplay({ rows: 0, trades: 0, from: 0, to: 3_600_000, runs: [{ st: { stats: { ticks: 0 } } }] }), /no saved rows/);
 });
@@ -744,6 +744,43 @@ await t('PR #92 book cross: the best opposite price reaching a live order fills 
   // off: the maker does not call it
   assert.equal(quoteConfig({ ...ENV, QUOTE_BOOK_CROSS: 'off' }).bookCross, false);
   assert.equal(quoteConfig(ENV).bookCross, true);
+});
+
+await t('PR #93 stuck check: fills by trade or book cross, time in a position and at MAX_POSITION', async () => {
+  const { stuckLine } = await import('../src/replay-quotes.js');
+  const ev = synthetic({ minutes: 30, apiHalfBps: 3 });
+  const a = { label: 'today', ...runSession(ev, {}) }, b = { label: 'trades only', ...runSession(ev, { QUOTE_BOOK_CROSS: 'off' }) };
+  const line = stuckLine([a, b]);
+  assert.match(line, /^Stuck check:\n  today: \d+ fills \(\d+ by book cross\), in a position \d+% of the time, at its max \d+%, worst position [\d.]+ BTC, worst DD \$[\d.]+/);
+  assert.match(line, /trades only: \d+ fills \(0 by book cross\)/);
+  assert.ok(a.st.stats.inPosTicks >= (a.st.stats.atMaxTicks || 0));
+  const { replayVariants } = await import('../src/replay-quotes.js');
+  const x5 = replayVariants({ MAX_POSITION: '0.002' }).find((r) => r.label === 'max pos x5').env;
+  assert.equal(Number(x5.MAX_POSITION), 0.01); assert.equal(x5.QUOTE_SIDE_MAX, '0.002', 'same resting volume per side');
+  assert.equal(quoteConfig({ ...ENV, ...x5 }).maxPosition, 0.01);
+});
+
+await t('PR #93 last resort: after the martingale, the exit walks down from breakeven 0.5 bp/min, no cap, always passive', () => {
+  const c = quoteConfig({ ...ENV, QUOTE_EXIT_MODE: 'average', QUOTE_NO_LOSS_CLOSE: 'on', QUOTE_HANG_DECAY_S: '3600', QUOTE_MARTI_LEVELS: '1', QUOTE_LAST_RESORT_S: '1800', QUOTE_LAST_RESORT_BPS_PER_MIN: '0.5' });
+  let clock = 0;
+  const oms = new PaperOms({ now: () => clock });
+  const mk = new Maker(c, { market: { gate: () => ({ ok: true }), snapshot: () => ({}) }, oms, now: () => clock });
+  oms.position = 0.002; mk.entry = { qty: 0.002, px: 100_000, since: 0, changed: 0, marti: 0 };
+  const meta = { entry: 100_000, at: 0, startBps: 6, avgExit: true };
+  assert.equal(mk.lastResort(10_000_000), 0, 'martingale not tried yet: no loss accepted');
+  mk.entry.martiFirst = 3_600_000;   // tried (or no room) 1 h in
+  assert.equal(mk.lastResort(3_600_000 + 1_799_000), 0, 'within 30 min of the martingale: still breakeven');
+  near(mk.exitPrice(meta, 'SELL', 3_600_000 + 1_799_000, 99_000), 100_000, 0.11, 'breakeven');
+  const t20 = 3_600_000 + 1_800_000 + 20 * 60_000;
+  assert.equal(mk.lastResort(t20), 10, '20 min later: 10 bp');
+  near(mk.exitPrice(meta, 'SELL', t20, 99_000), 99_900, 0.11, 'exit 10 bp below the entry');
+  const t5h = 3_600_000 + 1_800_000 + 300 * 60_000;
+  assert.equal(mk.lastResort(t5h), 150, 'no cap: 150 bp after 5 h');
+  near(mk.exitPrice(meta, 'SELL', t5h, 99_500), 99_500 * (1 + c.absMinHalfBps / 1e4), 0.2, 'stops at the current price (passive)');
+  assert.equal(mk.stats.lastResorts, 1);
+  const off = new Maker(quoteConfig({ ...ENV, QUOTE_LAST_RESORT_S: '0' }), { market: { gate: () => ({ ok: true }), snapshot: () => ({}) }, oms, now: () => clock });
+  off.entry = { ...mk.entry };
+  assert.equal(off.lastResort(t5h), 0, 'off: never');
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
