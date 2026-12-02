@@ -70,6 +70,7 @@ QUOTE_MIN_REST_S = "30"          # PR #75: a quote rests at least 30 s (was 10) 
 QUOTE_REST_ADAPT = "off"         # PR #88 (Thierry): "on" = the rest adapts to the fill rate like κ (too few fills -> longer). Off until /replay says so (row "adaptive rest")
 QUOTE_REST_MIN_S = "2"           # ...shortest rest when on: fills at 4x the target (Thierry: down to 1-5 s; 2 s proposed). Pro only: far too many orders for Retail
 QUOTE_REST_MAX_S = "60"          # ...longest rest when on: fills at 1/4 of the target or fewer. On target: QUOTE_MIN_REST_S (30 s)
+QUOTE_BOOK_CROSS = "on"          # PR #92 (Thierry): paper fills also when the Pro best ask reaches our bid (or best bid our ask): full size, our price, maker fee. "off" = trades only
 QUOTE_REQUOTE_MAX_BPS = "5"      # ...while within 5 bp of where it should be (15 bp when further out, the safe side; was 3)
 QUOTE_REQUOTE_TOL_BPS = "2"      # after that, a quote within 2 bp of its target keeps its place (was 1)
 QUOTE_INV_KAPPA = "2"            # PR #79 halfway: reducing side κ x3 at full size (bunched near), adding side κ /3 (spread out)

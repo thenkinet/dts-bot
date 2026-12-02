@@ -223,7 +223,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     await e._dataJob;
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Replay of 0\.\d h recorded \(18,000 rows, 60 Paradex trades\), paper orders only/);
-    assert.match(sent[0].text, /today[\s\S]*rest 45 s[\s\S]*rest 60 s[\s\S]*adaptive rest[\s\S]*no flat rule[\s\S]*flat, floor 1\.5[\s\S]*loss close ok[\s\S]*exit \+6 bp fixed[\s\S]*max skew[\s\S]*mild skew[\s\S]*no martingale[\s\S]*marti no timer[\s\S]*fast re-quote[\s\S]*Retail allows 1,000\/day[\s\S]*Martingale \(adds risk\)[\s\S]*Worst position/);
+    assert.match(sent[0].text, /today[\s\S]*trades only[\s\S]*rest 45 s[\s\S]*rest 60 s[\s\S]*adaptive rest[\s\S]*no flat rule[\s\S]*flat, floor 1\.5[\s\S]*loss close ok[\s\S]*exit \+6 bp fixed[\s\S]*max skew[\s\S]*mild skew[\s\S]*no martingale[\s\S]*marti no timer[\s\S]*fast re-quote[\s\S]*Retail allows 1,000\/day[\s\S]*Martingale \(adds risk\)[\s\S]*Worst position/);
     // /flow (PR #67): the order-flow study, the same way (paused only, one job at a time)
     sent.length = 0;
     const fl = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();

@@ -719,5 +719,32 @@ await t('PR #88 adaptive rest: fewer fills -> longer rest, more -> much shorter,
   assert.equal(restFor(quoteConfig({ ...ENV, QUOTE_MIN_REST_S: '30' }), { fillMult: 0.5 }), 30_000, 'off: fixed');
 });
 
+await t('PR #92 book cross: the best opposite price reaching a live order fills it at our price, maker fee', () => {
+  let clock = 0;
+  const oms = new PaperOms({ now: () => clock, makerFeeBps: 0.5 });
+  const b = oms.place({ side: 'BUY', price: 100_000, size: 0.0004 }, 0);
+  const a = oms.place({ side: 'SELL', price: 100_100, size: 0.0004 }, 0);
+  assert.equal(oms.onBook(5, 99_990, 99_995).length, 0, 'not live yet (ack)');
+  assert.equal(oms.onBook(100, 99_990, 100_010).length, 0, 'not crossed');
+  const f = oms.onBook(200, 99_980, 100_000);
+  assert.equal(f.length, 1); assert.equal(f[0].id, b); assert.equal(f[0].price, 100_000); assert.equal(f[0].size, 0.0004); assert.equal(f[0].how, 'book');
+  near(f[0].fee, 0.0004 * 100_000 * 0.5 / 1e4, 1e-9, 'maker fee');
+  assert.equal(oms.position, 0.0004);
+  assert.equal(oms.onBook(300, 100_100, 100_120)[0].id, a, 'best bid reaches our ask');
+  assert.equal(oms.position, 0);
+  // an order already crossed when it went live is not filled (post-only would refuse it)
+  const c = oms.place({ side: 'BUY', price: 100_200, size: 0.0004 }, 400);
+  assert.equal(oms.onBook(500, 100_150, 100_190).length, 0, 'crossed from the start: left alone');
+  assert.equal(oms.onBook(600, 100_150, 100_250).length, 0, 'uncrossed');
+  assert.equal(oms.onBook(700, 100_150, 100_200)[0].id, c, 'then crossed: fills');
+  // a cancelled order whose cancel has landed is not filled
+  const d = oms.place({ side: 'SELL', price: 100_300, size: 0.0004 }, 800);
+  oms.onBook(900, 100_150, 100_400); oms.cancel(d, 1000);
+  assert.equal(oms.onBook(1100, 100_300, 100_400).length, 0, 'cancelled');
+  // off: the maker does not call it
+  assert.equal(quoteConfig({ ...ENV, QUOTE_BOOK_CROSS: 'off' }).bookCross, false);
+  assert.equal(quoteConfig(ENV).bookCross, true);
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');

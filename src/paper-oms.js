@@ -11,6 +11,10 @@
 //   - Our quotes would usually be the best price in Paradex's thin API book, so a recorded trade whose
 //     taker sold at or below our bid would have hit our bid first (and a taker buy at or above our ask our
 //     ask). Fill size: up to the trade's size. Fill price: our price. Fee: the Pro maker fee.
+//   - PR #92 (Thierry): book cross. When Paradex's best ask reaches our resting bid (ask <= our bid), or the
+//     best bid reaches our ask, someone's order would have matched ours: it fills in full at our price, as a
+//     maker (our order was there first, theirs arrived and took it), Pro maker fee. Only orders already live
+//     before that book; see onBook().
 //   - It ignores that our order would have changed what others did (and RPI / Retail-only liquidity).
 
 let seq = 0;
@@ -79,20 +83,45 @@ export class PaperOms {
     for (const o of hit) {
       if (left <= 1e-12) break;
       const q = Math.min(o.remaining, left);
-      left -= q; o.remaining -= q;
-      const fee = (q * o.price * this.makerFeeBps) / 10_000;
-      const sgn = o.side === 'BUY' ? 1 : -1;
-      this.position = round8(this.position + sgn * q);
-      this.cash -= sgn * q * o.price + fee;
-      this.fees += fee;
-      const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee };
-      this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
-      this.counts.fills++; this.counts.volume += q * o.price;
-      if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.counts.filledOrders++; this.done(o, t, 1); }
-      out.push(f);
+      left -= q;
+      out.push(this.fill(o, q, t, 'trade'));
     }
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
     return out;
+  }
+
+  // PR #92: Paradex's best bid / ask at time t. A live order that the opposite best price has reached
+  // (bid: ask <= our price; ask: bid >= our price) would have matched: it fills in full at our price.
+  // An order that was already crossed when it went live is left alone (a post-only order would have been
+  // refused; the next re-quote moves it).
+  onBook(t, bid, ask) {
+    if (!(bid > 0) || !(ask > 0) || ask < bid) return [];
+    this.sweep(t);
+    const out = [];
+    for (const o of [...this.orders.values()]) {
+      if (t < o.liveAt || (o.cancelAt != null && t >= o.cancelAt)) continue;
+      const crossed = o.side === 'BUY' ? ask <= o.price : bid >= o.price;
+      if (!crossed) { o.clear = true; continue; }
+      if (!o.clear) continue;   // never seen uncrossed since it went live
+      this.counts.crossFills = (this.counts.crossFills || 0) + 1;
+      out.push(this.fill(o, o.remaining, t, 'book'));
+    }
+    for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
+    return out;
+  }
+
+  fill(o, q, t, how) {
+    o.remaining -= q;
+    const fee = (q * o.price * this.makerFeeBps) / 10_000;
+    const sgn = o.side === 'BUY' ? 1 : -1;
+    this.position = round8(this.position + sgn * q);
+    this.cash -= sgn * q * o.price + fee;
+    this.fees += fee;
+    const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee, how };
+    this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
+    this.counts.fills++; this.counts.volume += q * o.price;
+    if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.counts.filledOrders++; this.done(o, t, 1); }
+    return f;
   }
 
   // Paper PnL in USD, marking the position at px.
