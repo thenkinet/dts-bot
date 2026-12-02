@@ -245,8 +245,12 @@ await t('tuning: PnL split (spread + inventory - fees = total) across a restart,
   const h = p.activity.find((x) => x.t === h0);
   assert.deepEqual([h.fills, h.fastCancels, h.quotingPct, h.spreadBps, h.m60], [1, 2, 75, 8, 1]);
   // PR #99: the quality line (rolling average of the 1 min markout) and the curve, split by side and Pro / RPI
-  assert.deepEqual(p.quality.t, [h0 + 62_000, h0 + 63_000, h0 + 3_690_000]);
-  assert.deepEqual(p.quality.q, [-1, 1, 2.33]);
+  // PR #102: the line starts once min(10, all) fills are in its average; reference = all fills; range fits the line
+  assert.deepEqual(p.quality.t, [h0 + 3_690_000]);
+  assert.deepEqual(p.quality.q, [2.33]);
+  assert.equal(p.quality.avg, 2.33); assert.equal(p.quality.nAll, 3);
+  assert.ok(p.quality.range[0] < 0 && p.quality.range[1] > 2.33);
+  assert.equal(p.curve.last.n, 3);
   const K = p.curve;
   assert.deepEqual(K.s, [0, 1, 5, 10, 30, 60, 300]);
   assert.equal(K.all.n, 3, 'pre-PR #99 rows (6 columns) left out of the curve');
@@ -449,6 +453,17 @@ await t('PR #101: chart series never repeat a time (two fills in one second brok
   const src = H.slice(H.indexOf('  function series(t, v) {'), H.indexOf('    return out;\n  }', H.indexOf('  function series(t, v) {')) + '    return out;\n  }'.length);
   const series = new Function('toChart', `${src}; return series;`)((ms) => Math.floor(ms / 1000));
   assert.deepEqual(series([1000, 1200, 1900, 3000, 2500], [1, 2, 3, null, 4]), [{ time: 1, value: 3 }, { time: 2, value: 4 }]);
+});
+
+await t('PR #102: fill quality line skips the first noisy fills, scale ignores an early spike, "last 20" matches its last value', async () => {
+  const { fillQuality } = await import('../src/dashboard.js');
+  const row = (i, m60) => [i * 1000, 1, 100, 0.0002, 1, 1, 2, 1, 1, m60, 1, 0];
+  const marks = [row(0, -25), row(1, 30), ...Array.from({ length: 40 }, (_, i) => row(i + 2, (i % 2 ? 1 : -1) * 0.5 + 0.2))];
+  const { line, curve } = fillQuality(marks);
+  assert.equal(line.t.length, marks.length - 9, 'first point once 10 fills are in');
+  assert.equal(curve.last.n, 20); assert.equal(curve.last.bp[5], line.q[line.q.length - 1], 'table row "Last 20" = the line now');
+  assert.equal(curve.all.bp[5], line.avg);
+  assert.ok(line.range[0] > -5 && line.range[1] < 10, `scale fits the recent values, not the -25 / +30 spike (${line.range})`);
 });
 
 if (fails) { console.log(`\n${fails} FAILED`); process.exit(1); }

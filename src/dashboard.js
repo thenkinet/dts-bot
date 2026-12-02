@@ -491,24 +491,37 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
 //          buys, sells, and the Pro and RPI orders' fills (the Pro + RPI book).
 export const MARK_LAG_MS = 6 * 60_000;
 export const QUALITY_AVG_N = 20;
+export const QUALITY_MIN_N = 10;   // PR #102: the line starts once 10 fills are in its average (the first few made spikes)
 export function fillQuality(marks) {
   const rows = marks.filter((m) => m.length >= MARK_COLS.length);
-  const line = { t: [], q: [], n: QUALITY_AVG_N, horizon: 60 };
+  const with60 = rows.filter((m) => m[9] != null);
+  const minN = Math.min(QUALITY_MIN_N, with60.length);
+  const line = { t: [], q: [], n: QUALITY_AVG_N, horizon: 60, avg: null, nAll: with60.length, range: null };
   const win = [];
   let sum = 0;
-  for (const m of rows) {
-    if (m[9] == null) continue;
+  for (const m of with60) {
     win.push(m[9]); sum += m[9];
     if (win.length > QUALITY_AVG_N) sum -= win.shift();
+    if (win.length < minN) continue;
     line.t.push(m[0]); line.q.push(r2(sum / win.length));
   }
-  const group = (keep) => {
-    const xs = rows.filter(keep);
+  // PR #102: the reference = every fill in the window (the table's "All" row), and a vertical range that fits the
+  // line without one early outlier flattening it: 5th to 95th percentile of the line, 0 and the reference, padded.
+  if (with60.length) line.avg = r2(with60.reduce((a, m) => a + m[9], 0) / with60.length);
+  if (line.q.length) {
+    const xs = [...line.q].sort((a, b) => a - b), pct = (p) => xs[Math.min(xs.length - 1, Math.max(0, Math.round(p * (xs.length - 1))))];
+    let lo = Math.min(pct(0.05), 0, line.avg ?? 0), hi = Math.max(pct(0.95), 0, line.avg ?? 0);
+    const pad = Math.max(0.5, (hi - lo) * 0.15);
+    line.range = [r2(lo - pad), r2(hi + pad)];
+  }
+  const group = (xs) => {
     const at = CURVE_S.map((h) => { const v = xs.map((m) => m[CURVE_COL[h]]).filter((x) => x != null); return v.length ? r2(v.reduce((a, b) => a + b, 0) / v.length) : null; });
     const good = CURVE_S.map((h) => { const v = xs.map((m) => m[CURVE_COL[h]]).filter((x) => x != null); return v.length ? Math.round((100 * v.filter((x) => x > 0).length) / v.length) : null; });
     return { n: xs.length, bp: at, good };
   };
-  return { line, curve: { s: CURVE_S, all: group(() => true), BUY: group((m) => m[1] > 0), SELL: group((m) => m[1] < 0), pro: group((m) => !m[11]), rpi: group((m) => m[11] === 1) } };
+  const by = (keep) => group(rows.filter(keep));
+  // PR #102: "last": the same fills as the line's last point, so the table and the line can be read side by side.
+  return { line, curve: { s: CURVE_S, all: by(() => true), last: group(with60.slice(-QUALITY_AVG_N)), BUY: by((m) => m[1] > 0), SELL: by((m) => m[1] < 0), pro: by((m) => !m[11]), rpi: by((m) => m[11] === 1) } };
 }
 
 // PR #81: what is at risk against the performance, over the same window.
