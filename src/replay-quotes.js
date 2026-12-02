@@ -18,12 +18,13 @@ import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
+import { CancelCheck, cancelCheckLines } from './cancel-check.js';
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
 // The Maker over events fed in pieces (so hours of data never sit in memory at once).
 export class QuoteReplay {
-  constructor(env = {}, { signal = () => null } = {}) {
+  constructor(env = {}, { signal = () => null, cancelCheck = false } = {}) {
     const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
     if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
     this.cfg = cfg;
@@ -64,6 +65,15 @@ export class QuoteReplay {
       this.marks.add(f, L?.quoting ? L.centre?.price ?? null : null, x.ref);
       onFill(f);
     };
+    // PR #104: the cancel check (cancel-check.js): ghosts of cancelled orders, filled by the same paper rules.
+    // Only on the rows that ask for it (today's), so the 25 other rows cost nothing more.
+    if (cancelCheck) {
+      const cc = this.cc = new CancelCheck({ centre: () => (this.maker.last?.quoting ? this.maker.last.centre?.price ?? null : null), feeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
+      const oms = this.oms, onDone = oms.onDone, onTrade = oms.onTrade.bind(oms), onBook = oms.onBook.bind(oms);
+      oms.onDone = (o, t, how) => { onDone?.(o, t, how); cc.onDone(o, t, how); };
+      oms.onTrade = (tr) => { const out = onTrade(tr); cc.onTrade(tr); return out; };
+      oms.onBook = (t, bid, ask) => { const out = onBook(t, bid, ask); cc.onBook(t, bid, ask); return out; };
+    }
     this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
     this.rpiTrades = 0;   // trades marked RPI seen (the only ones an RPI maker can be filled by)
     this.firstAt = null; this.nextTick = null;
@@ -74,11 +84,12 @@ export class QuoteReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.maker.tick(this.clock); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.maker.tick(this.clock); this.cc?.onTick(); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') {
         this.marks.onRef(e.at, e.px);   // markouts that are due, measured on the reference just before this one
+        this.cc?.onRef(e.at, e.px);
         this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
         this.maker.onReference(e.at, e.px);
       } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
@@ -100,7 +111,7 @@ export class QuoteReplay {
     const split = { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: st.pnl - mk.spreadUsd + st.fees };
     return {
       st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs, rpiTrades: this.rpiTrades,
-      markoutBps: mk.all.mv[MARKOUT_MS / 1000], mk, split,
+      markoutBps: mk.all.mv[MARKOUT_MS / 1000], mk, split, cancelCheck: this.cc ? this.cc.result() : null,
       minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000,
     };
   }
@@ -176,6 +187,7 @@ export function describeReplay(out) {
     rpiLine(out.runs),
     riskLine(out.runs),
     trackLine(first),
+    cancelCheckLines(first.cancelCheck, first.minutes),
     stuckLine(out.runs),
     rangeLine(out.runs),
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
@@ -294,7 +306,7 @@ export function riskLine(runs) {
 // The settings /replay compares: today's, and one change at a time.
 export function replayVariants(env) {
   return [
-    { label: 'today', env },
+    { label: 'today', env, opts: { cancelCheck: true } },   // PR #104: the cancel check runs on today's settings
     // PR #94 (Thierry): the second paper book, Pro quoting plus RPI orders in the Retail book (one position)
     { label: 'Pro + RPI', env: { ...env, QUOTE_RPI: 'on' } },
     { label: 'RPI from width', env: { ...env, QUOTE_RPI: 'on', QUOTE_RPI_FROM_TOUCH: 'off' } },   // PR #98: RPI ladder as PR #94 (not from the touch)

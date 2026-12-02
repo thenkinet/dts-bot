@@ -290,7 +290,8 @@ await t('Tuning record (PR #66): each order\'s life and how it ended, the centre
   assert.equal(obs.marks.length, 0, 'PR #99: the mark row waits for its 5 min markout');
   assert.ok(obs.orders.some((o) => o[7] === 2 && o[2] === -1), 'asks pulled by the fast cancel, how = 2');
   const act = obs.actRow(true);
-  assert.equal(act.length, 8); assert.ok(act[0] >= 121 && act[2] >= 1 && act[5] === 1, String(act));
+  assert.equal(act.length, 11); assert.ok(act[0] >= 121 && act[2] >= 1 && act[5] === 1, String(act));
+  assert.ok(act[9] >= 1 && act[8] + act[9] + act[10] <= act[4], 'PR #104: cancels by reason (toxic = the fast cancel)');
   let i = 0;
   for (; i < 3000 && !obs.marks.length; i++) { clock += 100; feedAll(100_050); obs.tick(clock); }
   assert.equal(obs.marks.length, 1, 'one fill, one mark row after 5 min');
@@ -1018,6 +1019,62 @@ await t('PR #100 a third paper book "No hanging exit": own keys, its config, /qu
   assert.match(head, /close only through the skewed ladder/);
   assert.equal(describeBooks([['Pro only', st(0, 0)], ['Pro + RPI', null], ['No hanging exit', null]]), null);
   assert.doesNotMatch(describeBooks([['Pro only', st(0, 0)], ['No hanging exit', st(1, 1)]]), /RPI = fills/);
+});
+
+await t('PR #104 cancel check: a cancelled order is kept as a ghost for 30 s, fills by the paper rules, judged by its 1 min markout', async () => {
+  const { CancelCheck, cancelCheckLines } = await import('../src/cancel-check.js');
+  let centre = 100_000;
+  const cc = new CancelCheck({ centre: () => centre, feeBps: 0.5 });
+  cc.onRef(0, 100_000); cc.onTick();
+  // a bid at 99,990 cancelled for toxic flow at t = 1 s; an ask at 100,010 cancelled for a new cycle; one for the gate
+  cc.onDone({ side: 'BUY', price: 99_990, remaining: 0.0002, role: 'ladder', clear: true }, 1000, 2);
+  cc.onDone({ side: 'SELL', price: 100_010, remaining: 0.0002, role: 'ladder', clear: true }, 1000, 0);
+  cc.onDone({ side: 'BUY', price: 99_000, remaining: 0.0002, role: 'ladder', clear: true }, 1000, 3);
+  cc.onDone({ side: 'BUY', price: 99_000, remaining: 0.0002, role: 'ladder' }, 1000, 1);   // a fill is not a cancel
+  // the price drops: a taker sells through the ghost bid at 5 s (it would have filled), then 1 min later it is 20 bp lower
+  cc.onRef(4000, 99_900); centre = 99_900; cc.onTick();
+  cc.onTrade({ at: 5000, px: 99_985, sz: 0.001, side: 'SELL' });
+  cc.onTrade({ at: 6000, px: 99_980, sz: 0.001, side: 'SELL' });   // already filled in full: nothing more
+  // the ask ghost: the book reaches it only after its 30 s window (no fill)
+  cc.onBook(40_000, 100_010, 100_020);
+  cc.onRef(65_000, 99_800); cc.onRef(66_000, 99_800);
+  const r = cc.result();
+  assert.deepEqual([r.toxic.cancelled, r.toxic.wouldFill, r.toxic.fills, r.toxic.measured], [1, 1, 1, 1]);
+  assert.deepEqual([r.cycle.cancelled, r.cycle.wouldFill, r.pull.cancelled, r.pull.wouldFill], [1, 0, 1, 0]);
+  // edge = (99,900 - 99,990) / 99,990 = -9.0 bp; move 1 min later = (99,800 - 99,900) / 99,900 = -10.0 bp -> about -19 bp
+  near(r.toxic.markoutBps, -19.01, 0.02);
+  assert.ok(r.toxic.usd < -0.03, `would have lost money (${r.toxic.usd})`);
+  const txt = cancelCheckLines(r, 60);
+  assert.match(txt, /Cancel check/); assert.match(txt, /toxic flow\s+1\s+1\s+100/); assert.match(txt, /toxic flow protected us \(\$0\.0\d saved\)/);
+  // RPI ghosts fill only on RPI trades, strictly through; never by a book cross
+  const c2 = new CancelCheck({ centre: () => 100_000 });
+  c2.onRef(0, 100_000);
+  c2.onDone({ side: 'BUY', price: 99_990, remaining: 0.0002, role: 'rpi', clear: true }, 0, 0);
+  c2.onBook(100, 99_980, 99_985);
+  c2.onTrade({ at: 200, px: 99_990, sz: 1, side: 'SELL', rpi: true });
+  c2.onTrade({ at: 300, px: 99_980, sz: 1, side: 'SELL', rpi: false });
+  assert.equal(c2.result().cycle.wouldFill, 0);
+  c2.onTrade({ at: 400, px: 99_985, sz: 1, side: 'SELL', rpi: true });
+  assert.equal(c2.result().cycle.wouldFill, 1);
+});
+
+await t('PR #104 cancel check runs inside a replay on today\'s row only', async () => {
+  const { QuoteReplay, replayVariants } = await import('../src/replay-quotes.js');
+  const ev = synthetic({ minutes: 20 });
+  const qr = new QuoteReplay(WR, { cancelCheck: true });
+  // a cancel sent but not landed yet at the end, or an order filled while its cancel was on its way: no ghost
+  let landing = 0;
+  const od = qr.oms.onDone; qr.oms.onDone = (o, t, how) => { if (how === 1 && o.cancelAt != null) landing++; od(o, t, how); };
+  const on = qr.feed(ev).result();
+  landing += [...qr.oms.orders.values()].filter((o) => o.cancelAt != null).length;
+  const off = new QuoteReplay(WR).feed(ev).result();
+  assert.equal(off.cancelCheck, null);
+  const c = on.cancelCheck, k = on.st.counts.cancelBy;
+  assert.equal(c.cycle.cancelled + c.toxic.cancelled + c.pull.cancelled, k.cycle + k.toxic + k.pull - landing, 'every landed cancel counted once');
+  assert.ok(c.cycle.cancelled > 0);
+  assert.deepEqual([on.st.counts.fills, on.st.pnl], [off.st.counts.fills, off.st.pnl], 'measuring changes nothing');
+  assert.deepEqual(replayVariants(WR)[0].opts, { cancelCheck: true });
+  assert.ok(replayVariants(WR).slice(1).every((v) => !v.opts?.cancelCheck));
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
