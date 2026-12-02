@@ -348,6 +348,7 @@ export function replayVariants(env) {
     { label: 'no flat rule', env: { ...env, QUOTE_FLAT_AFTER_S: '0' } },
     { label: 'flat, floor 1.5', env: { ...env, QUOTE_FLAT_MIN_HALF_BPS: '1.5' } },
     { label: 'no hanging exit', env: { ...env, QUOTE_EXIT_MODE: 'none' } },   // PR #95 (Thierry): positions close only through the skewed ladder
+    { label: 'RPI no hang exit', env: { ...env, QUOTE_RPI: 'on', QUOTE_EXIT_MODE: 'none' } },   // PR #107 (Thierry): the 4th live paper book, Pro + RPI with no exit order
     { label: 'no last resort', env: { ...env, QUOTE_LAST_RESORT_S: '0' } },   // PR #93: never close at a loss, even when stuck
     { label: 'last resort fast', env: { ...env, QUOTE_LAST_RESORT_BPS_PER_MIN: '2' } },   // PR #93: the same walk, 4x faster
     { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },

@@ -497,7 +497,7 @@ await t('PR #103: same start, every book cut to when the youngest book started (
   st.m.set(key(H1_QUOTE_RPI_PREFIX, h0 + 1_200_000), { rows: [] });
   st.m.set(key(H1_QUOTE_NOHANG_PREFIX, h0 + 2_400_000), { rows: [] });
   const starts = await bookStarts({ list: st.list });
-  assert.deepEqual(starts, { pro: h0, rpi: h0 + 1_200_000, nohang: h0 + 2_400_000 });
+  assert.deepEqual(starts, { pro: h0, rpi: h0 + 1_200_000, nohang: h0 + 2_400_000, rpinohang: null });   // PR #107: a book with no row yet = null, not counted
   assert.equal(sameStart(starts), h0 + 2_400_000, 'the youngest book');
   assert.equal(sameStart(await bookStarts({ list: st.list, books: ['pro', 'rpi'] })), h0 + 1_200_000, 'only the running books count');
   assert.equal(sameStart({ pro: null }), null);
