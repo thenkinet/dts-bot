@@ -200,7 +200,7 @@ await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/goo
   assert.match(DASHBOARD_HTML, /data-tf="1m"[\s\S]*data-tf="15m"[\s\S]*data-tf="1h"[\s\S]*data-tf="4h"[\s\S]*data-tf="1D"/);
   assert.doesNotMatch(DASHBOARD_HTML, /data-mtf=|data-win=/);
   for (const tab of ['chart', 'mon', 'tune', 'help']) assert.match(DASHBOARD_HTML, new RegExp(`data-tab="${tab}"`));
-  for (const k of ['Max drawdown', 'Per month', 'APR']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
+  for (const k of ['Max drawdown', 'Fees', 'APR', 'Volume traded']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
 });
 
 // ---------- PR #66: tuning views ----------
@@ -294,6 +294,13 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
   assert.match(DASHBOARD_HTML, /long = blue, above 0; short = red, below 0/);
   assert.match(DASHBOARD_HTML, /value: r\.exit, color: r\.side < 0 \? C\('buy'\) : C\('sell'\)/, 'exit line by position too');
   assert.match(DASHBOARD_HTML, /var gap = side && mid \? \(\(x - mid\) \/ mid\) \* 100 : !q \? 0 : null;/, 'PR #91: flat = 0');
+});
+
+await t('PR #96 tiles: volume traded and fees out of gross, instead of position and per month', () => {
+  assert.match(DASHBOARD_HTML, /k\('Volume traded'/);
+  assert.match(DASHBOARD_HTML, /' · % of gross'/);
+  assert.doesNotMatch(DASHBOARD_HTML, /k\('Per month'/);
+  assert.doesNotMatch(DASHBOARD_HTML, /k\('Position'/);
 });
 
 await t('PR #91: the page script parses (a comment once swallowed closing braces)', () => {
