@@ -286,15 +286,21 @@ await t('Tuning record (PR #66): each order\'s life and how it ended, the centre
   assert.ok(filled && filled[3] === bid.price && filled[5] === bid.size, 'the filled order, how = 1');
   // 12 s of ticks with the price up 5 bp after 2 s (a fast cancel on the asks), then flat.
   for (let i = 0; i < 120; i++) { clock += 100; feedAll(i >= 20 ? 100_050 : 100_000); obs.tick(clock); }
-  assert.equal(obs.marks.length, 1, 'one fill, one mark row after 10 s');
-  const [at, side, price, , m1, m10] = obs.marks[0];
-  assert.equal(at, fill[0]); assert.equal(side, 1); assert.equal(price, bid.price);
-  assert.ok(m1 != null && m10 > m1, `a bid filled before the price rose: the 10 s move is in our favour (${m1}, ${m10})`);
+  assert.equal(obs.marks.length, 0, 'PR #99: the mark row waits for its 5 min markout');
   assert.ok(obs.orders.some((o) => o[7] === 2 && o[2] === -1), 'asks pulled by the fast cancel, how = 2');
   const act = obs.actRow(true);
   assert.equal(act.length, 8); assert.ok(act[0] >= 121 && act[2] >= 1 && act[5] === 1, String(act));
-  const u = obs.unsaved();
-  assert.ok(u.orders.length && u.marks.length && u.act);
+  let i = 0;
+  for (; i < 3000 && !obs.marks.length; i++) { clock += 100; feedAll(100_050); obs.tick(clock); }
+  assert.equal(obs.marks.length, 1, 'one fill, one mark row after 5 min');
+  assert.ok(clock - fill[0] >= 300_000 && clock - fill[0] < 300_200, `saved as its 5 min markout falls due (${clock - fill[0]} ms)`);
+  assert.equal(obs.unsaved().marks.length, 1);
+  const [at, side, price, , m1, m10, edge, m5, m30, m60, m300, rpi] = obs.marks[0];
+  assert.equal(at, fill[0]); assert.equal(side, 1); assert.equal(price, bid.price); assert.equal(rpi, 0);
+  assert.ok(Math.abs(edge - ((c0 - bid.price) / bid.price) * 1e4) < 0.01, `edge = spread captured vs the centre (${edge})`);
+  assert.ok(Math.abs(m1 - edge) < 0.05, `1 s: the reference had not moved yet (${m1} vs ${edge})`);
+  for (const m of [m5, m10, m30, m60, m300]) assert.ok(Math.abs(m - (edge + 5)) < 0.1, `then the Binance price rose 5 bp: in our favour (${m})`);
+
   obs.stop();
 });
 
@@ -948,6 +954,48 @@ await t('PR #98 centre RPI mid and the RPI ladder from the Retail touch (off = f
   near(on.bid, 99_990, 0.11, 'nearest RPI bid at the Retail best bid'); near(on.ask, 100_010, 0.11, 'nearest RPI ask at the Retail best ask');
   assert.ok(off.bid !== on.bid || off.ask !== on.ask, `from the width differs (${off.bid}/${off.ask})`);
   assert.ok(off.bid < 100_010 && off.ask > 99_990, 'never crossing either way');
+});
+
+await t('PR #99 markouts: edge + Binance move at 1 s ... 5 min, measured on the price in force at each horizon; by side and Pro / RPI; spread $', async () => {
+  const { MarkoutBook, HORIZONS_S } = await import('../src/markout.js');
+  assert.deepEqual(HORIZONS_S, [1, 5, 30, 60, 300]);
+  const done = [];
+  const b = new MarkoutBook({ onDone: (r) => done.push(r) });
+  b.onRef(0, 100_000);
+  b.add({ at: 0, side: 'BUY', price: 99_990, size: 0.001 }, 100_000, 100_000);            // bought 1 bp under the centre
+  b.add({ at: 0, side: 'SELL', price: 100_020, size: 0.001, role: 'rpi' }, 100_000, 100_000);   // sold 2 bp over it (RPI order)
+  b.onRef(500, 100_000); b.onRef(1500, 100_010);      // 1 s due at 1000: measured on 100,000 (in force then), not 100,010
+  b.onRef(5000, 100_010); b.onRef(30_000, 99_990); b.onRef(60_000, 99_980); b.onRef(300_000, 100_050);
+  const r = b.result();
+  near(r.BUY.edge, 1.0001, 0.01); near(r.SELL.edge, 2, 0.01);
+  near(r.BUY.mv[1], 0, 1e-9, 'nothing moved by 1 s'); near(r.BUY.mv[5], 1, 0.01); near(r.SELL.mv[5], -1, 0.01);
+  near(r.BUY.q[60], 1 - 2, 0.01, 'bought, then the price fell 2 bp: -1 bp at 1 min'); near(r.SELL.q[60], 2 + 2, 0.01);
+  near(r.BUY.q[300], 1 + 5, 0.01); near(r.SELL.q[300], 2 - 5, 0.01, 'sold, then +5 bp: picked off at 5 min');
+  assert.equal(r.rpi.fills, 1); near(r.rpi.edge, 2, 0.01); assert.equal(r.pro.fills, 1);
+  assert.equal(r.all.good[60], 50);
+  near(r.spreadUsd, 0.001 * 10 + 0.001 * 20, 1e-9, 'spread $ = side x (centre - price) x size');
+  assert.equal(done.length, 2, 'both done after 5 min');
+  b.add({ at: 400_000, side: 'BUY', price: 1, size: 1 }, null, null);
+  assert.equal(done.length, 3, 'a fill with no reference is done at once, with no markout');
+});
+
+await t('PR #99 /replay: fill quality table and PnL split (spread + inventory - fees = PnL); long answers cut for Telegram', async () => {
+  const { replayStored, replayVariants, describeReplay, chunkText } = await import('../src/replay-quotes.js');
+  const { fakeStore } = await import('./bench-replay.mjs');
+  const { BASE_ENV } = await import('./quote-replay.mjs');
+  const out = await replayStored({ ...fakeStore(1), variants: replayVariants(BASE_ENV).slice(0, 2) });
+  for (const r of out.runs) {
+    near(r.split.spread + r.split.inventory - r.split.fees, r.st.pnl, 1e-9, r.label);
+    assert.ok(r.mk.all.fills === r.st.counts.fills && r.mk.all.n[300] > 0, `${r.label}: every fill measured`);
+    assert.equal(r.markoutBps, r.mk.all.mv[1], 'mkout = the 1 s move, as before');
+  }
+  assert.ok(out.runs[1].mk.rpi.fills > 0, 'Pro + RPI: RPI fills split out');
+  const text = describeReplay(out);
+  assert.match(text, /Fill quality, bp/); assert.match(text, /setting +fill +1s +5s +30s +1m +5m +spr\$ +inv\$/);
+  assert.match(text, /Pro \+ RPI, RPI orders: /); assert.match(text, /today buys: /);
+  const parts = chunkText('a\n'.repeat(3000) + 'b'.repeat(9000), 3800);
+  assert.ok(parts.every((p) => p.length <= 3800)); assert.equal(parts.join('').replace(/\n/g, '').length, 3000 + 9000);
+  assert.deepEqual(chunkText('x\ny', 3800), ['x\ny']);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }

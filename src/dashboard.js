@@ -31,7 +31,13 @@ export const FILL_COLS = ['t', 'side', 'price', 'size', 'exit', 'centre', 'fee']
 export const ORDER_COLS = ['placed', 'end', 'side', 'price', 'size', 'filled', 'exit', 'how'];
 export const ORDER_HOW = { '-1': 'resting', 0: 'cancelled', 1: 'filled', 2: 'fast cancel', 3: 'pulled (gate closed)' };
 // Fill quality: how far our centre price moved 1 s and 10 s after each fill, in bp, + = in our favour.
-export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10'];
+// PR #99: the markout curve (markout.js). m1 ... m300 = fill price vs the fair price that many seconds later (fair = our
+// centre at the fill moved with the Binance perp), edge = the spread captured at the fill, rpi 1 = an RPI order's fill.
+// Rows saved before PR #99 have only the first six (m1, m10 then measured on our centre price).
+export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10', 'edge', 'm5', 'm30', 'm60', 'm300', 'rpi'];
+export const LIVE_HORIZONS_S = [1, 5, 10, 30, 60, 300];
+export const CURVE_S = [0, 1, 5, 10, 30, 60, 300];   // the dashboard's markout curve (0 = the edge, at the fill)
+const CURVE_COL = { 0: 6, 1: 4, 5: 7, 10: 5, 30: 8, 60: 9, 300: 10 };
 // The minute's activity: 100 ms ticks, ticks quoting, fast cancels, orders placed, cancelled, fills, and the
 // sum and count of the nearest half-width (bp) while quoting.
 export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN'];
@@ -118,10 +124,10 @@ const r6 = (x) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 1e6)
 const r2 = (x) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 100) / 100);
 export const fillRow = (f, centre = null) => [f.at, f.side === 'BUY' ? 1 : -1, f.price, f.size, f.role === 'hang' ? 1 : 0, centre ?? null, r6(f.fee ?? 0)];
 export const orderRow = (o, end, how) => [o.sentAt, end, o.side === 'BUY' ? 1 : -1, o.price, o.size, Math.round((o.size - o.remaining) * 1e8) / 1e8, o.role === 'hang' ? 1 : 0, how];
-// f: { at, side, price, size }; c1, c10: the centre price 1 s and 10 s later (null when unknown).
-export function markRow(f, c1, c10) {
-  const sg = f.side === 'BUY' ? 1 : -1, bp = (c) => (c > 0 && f.price > 0 ? r2((sg * (c - f.price) / f.price) * 10_000) : null);
-  return [f.at, sg, f.price, f.size, bp(c1), bp(c10)];
+// PR #99: rec = a MarkoutBook fill (markout.js) once measured; horizons = the book's (LIVE_HORIZONS_S).
+export function markRow(rec, horizons = LIVE_HORIZONS_S) {
+  const q = (h) => { const k = horizons.indexOf(h); return k < 0 || rec.mv[k] == null || rec.edge == null ? null : r2(rec.edge + rec.mv[k]); };
+  return [rec.at, rec.sg, rec.price, rec.size, q(1), q(10), r2(rec.edge), q(5), q(30), q(60), q(300), rec.rpi ? 1 : 0];
 }
 
 // The minute's summary row (MIN_COLS) and its fills, from its 100 ms rows and its quote rows.
@@ -393,22 +399,27 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
-  const got = await list({ prefix: P.m, start: key(P.m, from - (from % 60_000)), end: key(P.m, to + 1) });
-  const mins = [...got.values()];
+  // PR #99: a fill's markout row is saved 5 min after the fill: read 6 more minutes for the fills near the end.
+  const got = await list({ prefix: P.m, start: key(P.m, from - (from % 60_000)), end: key(P.m, to + MARK_LAG_MS + 1) });
+  const all = [...got.values()];
   if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(P.m, live.minute))) {
     const q = { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [], marks: live.marks || [], act: live.act || null };
-    mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, q));
+    all.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, q));
   }
-  mins.sort((a, b) => a.row[0] - b.row[0]);
+  all.sort((a, b) => a.row[0] - b.row[0]);
+  const mins = all.filter((v) => v.row[0] <= to);
+  const marks = [];
+  for (const v of all) for (const m of v.marks || []) if (m[0] >= from && m[0] <= to) marks.push(m);
+  marks.sort((a, b) => a[0] - b[0]);
   const A = ACT_COLS.length;
   const pnl = { t: [], total: [], spread: [], inventory: [], fees: [] };
   const pos = { t: [], position: [], lo: [], hi: [] };
-  const marks = [], hours = new Map();
+  const hours = new Map();
   let run, prevP = null, total = 0, spread = 0, fees = 0, started = false, volume = 0, maxAbs = 0;
   const hour = (t) => {
     const h = barStart(t, 3_600_000, tzMs);
     let x = hours.get(h);
-    if (!x) hours.set(h, (x = { t: h, act: new Array(A).fill(0), fills: 0, volume: 0, pnl: 0, m10: [], maxAbs: 0 }));
+    if (!x) hours.set(h, (x = { t: h, act: new Array(A).fill(0), fills: 0, volume: 0, pnl: 0, m60: [], maxAbs: 0 }));
     return x;
   };
   for (const v of mins) {
@@ -422,7 +433,6 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
       const h = hour(t); if (a > h.maxAbs) h.maxAbs = a;
     }
     if (v.act) { const h = hour(t); for (let i = 0; i < A; i++) h.act[i] += v.act[i] || 0; }
-    for (const m of v.marks || []) if (m[0] >= from && m[0] <= to) { marks.push(m); if (m[5] != null) hour(m[0]).m10.push(m[5]); }
     if (v.run == null || p == null) continue;   // before PR #66: no split
     let dTotal;
     if (!started) { started = true; dTotal = 0; } else dTotal = v.run === run ? p - prevP : p;
@@ -440,20 +450,22 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
     hour(t).pnl += dTotal;
     pnl.t.push(t); pnl.total.push(r6(total)); pnl.spread.push(r6(spread)); pnl.fees.push(r6(0 - fees) || 0); pnl.inventory.push(r6(total - spread + fees));
   }
+  for (const m of marks) if (m[9] != null) hour(m[0]).m60.push(m[9]);   // PR #99: the 1 min fill quality per hour
   const avg = (xs) => (xs.length ? r2(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
   const share = (xs) => (xs.length ? Math.round((100 * xs.filter((x) => x > 0).length) / xs.length) : null);
   const activity = [...hours.values()].sort((a, b) => a.t - b.t).map((h) => {
     const [ticks, quoting, fast, placed, cancelled, nFills, halfSum, halfN] = h.act;
     return { t: h.t, fills: nFills || h.fills, fastCancels: fast, placed, cancelled, quotingPct: ticks ? Math.round((100 * quoting) / ticks) : null,
-      spreadBps: halfN ? r2((2 * halfSum) / halfN) : null, pnl: r6(h.pnl), volume: r2(h.volume), m10: avg(h.m10), maxAbs: h.maxAbs };
+      spreadBps: halfN ? r2((2 * halfSum) / halfN) : null, pnl: r6(h.pnl), volume: r2(h.volume), m60: avg(h.m60), maxAbs: h.maxAbs };
   });
   const sum = (k) => activity.reduce((a, h) => a + (h[k] || 0), 0);
   const act = ACT_COLS.map((_, i) => [...hours.values()].reduce((a, h) => a + h.act[i], 0));
   const hoursSeen = Math.max(1, activity.filter((h) => h.quotingPct != null).length);
   const m1s = marks.map((m) => m[4]).filter((x) => x != null), m10s = marks.map((m) => m[5]).filter((x) => x != null);
   const risk = await readRisk({ list, from, to, mins, pnl, cfg });
+  const fq = fillQuality(marks);
   return {
-    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity, risk,
+    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity, risk, quality: fq.line, curve: fq.curve,
     limit: cfg?.maxPosition ?? null, lot: cfg?.lot ?? null,
     totals: {
       pnl: r6(total), spread: r6(spread), inventory: r6(total - spread + fees), fees: r6(fees), volume: r2(volume), maxAbs,
@@ -462,6 +474,33 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
       m1: avg(m1s), m10: avg(m10s), m1Good: share(m1s), m10Good: share(m10s), marked: marks.length,
     },
   };
+}
+
+// PR #99: fill quality from the window's markout rows (MARK_COLS; rows from PR #99 on).
+//   line: the 1 min quality over time, each point the average of the last QUALITY_AVG_N fills (like PnL, but per fill:
+//         it falls when fills get worse even while PnL rises);
+//   curve: the markout curve (CURVE_S: at the fill, 1 s ... 5 min), average bp and number of fills, for all fills,
+//          buys, sells, and the Pro and RPI orders' fills (the Pro + RPI book).
+export const MARK_LAG_MS = 6 * 60_000;
+export const QUALITY_AVG_N = 20;
+export function fillQuality(marks) {
+  const rows = marks.filter((m) => m.length >= MARK_COLS.length);
+  const line = { t: [], q: [], n: QUALITY_AVG_N, horizon: 60 };
+  const win = [];
+  let sum = 0;
+  for (const m of rows) {
+    if (m[9] == null) continue;
+    win.push(m[9]); sum += m[9];
+    if (win.length > QUALITY_AVG_N) sum -= win.shift();
+    line.t.push(m[0]); line.q.push(r2(sum / win.length));
+  }
+  const group = (keep) => {
+    const xs = rows.filter(keep);
+    const at = CURVE_S.map((h) => { const v = xs.map((m) => m[CURVE_COL[h]]).filter((x) => x != null); return v.length ? r2(v.reduce((a, b) => a + b, 0) / v.length) : null; });
+    const good = CURVE_S.map((h) => { const v = xs.map((m) => m[CURVE_COL[h]]).filter((x) => x != null); return v.length ? Math.round((100 * v.filter((x) => x > 0).length) / v.length) : null; });
+    return { n: xs.length, bp: at, good };
+  };
+  return { line, curve: { s: CURVE_S, all: group(() => true), BUY: group((m) => m[1] > 0), SELL: group((m) => m[1] < 0), pro: group((m) => !m[11]), rpi: group((m) => m[11] === 1) } };
 }
 
 // PR #81: what is at risk against the performance, over the same window.

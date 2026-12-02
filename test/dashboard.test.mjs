@@ -216,7 +216,9 @@ await t('orders view: every order alive in the window (saved, unsaved, still res
   assert.deepEqual(r.orders[4].slice(1, 3), [null, -1]); assert.equal(r.orders[4][6], 1, 'exit');
   assert.equal(r.fills.length, 1);
   assert.deepEqual(orderRow({ sentAt: 1, side: 'BUY', price: 2, size: 0.0004, remaining: 0.0001, role: 'ladder' }, 9, 1), [1, 9, 1, 2, 0.0004, 0.0003, 0, 1]);
-  assert.deepEqual(markRow({ at: 1, side: 'SELL', price: 100_000 }, 99_990, 100_020), [1, -1, 100_000, undefined, 1, -2]);
+  // PR #99: a MarkoutBook fill (edge 1 bp; the reference moved 0, -1, ... bp for us) -> fill quality = edge + move
+  assert.deepEqual(markRow({ at: 1, sg: -1, price: 100_000, size: 0.0002, edge: 1, mv: [0, -1, 2, 0.5, 1, -3], rpi: true }), [1, -1, 100_000, 0.0002, 1, 3, 1, 0, 1.5, 2, -2, 1]);
+  assert.deepEqual(markRow({ at: 1, sg: 1, price: 100, size: 1, edge: null, mv: [1, 1, 1, 1, 1, 1], rpi: false }).slice(4), [null, null, null, null, null, null, null, 0], 'no centre at the fill: no quality');
 });
 
 await t('tuning: PnL split (spread + inventory - fees = total) across a restart, position vs limit, fill quality, activity per hour', async () => {
@@ -227,18 +229,30 @@ await t('tuning: PnL split (spread + inventory - fees = total) across a restart,
   // A buy 0.0002 at 99.9 with the centre at 100 (spread +0.00002), fee 0.00001; PnL 1 -> 1.5 (+0.5).
   st.m.set(key(H1_MIN_PREFIX, h0 + 60_000), sum(h0 + 60_000, 1.5, 7, { pos: 0.0002, hi: 0.0002, fills: [[h0 + 61_000, 1, 99.9, 0.0002, 0, 100, 0.00001]], act: [600, 300, 2, 10, 8, 1, 1200, 300],
     marks: [[h0 + 61_000, 1, 99.9, 0.0002, 0.5, 2]] }));
+  // PR #99: full markout rows; the one for a fill near the end of the window is saved 5 min later (after `to`).
+  st.m.set(key(H1_MIN_PREFIX, h0 + 120_000), sum(h0 + 120_000, 1.5, 7, { marks: [[h0 + 62_000, -1, 100.1, 0.0002, 2, 1, 3, 1.5, 0.5, -1, -2, 0], [h0 + 63_000, 1, 99.9, 0.0002, 4, 3, 5, 3.5, 2.5, 3, 1, 1]] }));
+  st.m.set(key(H1_MIN_PREFIX, h0 + 3_960_000), { row: [h0 + 3_960_000, 99, 101, 100, 100, 100, 100, null, null, 0, 0.2], marks: [[h0 + 3_690_000, 1, 99.9, 0.0002, 1, 1, 1, 1, 1, 5, 1, 0]] });
   // The engine restarted: a new run starts again from 0.2.
   st.m.set(key(H1_MIN_PREFIX, h0 + 3_600_000), sum(h0 + 3_600_000, 0.2, 9, { act: [600, 0, 0, 0, 0, 0, 0, 0] }));
   const p = await readPerf({ list: st.list, from: h0 - 120_000, to: h0 + 3_700_000, cfg: { maxPosition: 0.0004, lot: 0.0002 } });
-  assert.deepEqual(p.pnl.total, [0, 0.5, 0.7], 'from 0 at the window start; the restart adds its own PnL');
-  assert.deepEqual(p.pnl.spread, [0, 0.00002, 0.00002]);
-  assert.deepEqual(p.pnl.fees, [0, -0.00001, -0.00001]);
+  assert.deepEqual(p.pnl.total, [0, 0.5, 0.5, 0.7], 'from 0 at the window start; the restart adds its own PnL');
+  assert.deepEqual(p.pnl.spread, [0, 0.00002, 0.00002, 0.00002]);
+  assert.deepEqual(p.pnl.fees, [0, -0.00001, -0.00001, -0.00001]);
   p.pnl.t.forEach((_, i) => assert.ok(Math.abs(p.pnl.spread[i] + p.pnl.inventory[i] + p.pnl.fees[i] - p.pnl.total[i]) < 1e-9));
   assert.equal(p.limit, 0.0004); assert.equal(p.totals.maxAbs, 0.0002);
-  assert.equal(p.pos.t.length, 4, 'position from every minute, older ones too');
-  assert.equal(p.marks.length, 1); assert.equal(p.totals.m10, 2); assert.equal(p.totals.m10Good, 100);
+  assert.equal(p.pos.t.length, 5, 'position from every minute, older ones too (not the minutes after the window)');
+  assert.equal(p.marks.length, 4, 'the late-saved mark of a fill inside the window counts'); assert.equal(p.totals.m10, 1.75);
   const h = p.activity.find((x) => x.t === h0);
-  assert.deepEqual([h.fills, h.fastCancels, h.quotingPct, h.spreadBps, h.m10], [1, 2, 75, 8, 2]);
+  assert.deepEqual([h.fills, h.fastCancels, h.quotingPct, h.spreadBps, h.m60], [1, 2, 75, 8, 1]);
+  // PR #99: the quality line (rolling average of the 1 min markout) and the curve, split by side and Pro / RPI
+  assert.deepEqual(p.quality.t, [h0 + 62_000, h0 + 63_000, h0 + 3_690_000]);
+  assert.deepEqual(p.quality.q, [-1, 1, 2.33]);
+  const K = p.curve;
+  assert.deepEqual(K.s, [0, 1, 5, 10, 30, 60, 300]);
+  assert.equal(K.all.n, 3, 'pre-PR #99 rows (6 columns) left out of the curve');
+  assert.deepEqual(K.SELL.bp, [3, 2, 1.5, 1, 0.5, -1, -2]);
+  assert.deepEqual(K.rpi.bp, [5, 4, 3.5, 3, 2.5, 3, 1]); assert.equal(K.pro.n, 2);
+  assert.deepEqual(K.all.good, [100, 100, 100, 100, 100, 67, 67]);
   assert.equal(p.totals.quotingPct, 50);
   // The unsaved minute counts too.
   const q = await readPerf({ list: st.list, from: h0, to: h0 + 3_800_000, live: { minute: h0 + 3_660_000, cols: SNAPSHOT_COLS, rows: [], qrows: [[h0 + 3_660_000, 99, 101, 0, 0.4, 9]], fills: [], marks: [], act: [10, 10, 0, 0, 0, 0, 40, 10] } });
