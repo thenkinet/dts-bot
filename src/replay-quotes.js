@@ -205,10 +205,11 @@ export function stuckLine(runs) {
     const book = (r.fills || []).filter((f) => f.how === 'book').length;
     const first = s.firstPosAt != null && s.startAt != null ? Math.round((s.firstPosAt - s.startAt) / 60_000) : null;
     return `${r.label}: ${r.st.counts.fills} fills (${book} by book cross), in a position ${Math.round((100 * (s.inPosTicks || 0)) / Math.max(1, q))}% of the time, `
-      + `at MAX_POSITION ${Math.round((100 * (s.atMaxTicks || 0)) / Math.max(1, q))}%${first != null ? `, first position after ${first} min` : ''}`;
+      + `at its max ${Math.round((100 * (s.atMaxTicks || 0)) / Math.max(1, q))}%, worst position ${(s.maxAbsPos ?? 0).toFixed(4)} BTC, worst DD $${(s.maxDrawdown ?? 0).toFixed(2)}`
+      + `${first != null ? `, first position after ${first} min` : ''}`;
   };
-  const parts = [runs[0], runs.find((r) => r.label === 'trades only')].map(one).filter(Boolean);
-  return parts.length ? `Stuck check: ${parts.join('; ')}.` : '';
+  const parts = [runs[0], ...['trades only', 'max pos x2', 'max pos x5'].map((l) => runs.find((r) => r.label === l))].map(one).filter(Boolean);
+  return parts.length ? `Stuck check:\n${parts.map((x) => `  ${x}`).join('\n')}` : '';
 }
 
 // PR #74: the martingale's extra risk, side by side: worst position and worst drawdown with and without it.
@@ -218,6 +219,7 @@ export function riskLine(runs) {
   if (!a || !b) return '';
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d)), s = a.st.stats;
   return `Martingale (adds risk): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped ${s.martiNoRoom} time${s.martiNoRoom === 1 ? '' : 's'} (position already at MAX_POSITION). `
+    + `Last resort (loss accepted after the martingale, walking ${a.cfg.lastResortBpsPerMin} bp/min): started ${s.lastResorts || 0}, closed ${s.lastResortCloses || 0}, largest loss accepted ${s.lastResortMaxBps || 0} bp. `
     + `Worst position ${n(s.maxAbsPos, 5)} BTC with it, ${n(b.st.stats.maxAbsPos, 5)} without; worst drawdown $${n(s.maxDrawdown, 2)} with it, $${n(b.st.stats.maxDrawdown, 2)} without.`;
 }
 
@@ -227,12 +229,18 @@ export function replayVariants(env) {
     { label: 'today', env },
     // PR #92 (Thierry): today fills on trades AND when the best opposite price reaches our order; this row is the old model
     { label: 'trades only', env: { ...env, QUOTE_BOOK_CROSS: 'off' } },
+    // PR #93 (Thierry): a wider position limit, same lot and same resting volume per side (QUOTE_SIDE_MAX stays at
+    // today's MAX_POSITION), so only the cap moves. Paper only: wrangler's MAX_POSITION also caps live trading.
+    { label: 'max pos x2', env: { ...env, QUOTE_SIDE_MAX: env.QUOTE_SIDE_MAX ?? env.MAX_POSITION, MAX_POSITION: String(2 * Number(env.MAX_POSITION || 0)) } },
+    { label: 'max pos x5', env: { ...env, QUOTE_SIDE_MAX: env.QUOTE_SIDE_MAX ?? env.MAX_POSITION, MAX_POSITION: String(5 * Number(env.MAX_POSITION || 0)) } },
     // PR #87 (Thierry): rest longer so the price comes to our quotes (today 30 s, cap about 60 s)
     { label: 'rest 45 s', env: { ...env, QUOTE_MIN_REST_S: '45' } },
     { label: 'rest 60 s', env: { ...env, QUOTE_MIN_REST_S: '60' } },
     { label: 'adaptive rest', env: { ...env, QUOTE_REST_ADAPT: 'on', QUOTE_REST_MIN_S: '2', QUOTE_REST_MAX_S: '60' } },
     { label: 'no flat rule', env: { ...env, QUOTE_FLAT_AFTER_S: '0' } },
     { label: 'flat, floor 1.5', env: { ...env, QUOTE_FLAT_MIN_HALF_BPS: '1.5' } },
+    { label: 'no last resort', env: { ...env, QUOTE_LAST_RESORT_S: '0' } },   // PR #93: never close at a loss, even when stuck
+    { label: 'last resort fast', env: { ...env, QUOTE_LAST_RESORT_BPS_PER_MIN: '2' } },   // PR #93: the same walk, 4x faster
     { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },
     { label: 'exit +6 bp fixed', env: { ...env, QUOTE_HANG_DECAY_S: '0' } },
     { label: 'max skew', env: { ...env, QUOTE_INV_GAIN: '4', QUOTE_INV_WIDEN: '3', QUOTE_INV_TIGHTEN: '0.9', QUOTE_INV_KAPPA: '4' } },

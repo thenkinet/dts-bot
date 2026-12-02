@@ -98,6 +98,8 @@ QUOTE_FLAT_MULT = "0.6"
 QUOTE_FLAT_MIN_HALF_BPS = "1"    # ...floor down from 1.5 to 1 bp (never inside the expected 1 s move; fast cancel still pulls)...
 QUOTE_FLAT_KAPPA_MAX = "20"      # ...and the κ cap up from 8 to 20 (volume bunched near the price). The next fill resets it
 QUOTE_NO_LOSS_CLOSE = "on"       # PR #79 (Thierry): never close at a loss: exits stop at breakeven and the ladder side that reduces the position never quotes past the average entry
+QUOTE_LAST_RESORT_S = "1800"     # PR #93 (Thierry): ...except as a last resort: 30 min after the martingale was tried (or had no room) and the position is still open,
+QUOTE_LAST_RESORT_BPS_PER_MIN = "0.5" # ...the exit walks down from breakeven 0.5 bp a minute (30 bp an hour), no cap, until it fills (always passive). QUOTE_LAST_RESORT_S 0 = never
 QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fewer fills picked off by fast traders)
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.

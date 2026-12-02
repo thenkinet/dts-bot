@@ -92,7 +92,7 @@ export class Maker {
     const hanging = this.oms.resting().filter((o) => o.role === 'hang' || o.role === 'avg');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
     const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, flat, depthBps: w.depthBps,
-      noLossEntry: this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px : null, bestBid: m.apiBid, bestAsk: m.apiAsk,
+      noLossEntry: this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px * (1 - Math.sign(this.oms.position) * this.lastResort(t) / 10_000) : null,   // PR #93: walks with the last resort bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
 
     // ---- 3. Keep / cancel / place ----
@@ -204,6 +204,7 @@ export class Maker {
     const ms = Math.max(0, f.at - e.since);
     c.n++; c.sumMs += ms; if (ms > c.maxMs) c.maxMs = ms;
     if (f.role === 'hang') { c.byExit++; c.exitSumMs += ms; }
+    if (e.lastResort) this.stats.lastResortCloses = (this.stats.lastResortCloses || 0) + 1;   // PR #93
     c.recent.push(ms); if (c.recent.length > 500) c.recent.shift();
   }
 
@@ -226,7 +227,7 @@ export class Maker {
     if (against < cfg.martiStepBps * (e.marti + 1) && !longEnough) return;
     const byTime = against < cfg.martiStepBps * (e.marti + 1);
     const cap = side === 'BUY' ? cfg.maxPosition - pos : cfg.maxPosition + pos;
-    if (cap + 1e-12 < cfg.lot) { if (!e.noRoom) { e.noRoom = true; this.stats.martiNoRoom++; } return; }   // counted once per position
+    if (cap + 1e-12 < cfg.lot) { e.martiFirst ??= t; if (!e.noRoom) { e.noRoom = true; this.stats.martiNoRoom++; } return; }   // counted once per position
     // PR #75: sized to the position (QUOTE_MARTI_MULT x |position|), whole lots, at least 1, within MAX_POSITION
     const lots = Math.max(1, Math.min(Math.floor(cap / cfg.lot + 1e-9), Math.round((Math.abs(pos) * cfg.martiMult) / cfg.lot)));
     const size = Number((lots * cfg.lot).toFixed(8));
@@ -245,6 +246,7 @@ export class Maker {
     this.stats.martiPlaced++;
     if (byTime) this.stats.martiByTime = (this.stats.martiByTime || 0) + 1;
     e.martiTry = t;
+    e.martiFirst ??= t;   // PR #93: the last resort counts from here
   }
 
   // PR #74: after an averaging fill, every exit is replaced by one for the whole position at the new average
@@ -324,6 +326,19 @@ export class Maker {
 
   // PR #76: where an exit should rest now. Starts meta.startBps past the entry (the paired quote), then moves
   // linearly to QUOTE_HANG_LOSS_BPS on the losing side of the entry over QUOTE_HANG_DECAY_S. Always passive.
+  // PR #93: the loss accepted now, in bp of the average entry (0 = not yet: the martingale comes first). It grows
+  // by QUOTE_LAST_RESORT_BPS_PER_MIN, in whole 0.5 bp steps, with no cap.
+  lastResort(t) {
+    const cfg = this.cfg, e = this.entry;
+    if (!(cfg.lastResortMs > 0) || e.since == null || Math.abs(this.oms.position) < 1e-12) return 0;
+    const from = cfg.martiLevels ? e.martiFirst : e.since;
+    if (from == null) return 0;
+    const bps = Math.floor((Math.max(0, t - from - cfg.lastResortMs) / 60_000) * cfg.lastResortBpsPerMin * 2) / 2;
+    if (bps > 0 && !e.lastResort) { e.lastResort = true; this.stats.lastResorts = (this.stats.lastResorts || 0) + 1; }
+    if (bps > (this.stats.lastResortMaxBps || 0)) this.stats.lastResortMaxBps = bps;
+    return bps;
+  }
+
   exitPrice(meta, side, t, px) {
     const cfg = this.cfg, tick = cfg.tick;
     const s0 = meta.startBps ?? 0, k = cfg.hangDecayMs > 0 ? Math.min(1, Math.max(0, t - meta.at) / cfg.hangDecayMs) : 0;
@@ -331,6 +346,9 @@ export class Maker {
     const off = (s0 - (s0 + loss) * k) / 10_000;
     let p = side === 'SELL' ? meta.entry * (1 + off) : meta.entry * (1 - off);
     const floor = cfg.absMinHalfBps / 10_000;
+    // PR #93: last resort, from breakeven toward the nearest passive price (a loss, only after the martingale)
+    const lr = meta.avgExit || meta.entry === this.entry.px ? this.lastResort(t) : 0;
+    if (lr > 0) p = side === 'SELL' ? Math.min(p, meta.entry * (1 - lr / 10_000)) : Math.max(p, meta.entry * (1 + lr / 10_000));
     p = side === 'SELL' ? Math.max(p, px * (1 + floor)) : Math.min(p, px * (1 - floor));
     return Number((side === 'SELL' ? Math.ceil(p / tick - 1e-9) * tick : Math.floor(p / tick + 1e-9) * tick).toFixed(6));
   }
@@ -481,7 +499,7 @@ export function describeMaker(st) {
     lines.push(`  beta profile when flat (κ ${n(T.levels.kappa, 0)}): ${T.levels.flat.join(' ')} lots`);
   }
   lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
-  if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped at MAX_POSITION ${s.martiNoRoom}`);
+  if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped at MAX_POSITION ${s.martiNoRoom}${st.cfg.lastResortMs > 0 ? `; last resort (${Math.round(st.cfg.lastResortMs / 60_000)} min after the martingale, then ${st.cfg.lastResortBpsPerMin} bp/min): started ${s.lastResorts || 0}, closed ${s.lastResortCloses || 0}, largest loss accepted ${s.lastResortMaxBps || 0} bp` : ''}`);
   lines.push('', 'Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
   return lines.join('\n');
 }
