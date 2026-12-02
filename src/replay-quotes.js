@@ -218,11 +218,12 @@ export function stuckLine(runs) {
     const s = r.st.stats, q = s.quoting || s.ticks;
     const book = (r.fills || []).filter((f) => f.how === 'book').length;
     const first = s.firstPosAt != null && s.startAt != null ? Math.round((s.firstPosAt - s.startAt) / 60_000) : null;
+    const cy = r.st.track?.cycles, hold = cy?.avgMs != null ? `, average hold ${(cy.avgMs / 60_000).toFixed(0)} min (${cy.n} closed, ${cy.byExit} by an exit)` : '';
     return `${r.label}: ${r.st.counts.fills} fills (${book} by book cross), in a position ${Math.round((100 * (s.inPosTicks || 0)) / Math.max(1, q))}% of the time, `
-      + `at its max ${Math.round((100 * (s.atMaxTicks || 0)) / Math.max(1, q))}%, worst position ${(s.maxAbsPos ?? 0).toFixed(4)} BTC, worst DD $${(s.maxDrawdown ?? 0).toFixed(2)}`
+      + `at its max ${Math.round((100 * (s.atMaxTicks || 0)) / Math.max(1, q))}%, worst position ${(s.maxAbsPos ?? 0).toFixed(4)} BTC, worst DD $${(s.maxDrawdown ?? 0).toFixed(2)}${hold}`
       + `${first != null ? `, first position after ${first} min` : ''}`;
   };
-  const parts = [runs[0], ...['trades only', 'max pos x2', 'max pos x5'].map((l) => runs.find((r) => r.label === l))].map(one).filter(Boolean);
+  const parts = [runs[0], ...['no hanging exit', 'trades only', 'max pos x2', 'max pos x5'].map((l) => runs.find((r) => r.label === l))].map(one).filter(Boolean);
   return parts.length ? `Stuck check:\n${parts.map((x) => `  ${x}`).join('\n')}` : '';
 }
 
@@ -255,6 +256,7 @@ export function replayVariants(env) {
     { label: 'adaptive rest', env: { ...env, QUOTE_REST_ADAPT: 'on', QUOTE_REST_MIN_S: '2', QUOTE_REST_MAX_S: '60' } },
     { label: 'no flat rule', env: { ...env, QUOTE_FLAT_AFTER_S: '0' } },
     { label: 'flat, floor 1.5', env: { ...env, QUOTE_FLAT_MIN_HALF_BPS: '1.5' } },
+    { label: 'no hanging exit', env: { ...env, QUOTE_EXIT_MODE: 'none' } },   // PR #95 (Thierry): positions close only through the skewed ladder
     { label: 'no last resort', env: { ...env, QUOTE_LAST_RESORT_S: '0' } },   // PR #93: never close at a loss, even when stuck
     { label: 'last resort fast', env: { ...env, QUOTE_LAST_RESORT_BPS_PER_MIN: '2' } },   // PR #93: the same walk, 4x faster
     { label: 'loss close ok', env: { ...env, QUOTE_NO_LOSS_CLOSE: 'off', QUOTE_HANG_LOSS_BPS: '2', QUOTE_HANG_DECAY_S: '600' } },
