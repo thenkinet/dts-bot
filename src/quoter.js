@@ -63,6 +63,12 @@ export function quoteConfig(env = {}) {
     // period (high - low in bp, rolling QUOTE_RANGE_HOURS, from 30 min of data), and κ is capped at QUOTE_RANGE_KAPPA
     // (2 = the same volume on every level) so the outer levels carry volume.
     rangeMode: env.QUOTE_RANGE_MODE === 'on',
+    // PR #105 (Thierry): internal ω (internal-omega.js), on the defaults only: 'flow', 'ema' (EMA cross) or 'both'. Off live.
+    iomega: ['flow', 'ema', 'both'].includes(env.QUOTE_IOMEGA) ? env.QUOTE_IOMEGA : 'off',
+    iomegaFlowMs: Math.max(1, num(env.QUOTE_IOMEGA_FLOW_S, 30)) * 1000,
+    iomegaFastMs: Math.max(1, num(env.QUOTE_IOMEGA_FAST_S, 10)) * 1000,
+    iomegaSlowMs: Math.max(2, num(env.QUOTE_IOMEGA_SLOW_S, 60)) * 1000,
+    iomegaScale: Math.max(0.1, num(env.QUOTE_IOMEGA_SCALE, 2)),
     rangeHours: clamp(num(env.QUOTE_RANGE_HOURS, 24), 1, 168),
     rangePct: clamp(num(env.QUOTE_RANGE_PCT, 80), 50, 99),
     rangeKappa: clamp(num(env.QUOTE_RANGE_KAPPA, 2.5), 1, 50),

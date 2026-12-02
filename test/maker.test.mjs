@@ -11,6 +11,7 @@ import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
 import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD, BASE_ENV as WR } from './quote-replay.mjs';
 const WR_MAX = Number(WR.MAX_POSITION);
 import { SNAPSHOT_COLS } from '../src/feed.js';
+import * as RQ from '../src/replay-quotes.js';
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -1075,6 +1076,57 @@ await t('PR #104 cancel check runs inside a replay on today\'s row only', async 
   assert.deepEqual([on.st.counts.fills, on.st.pnl], [off.st.counts.fills, off.st.pnl], 'measuring changes nothing');
   assert.deepEqual(replayVariants(WR)[0].opts, { cancelCheck: true });
   assert.ok(replayVariants(WR).slice(1).every((v) => !v.opts?.cancelCheck));
+});
+
+await t('PR #105 internal ω: flow and EMA cross, each -1..+1, 0 until warm or when stale', async () => {
+  const { InternalOmega } = await import('../src/internal-omega.js');
+  const f = new InternalOmega({ mode: 'flow' });
+  for (let t = 0; t <= 20_000; t += 100) f.onFlow(t, 0.3, 0.1);
+  near(f.value(20_000), 0.5, 1e-9, '3x more buying: (0.3 - 0.1) / 0.4');
+  assert.equal(new InternalOmega({ mode: 'flow' }).value(0), 0, 'no data');
+  assert.equal(f.value(30_000), 0, 'flow stale 10 s');
+  for (let t = 20_100; t <= 200_000; t += 100) f.onFlow(t, 0, 0.2);
+  assert.ok(f.value(200_000) < -0.99, 'only sellers for 3 min: full lean short');
+  f.onFlow(200_100, null, null); assert.ok(f.value(200_100) < -0.99, 'an old row (no flow) is ignored');
+  const e = new InternalOmega({ mode: 'ema' });
+  let px = 90_000, t = 0;
+  for (; t < 10 * 60_000; t += 100) { px *= 1 + 1e-6 * Math.sin(t / 7000); e.onRef(t, px); }   // wiggle: sets the typical gap
+  assert.ok(Math.abs(e.value(t)) <= 1, 'clamped');
+  for (const end = t + 60_000; t < end; t += 100) { px *= 1 + 2e-6; e.onRef(t, px); }   // a steady rise
+  assert.ok(e.value(t) > 0.5, `rising: lean long (${e.value(t)})`);
+  const young = new InternalOmega({ mode: 'ema' }); for (let u = 0; u < 120_000; u += 100) young.onRef(u, 90_000 + u / 100);
+  assert.equal(young.value(119_900), 0, 'EMA cross waits 3 min');
+  const b = new InternalOmega({ mode: 'both' }); b.parts = null;
+  for (let u = 0; u <= 20_000; u += 100) b.onFlow(u, 0.2, 0);
+  near(b.value(20_000), 0.5, 1e-9, 'both = average (EMA not warm yet: 0)');
+});
+
+await t('PR #105 internal ω in the Maker: replaces the default ω (inventory skew on top), never a signal\'s ω; off by default', () => {
+  const env = { ...WR, QUOTE_IOMEGA: 'flow' };
+  assert.equal(quoteConfig(WR).iomega, 'off'); assert.equal(quoteConfig(env).iomega, 'flow');
+  const buyers = (ev) => ev.flatMap((e) => (e.kind === 'ref' && e.at % 100 === 0 ? [e, { at: e.at, kind: 'flow', buy: 0.5, sell: 0.1 }] : [e]));
+  const { QuoteReplay } = RQ;
+  const r = new QuoteReplay(env).feed(buyers(synthetic({ minutes: 10 })));
+  const L = r.maker.last;
+  assert.equal(L.params.omegaSrc, 'internal'); near(L.params.omega, 4 / 6, 1e-9);
+  near(L.lean, Math.max(-1, Math.min(1, L.params.omega + r.cfg.invGain * (0 - r.oms.position / r.cfg.maxPosition))), 1e-9, 'lean = ω + inventory pull');
+  const st = r.result().st.iomega; assert.ok(st.longPct > 50 && st.shortPct === 0, JSON.stringify(st));
+  const sig = { v: 1, ts: 1_700_000_000_000, ttl_s: 1e9, qstar: 0, omega: -0.3, kappa: 5 };
+  const s2 = new QuoteReplay(env, { signal: () => sig }).feed(buyers(synthetic({ minutes: 5 })));
+  assert.equal(s2.maker.last.params.omega, -0.3, 'a signal\'s ω wins');
+  assert.equal(new QuoteReplay(WR).feed(buyers(synthetic({ minutes: 5 }))).maker.last.params.omega, 0, 'off: ω stays 0');
+});
+
+await t('PR #105 /replay: three internal ω rows and their line', async () => {
+  const { replayStored, replayVariants, describeReplay } = await import('../src/replay-quotes.js');
+  const { fakeStore } = await import('./bench-replay.mjs');
+  const labels = replayVariants(WR).map((v) => v.label);
+  for (const l of ['ω flow', 'ω EMA cross', 'ω flow + EMA']) assert.ok(labels.includes(l), l);
+  assert.ok(!labels.includes('ω + walls'), 'no order-book term (Thierry: the DEX book has no influence)');
+  const out = await replayStored({ ...fakeStore(1), variants: replayVariants(WR).filter((v) => v.label === 'today' || v.label.startsWith('ω')) });
+  const txt = describeReplay(out);
+  assert.match(txt, /Internal ω \(Binance perp/); assert.match(txt, /ω flow: leaning long \d+% \/ short \d+%/);
+  assert.match(txt, /ω flow \+ EMA: leaning long/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
