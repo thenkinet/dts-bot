@@ -100,6 +100,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       <span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>exit of a long</span><span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>exit of a short</span>
       <span><b style="color:var(--sell)">×</b><b style="color:var(--buy)">×</b> exit hit</span>
       <span><b style="color:var(--buy)">•</b><b style="color:var(--sell)">•</b> paper orders (1m)</span>
+      <span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i><i class="sw" style="border-color:var(--sell);border-top-width:3px;margin-left:-4px"></i>resting now (live)</span>
       <span>below: distance to the exit, %</span>
     </div>
   </div>
@@ -133,7 +134,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
     <h3>Monitor</h3>
-    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). × = an exit hit, at its price inside its bar. On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Below: how far the last trade price still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
+    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit: red when it closes a long (a sell), blue when it closes a short (a buy). × = an exit hit, at its price inside its bar. On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Lines to the price axis = the paper orders resting NOW, updated 4 times a second: one appears when an order is placed and goes when it is cancelled or filled (thick = large, thin = small, dashed = the exit). The % chart below: + = the price still has to move to reach the exit; red = we are long (the exit sells), blue = we are short (the exit buys). Below: how far the last trade price still has to move to reach the exit, in %: 0 = at the exit, below 0 = already past it; empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
     <h3>Stats</h3>
     <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
     <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
@@ -300,6 +301,11 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     $('status').innerHTML = parts.join(' · ');
     settings(p);
     kpis();
+    // PR #89: without the live push, the book from the 1 s panel (no placement time: drawn from the last bar)
+    if (p && p.resting && !(M.restAt && Date.now() - M.restAt < 3000)) {
+      M.resting = p.resting.map(function (o) { return [null, null, o.side === 'BUY' ? 1 : -1, o.price, o.size, 0, o.exit ? 1 : 0, -1]; });
+      if (tab === 'mon') hitsSoon();
+    }
   }
 
   function settings(p) {
@@ -637,6 +643,27 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       });
       g.globalAlpha = 1;
     }
+    // PR #89 (Thierry): the paper orders resting NOW, live (every frame of the push): a line from where each order was
+    // placed to the price axis, thick = large, thin = small (against the largest resting order), dashed = the exit.
+    // Each appears when it is placed and goes when it is cancelled or filled. Every timeframe.
+    if (state.live && M.resting && M.resting.length) {
+      var tsr = c.a.timeScale(), n = state.data ? state.data.t.length : 0, xl = n ? tsr.logicalToCoordinate(n - 1) : null, bigR = 0;
+      M.resting.forEach(function (o) { if (o[4] > bigR) bigR = o[4]; });
+      M.resting.forEach(function (o) {
+        var y = c.candles.priceToCoordinate(o[3]);
+        if (y == null || y < 0 || y > h) return;
+        var x0 = o[0] != null ? xOf(o[0], tsr) : null;
+        if (x0 == null) x0 = xl != null ? xl : right - 30;
+        x0 = Math.max(0, Math.min(x0, right - 6));
+        var rel = bigR ? o[4] / bigR : 1, col = o[2] > 0 ? C('buy') : C('sell');
+        g.globalAlpha = 0.95; g.strokeStyle = col; g.lineWidth = rel <= 1 / 3 ? 1.5 : rel <= 2 / 3 ? 2.5 : 3.5;
+        g.setLineDash(o[6] === 1 ? [5, 3] : []);
+        g.beginPath(); g.moveTo(x0, y); g.lineTo(right, y); g.stroke();
+        g.setLineDash([]);
+        g.beginPath(); g.arc(x0, y, 2.5, 0, 2 * Math.PI); g.fillStyle = col; g.fill();
+      });
+      g.globalAlpha = 1;
+    }
     (M.hits || []).forEach(function (f) {
       var x = c.a.timeScale().timeToCoordinate(toChart(barStart(f[0], M.bar))), y = c.candles.priceToCoordinate(f[2]);
       if (x == null || y == null || x > right) return;
@@ -762,7 +789,10 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       S.fair.setMarkers(markers(d));
       if (M.charts) { M.hits = d.fills.filter(function (f) { return f[4] === 1; }); hitsSoon(); }
     }
-    if (p.resting) O.list = O.list.filter(function (o) { return o[1] != null; }).concat(p.orders || [], p.resting);
+    if (p.resting) {
+      O.list = O.list.filter(function (o) { return o[1] != null; }).concat(p.orders || [], p.resting);
+      M.resting = p.resting; M.restAt = Date.now(); if (tab === 'mon') hitsSoon();   // PR #89: the live book on the Monitor, 4 times a second
+    }
     drawOrders();
     pushBadge();
   }

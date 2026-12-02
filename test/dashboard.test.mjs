@@ -288,6 +288,12 @@ await t('PR #86 Monitor: paper orders as dots sized by relative size, and the vi
   assert.match(DASHBOARD_HTML, /tab === 'mon' && M\.charts \? M\.charts\.a : chart/);
 });
 
+await t('PR #89 Monitor: the paper orders resting now, live from the push (and the panel as fallback)', () => {
+  assert.match(DASHBOARD_HTML, /M\.resting = p\.resting; M\.restAt = Date\.now\(\)/);
+  assert.match(DASHBOARD_HTML, /resting now \(live\)/);
+  assert.match(DASHBOARD_HTML, /red = we are long \(the exit sells\), blue = we are short/);
+});
+
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
   assert.match(DASHBOARD_HTML, /}, 1000\);/);
   assert.match(DASHBOARD_HTML, /data-tab="tune"/);
