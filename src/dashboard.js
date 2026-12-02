@@ -70,8 +70,9 @@ export const LIVE_HORIZONS_S = [1, 5, 10, 30, 60, 300];
 export const CURVE_S = [0, 1, 5, 10, 30, 60, 300];   // the dashboard's markout curve (0 = the edge, at the fill)
 const CURVE_COL = { 0: 6, 1: 4, 5: 7, 10: 5, 30: 8, 60: 9, 300: 10 };
 // The minute's activity: 100 ms ticks, ticks quoting, fast cancels, orders placed, cancelled, fills, and the
-// sum and count of the nearest half-width (bp) while quoting.
-export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN'];
+// sum and count of the nearest half-width (bp) while quoting. PR #104: orders cancelled by reason (paper-oms.js
+// cancelBy): new cycle, toxic flow (fast cancel, flow alarm), gate. Minutes saved before PR #104 have only the first eight.
+export const ACT_COLS = ['ticks', 'quoting', 'fastCancels', 'placed', 'cancelled', 'fills', 'halfSum', 'halfN', 'cxCycle', 'cxToxic', 'cxPull'];
 export const ORDERS_MAX_SPAN_MS = 2 * 3_600_000;   // the order view reads at most 2 h at a time (about 120 one-minute bars)
 // PR #81 (risk block): the real Paradex account, read once a minute (GET /account, read-only), one row per minute:
 // account value (equity), initial and maintenance margin in use, free collateral. USD (1 USD = 1 USDC).
@@ -513,6 +514,9 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
       quotingPct: act[0] ? Math.round((100 * act[1]) / act[0]) : null, spreadBps: act[7] ? r2((2 * act[6]) / act[7]) : null,
       m1: avg(m1s), m10: avg(m10s), m1Good: share(m1s), m10Good: share(m10s), marked: marks.length,
     },
+    // PR #104 (Thierry): orders in the window and why they were cancelled (minutes saved from PR #104 on;
+    // byReason counts only those minutes, so it can be below 'cancelled' in a window that starts earlier).
+    orders: { placed: act[3], filled: act[5], cancelled: act[4], cycle: act[8], toxic: act[9], pull: act[10], byReason: act[8] + act[9] + act[10] },
   };
 }
 

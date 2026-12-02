@@ -470,7 +470,7 @@ export function attachMaker(obs, maker, sink = obs) {
   let prev = ACT_COLS.map(() => 0);
   sink.actRow = (peek = false) => {
     const s = maker.stats, c = maker.oms.counts;
-    const cur = [s.ticks, s.quoting, s.fastCancels, c.placed, c.cancelled, c.fills, s.halfSum, s.halfN];
+    const cur = [s.ticks, s.quoting, s.fastCancels, c.placed, c.cancelled, c.fills, s.halfSum, s.halfN, c.cancelBy?.cycle, c.cancelBy?.toxic, c.cancelBy?.pull];
     const d = cur.map((v, i) => Math.round(((v || 0) - prev[i]) * 1000) / 1000);
     if (!peek) prev = cur.map((v) => v || 0);
     return d;

@@ -258,6 +258,11 @@ await t('tuning: PnL split (spread + inventory - fees = total) across a restart,
   assert.deepEqual(K.rpi.bp, [5, 4, 3.5, 3, 2.5, 3, 1]); assert.equal(K.pro.n, 2);
   assert.deepEqual(K.all.good, [100, 100, 100, 100, 100, 67, 67]);
   assert.equal(p.totals.quotingPct, 50);
+  // PR #104: orders by cancel reason over the window; minutes before PR #104 (8 columns) have no reasons
+  assert.deepEqual(p.orders, { placed: 20, filled: 1, cancelled: 16, cycle: 0, toxic: 0, pull: 0, byReason: 0 });
+  st.m.set(key(H1_MIN_PREFIX, h0 + 180_000), sum(h0 + 180_000, 1.5, 7, { act: [600, 600, 1, 30, 25, 0, 0, 0, 20, 4, 1] }));
+  const p2 = await readPerf({ list: st.list, from: h0 - 120_000, to: h0 + 3_700_000, cfg: { maxPosition: 0.0004, lot: 0.0002 } });
+  assert.deepEqual(p2.orders, { placed: 50, filled: 1, cancelled: 41, cycle: 20, toxic: 4, pull: 1, byReason: 25 });
   // The unsaved minute counts too.
   const q = await readPerf({ list: st.list, from: h0, to: h0 + 3_800_000, live: { minute: h0 + 3_660_000, cols: SNAPSHOT_COLS, rows: [], qrows: [[h0 + 3_660_000, 99, 101, 0, 0.4, 9]], fills: [], marks: [], act: [10, 10, 0, 0, 0, 0, 40, 10] } });
   assert.equal(q.pnl.total[q.pnl.total.length - 1], 0.9);
