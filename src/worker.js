@@ -45,7 +45,7 @@ import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
-import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, BOOK_LABEL, parseBook } from './dashboard.js';
+import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -212,6 +212,16 @@ export class Engine extends DurableObject {
     return this._h1;
   }
 
+  // PR #103: when each running paper book started (its first saved row) and the youngest of them ("same start").
+  // Read at most once a minute (3 one-key reads); the start moves only with the 7-day clean-up or a new book.
+  async sameStart(now = Date.now()) {
+    if (this._same && now - this._sameAt < 60_000) return this._same;
+    const books = ['pro', 'rpi', 'nohang'].filter((b) => this.makerFor(b));
+    const starts = await bookStarts({ list: (o) => this.ctx.storage.list(o), books });
+    this._same = { since: sameStart(starts), starts };
+    this._sameAt = now;
+    return this._same;
+  }
   // PR #100: the paper book's quoting loop by name (pro, rpi, nohang); null when it does not run.
   makerFor(book) { return book === 'rpi' ? this._makerRpi ?? null : book === 'nohang' ? this._makerNohang ?? null : this._maker ?? null; }
 
@@ -408,21 +418,24 @@ export class Engine extends DurableObject {
         const rec = h ? h.book(book) : null;
         const live = rec ? rec.unsaved() : null;
         const cfg = mk ? { maxPosition: mk.cfg.maxPosition, lot: mk.cfg.lot } : null;
-        const panel = async () => ({ ...livePanel(h, mk, now, await this.riskPanel()), book, books: { rpi: Boolean(this._makerRpi), nohang: Boolean(this._makerNohang) } });
+        // PR #103 (Thierry): ?same=1 = "same start": every view cut to start when the youngest running book started.
+        const same = url.searchParams.get('same') === '1' ? await this.sameStart(now) : null;
+        const since = same?.since ?? null;
+        const panel = async () => ({ ...livePanel(h, mk, now, await this.riskPanel()), book, books: { rpi: Boolean(this._makerRpi), nohang: Boolean(this._makerNohang) }, same });
         if (view === 'orders') {
-          const o = await readOrders({ list: (x) => st.list(x), from, to, live, resting: mk ? mk.oms.resting() : [], now, book });
+          const o = await readOrders({ list: (x) => st.list(x), from, to, live, resting: mk ? mk.oms.resting() : [], now, book, since });
           return Response.json({ ...o, lot: cfg?.lot ?? null });
         }
         if (view === 'perf') {
-          const p = await readPerf({ list: (x) => st.list(x), from, to, live, cfg, book });
+          const p = await readPerf({ list: (x) => st.list(x), from, to, live, cfg, book, since });
           return Response.json({ ...p, live: await panel() });
         }
         // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
         if (url.searchParams.get('tf')) {
-          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live, book });
+          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live, book, since });
           return Response.json({ ...bars, live: await panel() });
         }
-        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live, book });
+        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live, book, since });
         return Response.json({ ...chart, live: await panel() });
       } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
     }
@@ -1281,7 +1294,7 @@ export default {
       const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
       if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
       const q = new URLSearchParams();
-      for (const k of ['from', 'to', 'step', 'tf', 'view', 'book']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+      for (const k of ['from', 'to', 'step', 'tf', 'view', 'book', 'same']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       // PR #66: the page asks every second; it reads the pause flag on every 10th ask only (lite=1 the others),
       // and the order view does not need it.
       const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders';
