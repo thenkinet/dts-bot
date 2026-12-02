@@ -13,7 +13,8 @@ export const PUSH_MAX_CLIENTS = 4;
 const IX = Object.fromEntries(['t', 'bid', 'ask', 'fair', 'perpUsd', 'lastTrade'].map((c) => [c, SNAPSHOT_COLS.indexOf(c)]));
 
 export class LivePush {
-  // source(): { obs, maker } now (the engine can restart them). timers: for tests.
+  // source(): { obs, maker, rec } now (the engine can restart them). rec (PR #94): where that maker's orders and
+  // fills are recorded (the Observer for the main book, obs.book('rpi') for Pro + RPI); default obs. timers: for tests.
   constructor(source, { everyMs = PUSH_MS, setInterval: si = setInterval, clearInterval: ci = clearInterval, now = () => Date.now() } = {}) {
     Object.assign(this, { source, everyMs, si, ci, now });
     this.clients = new Set();
@@ -39,10 +40,10 @@ export class LivePush {
   }
 
   // The Observer tells us about each ended order and each fill (only kept while someone watches).
-  hook(obs) {
-    if (this.hooked === obs) return;
-    this.hooked = obs;
-    obs.onRecord = (kind, row) => {
+  hook(rec) {
+    if (this.hooked === rec) return;
+    this.hooked = rec;
+    rec.onRecord = (kind, row) => {
       if (!this.clients.size) return;
       const list = kind === 'order' ? this.orders : kind === 'fill' ? this.fills : null;
       if (list && list.length < 2000) list.push(row);
@@ -50,9 +51,9 @@ export class LivePush {
   }
 
   frame(t = this.now()) {
-    const { obs, maker } = this.source() || {};
+    const { obs, maker, rec } = this.source() || {};
     if (!obs) return null;
-    this.hook(obs);
+    this.hook(rec || obs);
     const rows = obs.rows || [];
     if (rows.length) this.lastRow = rows[rows.length - 1];
     const r = this.lastRow;

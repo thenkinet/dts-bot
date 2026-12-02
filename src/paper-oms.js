@@ -15,15 +15,19 @@
 //     best bid reaches our ask, someone's order would have matched ours: it fills in full at our price, as a
 //     maker (our order was there first, theirs arrived and took it), Pro maker fee. Only orders already live
 //     before that book; see onBook().
-//   - It ignores that our order would have changed what others did (and RPI / Retail-only liquidity).
+//   - PR #94 (Thierry): RPI orders (role 'rpi', the "Pro + RPI" book). They rest only in the Retail book and
+//     only Retail takers can fill them, so: only a trade Paradex marks RPI fills them, and only when it goes
+//     THROUGH our price (strict: RPI orders are last in line at their price). Never a book cross: the Retail best
+//     price can cross our quote with no trade at all. Fee: QUOTE_RPI_FEE_BPS (0.5 bp assumed, unverified).
+//   - It ignores that our order would have changed what others did.
 
 let seq = 0;
 
 export class PaperOms {
   // onDone(order, endTime, how): an order leaves the book (PR #66, for the dashboard's order view).
   // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, onFill = null, onDone = null, now = () => Date.now() } = {}) {
-    Object.assign(this, { ackMs, cancelMs, makerFeeBps, onFill, onDone, now });
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, onFill = null, onDone = null, now = () => Date.now() } = {}) {
+    Object.assign(this, { ackMs, cancelMs, makerFeeBps, rpiFeeBps, onFill, onDone, now });
     this.orders = new Map();   // id -> { id, side, price, size, remaining, role, sentAt, liveAt, cancelAt, meta }
     this.position = 0;         // BTC, + long
     this.cash = 0;             // USD
@@ -73,11 +77,15 @@ export class PaperOms {
     this.sweep(t);
     let left = tr.sz;
     const side = String(tr.side).toUpperCase();
+    // PR #94: an RPI order meets only an RPI trade (a Retail taker), and only through its price.
+    const rpiTrade = tr.rpi === true || String(tr.kind ?? '').toUpperCase() === 'RPI';
+    const ok = (o) => (o.role === 'rpi' ? rpiTrade : true);
+    const strict = (o) => tr.strict || o.role === 'rpi';
     // Best price first: the highest bids for a taker sell, the lowest asks for a taker buy.
     const hit = [...this.orders.values()]
-      .filter((o) => t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt)
-        && ((side === 'SELL' && o.side === 'BUY' && (tr.strict ? tr.px < o.price : tr.px <= o.price))
-          || (side === 'BUY' && o.side === 'SELL' && (tr.strict ? tr.px > o.price : tr.px >= o.price))))
+      .filter((o) => t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt) && ok(o)
+        && ((side === 'SELL' && o.side === 'BUY' && (strict(o) ? tr.px < o.price : tr.px <= o.price))
+          || (side === 'BUY' && o.side === 'SELL' && (strict(o) ? tr.px > o.price : tr.px >= o.price))))
       .sort((a, b) => (side === 'SELL' ? b.price - a.price : a.price - b.price));
     const out = [];
     for (const o of hit) {
@@ -99,7 +107,7 @@ export class PaperOms {
     this.sweep(t);
     const out = [];
     for (const o of [...this.orders.values()]) {
-      if (t < o.liveAt || (o.cancelAt != null && t >= o.cancelAt)) continue;
+      if (o.role === 'rpi' || t < o.liveAt || (o.cancelAt != null && t >= o.cancelAt)) continue;   // PR #94: never an RPI order
       const crossed = o.side === 'BUY' ? ask <= o.price : bid >= o.price;
       if (!crossed) { o.clear = true; continue; }
       if (!o.clear) continue;   // never seen uncrossed since it went live
@@ -112,7 +120,7 @@ export class PaperOms {
 
   fill(o, q, t, how) {
     o.remaining -= q;
-    const fee = (q * o.price * this.makerFeeBps) / 10_000;
+    const fee = (q * o.price * (o.role === 'rpi' ? this.rpiFeeBps : this.makerFeeBps)) / 10_000;
     const sgn = o.side === 'BUY' ? 1 : -1;
     this.position = round8(this.position + sgn * q);
     this.cash -= sgn * q * o.price + fee;
@@ -120,6 +128,7 @@ export class PaperOms {
     const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee, how };
     this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
     this.counts.fills++; this.counts.volume += q * o.price;
+    if (o.role === 'rpi') { this.counts.rpiFills = (this.counts.rpiFills || 0) + 1; this.counts.rpiVolume = (this.counts.rpiVolume || 0) + q * o.price; }
     if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.counts.filledOrders++; this.done(o, t, 1); }
     return f;
   }

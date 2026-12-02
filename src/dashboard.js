@@ -15,6 +15,11 @@ import { FEEDS } from './health.js';
 
 export const H1_QUOTE_PREFIX = 'h1q:';   // paper quotes, one row a second, and paper fills, saved per minute
 export const H1_MIN_PREFIX = 'h1m:';     // one summary row per minute (long ranges)
+// PR #94: the "Pro + RPI" paper book is saved beside the main ("Pro only") one, under its own keys.
+export const H1_QUOTE_RPI_PREFIX = 'h1qr:';
+export const H1_MIN_RPI_PREFIX = 'h1mr:';
+export const BOOKS = ['pro', 'rpi'];
+export const bookPrefixes = (book) => (book === 'rpi' ? { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX } : { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX });
 export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run', 'exit', 'centre', 'entry'];   // run: when the paper book started (a deploy restarts it)
 // PR #77 (monitor): exit = the price of the resting exit (size-weighted if several), centre = our centre price,
 // entry = the open position's average entry. Rows saved before PR #77 have only the first six.
@@ -160,15 +165,15 @@ export function minuteSummary(m, snap, quotes) {
 
 // What the Observer saves for the dashboard at the end of a minute (added to the minute's other keys).
 // extra (PR #66): { orders, marks, act } for the tuning views.
-export function dashboardEntries(m, rows, qrows, fills, snapshotMs, { orders = [], marks = [], act = null } = {}) {
+export function dashboardEntries(m, rows, qrows, fills, snapshotMs, { orders = [], marks = [], act = null, prefixes = bookPrefixes('pro') } = {}) {
   const out = {};
   const busy = act && act.some((v) => v);
   const quotes = qrows.length || fills.length || orders.length || marks.length || busy ? { cols: QUOTE_COLS, rows: qrows, fills } : null;
   if (quotes && orders.length) quotes.orders = orders;
   if (quotes && marks.length) quotes.marks = marks;
   if (quotes && act) quotes.act = act;
-  if (quotes) out[key(H1_QUOTE_PREFIX, m)] = quotes;
-  if (rows.length || quotes) out[key(H1_MIN_PREFIX, m)] = minuteSummary(m, { cols: SNAPSHOT_COLS, everyMs: snapshotMs, rows }, quotes);
+  if (quotes) out[key(prefixes.q, m)] = quotes;
+  if (rows.length || quotes) out[key(prefixes.m, m)] = minuteSummary(m, { cols: SNAPSHOT_COLS, everyMs: snapshotMs, rows }, quotes);
   return out;
 }
 
@@ -224,7 +229,8 @@ export function chartStep(spanMs, askedStepMs = 0) {
 // Prices, paper quotes and paper fills from `from` to `to` (ms), thinned to one point per step (the last value
 // in each step). list(opts): the engine storage's list. live: the Observer's unsaved minute, or null:
 // { minute, cols, rows, qrows, fills }. Returns columns (arrays of equal length, null = no data) and fills.
-export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0, live = null }) {
+export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0, live = null, book = 'pro' }) {
+  const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
@@ -242,7 +248,7 @@ export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0,
   const m0 = from - (from % 60_000);
   if (fine) {
     const snaps = await list({ prefix: snapPrefix, start: key(snapPrefix, m0), end: key(snapPrefix, to + 1) });
-    const quotes = await list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, m0), end: key(H1_QUOTE_PREFIX, to + 1) });
+    const quotes = await list({ prefix: P.q, start: key(P.q, m0), end: key(P.q, to + 1) });
     const snapIn = (cols, rows) => {
       const ix = ['bid', 'ask', 'fair', 'perpUsd'].map((c) => (cols || []).indexOf(c));
       for (const r of rows || []) ix.forEach((i, j) => { if (i >= 0) put(r[0], j, r[i]); });
@@ -255,7 +261,7 @@ export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0,
       quoteIn({ rows: live.qrows, fills: live.fills });
     }
   } else {
-    const mins = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, m0), end: key(H1_MIN_PREFIX, to + 1) });
+    const mins = await list({ prefix: P.m, start: key(P.m, m0), end: key(P.m, to + 1) });
     for (const v of mins.values()) {
       const r = v.row;
       [1, 2, 3, 4, 7, 8].forEach((i, j) => put(r[0], j, r[i]));
@@ -282,7 +288,8 @@ export const TF_WINDOW = { '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 
 export const TZ_MS = 3_600_000;   // UTC+1 (Thierry, Malta)
 export const barStart = (t, bar, tzMs = TZ_MS) => Math.floor((t + tzMs) / bar) * bar - tzMs;
 
-export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null }) {
+export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null, book = 'pro' }) {
+  const P = bookPrefixes(book);
   const bar = TIMEFRAMES[tf];
   if (!bar) throw new Error(`timeframe must be one of ${Object.keys(TIMEFRAMES).join(', ')}`);
   to = Math.floor(Number(to));
@@ -291,9 +298,15 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
   from = barStart(from, bar, tzMs);
   // One minute earlier, for the first open.
-  const got = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, from - 60_000), end: key(H1_MIN_PREFIX, to + 1) });
+  const got = await list({ prefix: P.m, start: key(P.m, from - 60_000), end: key(P.m, to + 1) });
   const mins = [...got.values()];
-  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(H1_MIN_PREFIX, live.minute))) {
+  // PR #94: a book saved for less time than the window (Pro + RPI, from PR #94 on) takes its prices from the main
+  // book's minutes, so the candles go back as far as for Pro only (no quotes, position or fills before it started).
+  if (P.m !== H1_MIN_PREFIX) {
+    const main = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, from - 60_000), end: key(H1_MIN_PREFIX, to + 1) });
+    for (const [k, v] of main) if (!got.has(P.m + k.slice(H1_MIN_PREFIX.length))) mins.push({ row: v.row.map((x, i) => (i >= 7 && i <= 13 ? null : x)), fills: [] });
+  }
+  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(P.m, live.minute))) {
     mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length || live.fills?.length ? { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [] } : null));
   }
   mins.sort((a, b) => a.row[0] - b.row[0]);
@@ -345,7 +358,8 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
 // Every paper order on the chart: the orders alive at any time between from and to (at most 2 h), with
 // the paper fills. Saved orders come from h1q:, the minute not saved yet from live, the ones still
 // resting from resting (the paper book now). Returns { from, to, cols, orders, fills, fillCols, truncated }.
-export async function readOrders({ list, from, to, live = null, resting = [], now = Date.now(), maxRows = 30_000 }) {
+export async function readOrders({ list, from, to, live = null, resting = [], now = Date.now(), maxRows = 30_000, book = 'pro' }) {
+  const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > ORDERS_MAX_SPAN_MS) from = to - ORDERS_MAX_SPAN_MS;
@@ -356,7 +370,7 @@ export async function readOrders({ list, from, to, live = null, resting = [], no
   };
   // An order ends in the minute it is saved with; one placed before `from` can end after it, so read from `from`.
   const m0 = from - (from % 60_000);
-  const got = await list({ prefix: H1_QUOTE_PREFIX, start: key(H1_QUOTE_PREFIX, m0), end: key(H1_QUOTE_PREFIX, to + 60_000) });
+  const got = await list({ prefix: P.q, start: key(P.q, m0), end: key(P.q, to + 60_000) });
   for (const q of got.values()) take(q.orders, q.fills);
   if (live && live.minute != null) take(live.orders, live.fills);
   for (const o of resting || []) if (o.sentAt <= to) orders.push([o.sentAt, null, o.side === 'BUY' ? 1 : -1, o.price, o.size, Math.round((o.size - o.remaining) * 1e8) / 1e8, o.role === 'hang' ? 1 : 0, -1]);
@@ -374,13 +388,14 @@ export async function readOrders({ list, from, to, live = null, resting = [], no
 //   - position (low and high in each minute) against the limit;
 //   - fill quality: each fill's centre move 1 s and 10 s later (bp, + = in our favour);
 //   - activity per hour (UTC+1): fills, fast cancels, % of the time quoting, quoted spread (2 x the nearest half-width).
-export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg = null }) {
+export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg = null, book = 'pro' }) {
+  const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
-  const got = await list({ prefix: H1_MIN_PREFIX, start: key(H1_MIN_PREFIX, from - (from % 60_000)), end: key(H1_MIN_PREFIX, to + 1) });
+  const got = await list({ prefix: P.m, start: key(P.m, from - (from % 60_000)), end: key(P.m, to + 1) });
   const mins = [...got.values()];
-  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(H1_MIN_PREFIX, live.minute))) {
+  if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(P.m, live.minute))) {
     const q = { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [], marks: live.marks || [], act: live.act || null };
     mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, q));
   }

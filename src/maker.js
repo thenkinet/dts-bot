@@ -13,6 +13,9 @@
 // On every Binance price (fast cancel): if it moved QUOTE_FAST_CANCEL_BPS within QUOTE_FAST_WINDOW_MS,
 //   pull the side in the way at once (bids on a drop, asks on a rise) and keep it out for QUOTE_COOLDOWN_MS.
 //   Exits (hanging orders) stay unless QUOTE_HANG_FAST_CANCEL = "on": being lifted on one only closes a position.
+// PR #94, "Pro + RPI" (cfg.rpiShare > 0): step 5 also builds an RPI ladder in the Retail book (same centre, same
+//   rules, width from the Retail spread, never crossing the Retail best price) with QUOTE_RPI_SHARE of each side's
+//   volume; the Pro ladder keeps the rest. One position and one MAX_POSITION for both; exits and the martingale are Pro.
 // On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
 //   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
 //   from the centre, or with everything else when the gate closes.
@@ -42,6 +45,9 @@ export class Maker {
       // PR #75: position cycles (flat -> position -> flat) and the average lots per level on each side
       cycles: { n: 0, byExit: 0, sumMs: 0, maxMs: 0, exitSumMs: 0, recent: [] }, levelLots: { BUY: [], SELL: [] }, levelTicks: 0 };
     oms.onFill = (f) => this.onFill(f);
+    // PR #94: each ladder's share of the side volume (Pro only: all of it to Pro)
+    this.cfgPro = cfg.rpiShare > 0 ? { ...cfg, sideMax: cfg.sideMax * (1 - cfg.rpiShare) } : cfg;
+    this.cfgRpi = cfg.rpiShare > 0 ? { ...cfg, sideMax: cfg.sideMax * cfg.rpiShare } : null;
   }
 
   // ---- 1. The 100 ms loop -------------------------------------------------------------------------
@@ -91,9 +97,20 @@ export class Maker {
     this.martingale(t, c.price, w);
     const hanging = this.oms.resting().filter((o) => o.role === 'hang' || o.role === 'avg');
     const block = { BUY: t < this.block.BUY, SELL: t < this.block.SELL };
-    const book = quoteBook(this.cfg, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, flat, depthBps: w.depthBps,
-      noLossEntry: this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px * (1 - Math.sign(this.oms.position) * this.lastResort(t) / 10_000) : null,   // PR #93: walks with the last resort bestBid: m.apiBid, bestAsk: m.apiAsk,
-      position: this.oms.position, hanging, inflight: this.oms.inflight?.(t) || [], params, block });
+    const noLossEntry = this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px * (1 - Math.sign(this.oms.position) * this.lastResort(t) / 10_000) : null;   // PR #93: walks with the last resort
+    const inflightNow = this.oms.inflight?.(t) || [];
+    const book = quoteBook(this.cfgPro, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, flat, depthBps: w.depthBps,
+      noLossEntry, bestBid: m.apiBid, bestAsk: m.apiAsk,
+      position: this.oms.position, hanging, inflight: inflightNow, params, block });
+    // PR #94: the RPI ladder (Pro + RPI book only), against the Retail book. No fresh Retail book -> none.
+    let rbook = null, rw = null;
+    if (this.cfgRpi && m.retailBid > 0 && m.retailAsk > m.retailBid) {
+      const rs = ((m.retailAsk - m.retailBid) / ((m.retailAsk + m.retailBid) / 2)) * 10_000;
+      rw = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: rs, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position, flat });
+      rbook = quoteBook(this.cfgRpi, { centre: c.price, halfBps: rw.halfBps, halfBySide: rw.side, kappaMult, flat, depthBps: rw.depthBps,
+        noLossEntry, bestBid: m.retailBid, bestAsk: m.retailAsk, position: this.oms.position, hanging, inflight: inflightNow, params, block });
+      for (const o of rbook.orders) o.role = 'rpi';
+    }
 
     // ---- 3. Keep / cancel / place ----
     const ladder = this.oms.resting().filter((o) => o.role === 'ladder');
@@ -102,16 +119,23 @@ export class Maker {
     const d = diffOrders(ladder, book.orders, { tolBps: this.cfg.requoteTolBps, centre: c.price, t,
       minRestMs: restMs, maxBps: this.cfg.requoteMaxBps, floorBps: Math.max(this.cfg.absMinHalfBps, w.parts.vol) });
     for (const o of d.cancel) this.oms.cancel(o.id, t);
+    const places = [...d.place];
+    if (this.cfgRpi) {
+      const dr = diffOrders(this.oms.resting().filter((o) => o.role === 'rpi'), rbook ? rbook.orders : [], { tolBps: this.cfg.requoteTolBps, centre: c.price, t,
+        minRestMs: restMs, maxBps: this.cfg.requoteMaxBps, floorBps: Math.max(this.cfg.absMinHalfBps, rw ? rw.parts.vol : w.parts.vol) });
+      for (const o of dr.cancel) this.oms.cancel(o.id, t);
+      places.push(...dr.place);
+    }
     // Hard limit, checked on what can still fill: everything resting plus every order whose cancel has not
     // landed yet (including the ones just cancelled). A new order that does not fit waits for the next tick.
     const cap = { BUY: Math.min(this.cfg.sideMax * (params.sizeMult ?? 1), this.cfg.maxPosition - this.oms.position),
       SELL: Math.min(this.cfg.sideMax * (params.sizeMult ?? 1), this.cfg.maxPosition + this.oms.position) };
     const live = { BUY: 0, SELL: 0 };
     for (const o of [...this.oms.resting(), ...(this.oms.inflight?.(t) || [])]) live[o.side] += o.remaining;
-    for (const o of d.place.sort((a, b) => a.level - b.level)) {
+    for (const o of places.sort((a, b) => a.level - b.level)) {
       if (live[o.side] + o.size > cap[o.side] + 1e-12) { this.stats.deferred = (this.stats.deferred || 0) + 1; continue; }
       live[o.side] += o.size;
-      this.oms.place({ ...o, role: 'ladder' }, t);
+      this.oms.place({ ...o, role: o.role === 'rpi' ? 'rpi' : 'ladder' }, t);
     }
 
     const pos = Math.abs(this.oms.position);
@@ -130,7 +154,8 @@ export class Maker {
     this.stats.levelTicks++;
     for (const o of book.orders) { const a = this.stats.levelLots[o.side]; a[o.level] = (a[o.level] || 0) + o.size / this.cfg.lot; }
     this.last = { t, quoting: true, centre: c, width: w, lean: book.lean, modes: book.modes, kappas: book.kappas, params, block, flat, flatMs,
-      kept: d.keep.length, cancelled: d.cancel.length, placed: d.place.length };
+      kept: d.keep.length, cancelled: d.cancel.length, placed: d.place.length,
+      rpi: this.cfgRpi ? (rbook ? { width: rw, kappas: rbook.kappas, bid: m.retailBid, ask: m.retailAsk } : { off: 'no fresh Retail book' }) : null };
     return this.last;
   }
 
@@ -164,7 +189,7 @@ export class Maker {
     const fresh = t >= this.block[side];
     this.block[side] = t + this.cfg.cooldownMs;
     let n = 0;
-    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || o.role === 'avg' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, why); n++; }
+    for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || o.role === 'rpi' || o.role === 'avg' || this.cfg.hangFastCancel)) { this.oms.cancel(o.id, t, why); n++; }
     return { fresh, n };
   }
 
@@ -234,7 +259,7 @@ export class Maker {
     let live = 0;
     for (const o of [...this.oms.resting(), ...(this.oms.inflight?.(t) || [])]) if (o.side === side) live += o.remaining;
     if (live + size > cap + 1e-12) {
-      for (const o of this.oms.resting()) if (o.side === side && o.role === 'ladder') this.oms.cancel(o.id, t);
+      for (const o of this.oms.resting()) if (o.side === side && (o.role === 'ladder' || o.role === 'rpi')) this.oms.cancel(o.id, t);
       return;                             // placed on a later tick, once those cancels have landed
     }
     // PR #79: at the nearest quote's distance, but never further than the drawdown step (a wide, volatile moment
@@ -387,6 +412,7 @@ export function marketFromFeed(obs) {
       const rb = fresh(f.lobRetail.receivedAt, 5000) ? f.lobRetail.best() : null;
       const rv = rb ? f.lobRetail.vamp({ depthUsd: f.depthUsd }) : null;
       return {
+        retailBid: rb?.bid > 0 ? rb.bid : null, retailAsk: rb?.ask > 0 ? rb.ask : null,   // PR #94: where RPI orders rest
         reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null,
         apiSpreadBps: spreadBps(bid && ask ? { bid, ask } : null),
         retailMid: rb?.bid > 0 && rb?.ask > 0 ? (rb.bid + rb.ask) / 2 : null, retailVamp: rv?.fair ?? null,
@@ -396,8 +422,9 @@ export function marketFromFeed(obs) {
 }
 
 // Wire a Maker to the live Observer: the 100 ms tick, every Binance price (fast cancel) and every Paradex
-// trade (paper fills). Returns a function that unhooks it.
-export function attachMaker(obs, maker) {
+// trade (paper fills). Returns a function that unhooks it. sink (PR #94): where its quotes, fills and orders are
+// recorded for the dashboard: the Observer itself (Pro only) or one of its extra books (obs.addBook, Pro + RPI).
+export function attachMaker(obs, maker, sink = obs) {
   const ref = (at) => { const r = obs.feed.reference(at); if (r) maker.onReference(at, r.price); };
   const trade = (tr) => maker.oms.onTrade(tr);
   obs.feed.refListeners.add(ref);
@@ -416,24 +443,24 @@ export function attachMaker(obs, maker) {
     while (pending.length && t >= pending[0].at + 10_000) {
       const f = pending.shift();
       if (f.c1 === undefined) f.c1 = c;
-      obs.recordMark?.(markRow(f, f.c1, c));
+      sink.recordMark?.(markRow(f, f.c1, c));
     }
     for (const f of pending) if (f.c1 === undefined && t >= f.at + 1000) f.c1 = c;
   };
-  obs.onTick = (t) => { maker.tick(t); markouts(t); };
+  sink.onTick = (t) => { maker.tick(t); markouts(t); };
   const onFill = maker.oms.onFill;
   maker.oms.onFill = (f) => {
     onFill?.(f);
     const c = maker.last?.quoting ? maker.last.centre.price : null;
-    obs.recordFill?.(fillRow(f, c));
+    sink.recordFill?.(fillRow(f, c));
     pending.push({ at: f.at, side: f.side, price: f.price, size: f.size });
   };
   const onDone = maker.oms.onDone;
-  maker.oms.onDone = (o, end, how) => { onDone?.(o, end, how); obs.recordOrder?.(orderRow(o, end, how)); };
-  obs.quoteRow = (t) => quoteRow(maker, t);
+  maker.oms.onDone = (o, end, how) => { onDone?.(o, end, how); sink.recordOrder?.(orderRow(o, end, how)); };
+  sink.quoteRow = (t) => quoteRow(maker, t);
   // Activity counts since the last saved minute (ACT_COLS); peek = do not start a new minute.
   let prev = ACT_COLS.map(() => 0);
-  obs.actRow = (peek = false) => {
+  sink.actRow = (peek = false) => {
     const s = maker.stats, c = maker.oms.counts;
     const cur = [s.ticks, s.quoting, s.fastCancels, c.placed, c.cancelled, c.fills, s.halfSum, s.halfN];
     const d = cur.map((v, i) => Math.round(((v || 0) - prev[i]) * 1000) / 1000);
@@ -442,7 +469,7 @@ export function attachMaker(obs, maker) {
   };
   return () => {
     obs.feed.refListeners.delete(ref); obs.feed.tradeListeners.delete(trade);
-    obs.onTick = null; obs.quoteRow = null; obs.actRow = null; maker.oms.onFill = onFill; maker.oms.onDone = onDone;
+    sink.onTick = null; sink.quoteRow = null; sink.actRow = null; maker.oms.onFill = onFill; maker.oms.onDone = onDone;
   };
 }
 
@@ -462,6 +489,16 @@ export function trackSummary(mk) {
 }
 const dur = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${(ms / 60_000).toFixed(1)} min` : `${(ms / 3_600_000).toFixed(1)} h`);
 
+// PR #94: the two paper books side by side (Pro only, Pro + RPI), for the top of /quotes. Null when only one runs.
+export function describeBooks(pro, rpi) {
+  if (!pro || !rpi) return null;
+  const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
+  const row = (label, st) => `${label.padEnd(11)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(6)}${String(st.counts.rpiFills || 0).padStart(5)}${n(st.position, 4).padStart(9)}${n(st.maxDrawdown, 2).padStart(7)}`;
+  return ['Paper books side by side (since the last restart)', `${'book'.padEnd(11)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
+    row('Pro only', pro), row('Pro + RPI', rpi),
+    `RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp assumed, unverified).`].join('\n');
+}
+
 export function describeMaker(st) {
   if (!st) return 'Quoting is off (QUOTING is not "shadow" in wrangler.toml).';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
@@ -479,17 +516,19 @@ export function describeMaker(st) {
     if (L.kappas) lines.push(`  κ bids ${n(L.kappas.BUY)}, asks ${n(L.kappas.SELL)} (high = bunched near the centre; the side that reduces the position is higher)`);
     if (st.cfg?.fillTargetPerH > 0) lines.push(`Fill rate ${n(st.fillsPerH)}/h vs target ${n(st.cfg.fillTargetPerH)}/h -> ${st.cfg.adapt === 'width' ? `width x${n(st.fillMult, 2)} (below 1 = tighter)` : `κ x${n(1 / (st.fillMult * st.fillMult), 2)} (above 1 = bunched nearer)${st.cfg.adapt === 'both' ? `, width x${n(st.fillMult, 2)}` : ''}`}`);
     if (st.cfg?.restAdapt && L.restMs != null) lines.push(`Rest: each quote stays at least ${Math.round(L.restMs / 1000)} s (adaptive ${Math.round(st.cfg.restMinMs / 1000)}-${Math.round(st.cfg.restMaxMs / 1000)} s: fewer fills -> longer, more -> shorter)`);
+    if (L.rpi) lines.push(L.rpi.off ? `RPI ladder: none now (${L.rpi.off})` : `RPI ladder (Retail book ${n(L.rpi.bid, 1)} / ${n(L.rpi.ask, 1)}): nearest bids ${n(L.rpi.width.side.BUY)} bp, asks ${n(L.rpi.width.side.SELL)} bp, κ ${n(L.rpi.kappas.BUY)} / ${n(L.rpi.kappas.SELL)}`);
     if (L.block.BUY || L.block.SELL) lines.push(`Fast cancel: ${[L.block.BUY && 'bids', L.block.SELL && 'asks'].filter(Boolean).join(' and ')} pulled for now`);
   }
   lines.push('', 'Would rest now (price, size BTC, bp from centre):');
   const c = L?.centre?.price;
   if (!st.resting.length) lines.push('  (nothing)');
-  for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : o.role === 'avg' ? '  averaging (martingale)' : ''}`);
+  for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${String(o.remaining).padEnd(7)} ${c ? n(((o.price - c) / c) * 10_000).padStart(6) : ''}${o.role === 'hang' ? '  exit' : o.role === 'avg' ? '  averaging (martingale)' : o.role === 'rpi' ? '  RPI' : ''}`);
   lines.push('', 'Since start (paper):');
   lines.push(`  quoting ${pct(s.quoting, s.ticks)} of the time, on defaults ${pct(s.onDefaults, s.quoting)}, avg nearest ${n(st.avgHalfBps)} bp, avg κ ${n(st.avgKappa)}, avg fill-rate factor x${n(st.avgFillMult, 2)}`);
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
   if (top) lines.push(`  blocked by: ${top}`);
   lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);
+  if (st.cfg?.rpiShare > 0) lines.push(`  RPI fills ${st.counts.rpiFills || 0} ($${n(st.counts.rpiVolume || 0, 0)}), only on RPI trades through our price, fee ${st.cfg.rpiFeeBps} bp (assumed, unverified)`);
   lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}, moved closer or resized ${s.hangsMoved || 0}`);
   const T = st.track;
   if (T) {

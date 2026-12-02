@@ -101,6 +101,9 @@ QUOTE_NO_LOSS_CLOSE = "on"       # PR #79 (Thierry): never close at a loss: exit
 QUOTE_LAST_RESORT_S = "1800"     # PR #93 (Thierry): ...except as a last resort: 30 min after the martingale was tried (or had no room) and the position is still open,
 QUOTE_LAST_RESORT_BPS_PER_MIN = "0.5" # ...the exit walks down from breakeven 0.5 bp a minute (30 bp an hour), no cap, until it fills (always passive). QUOTE_LAST_RESORT_S 0 = never
 QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fewer fills picked off by fast traders)
+QUOTE_RPI_BOOK = "on"            # PR #94 (Thierry): a 2nd paper book side by side, "Pro + RPI" (dashboard switch, /quotes rpi, /replay row). "off" = Pro only
+QUOTE_RPI_SHARE = "0.5"          # ...half of each side's volume rests as RPI orders in the Retail book (Retail takers only), half on Pro; one MAX_POSITION
+QUOTE_RPI_FEE_BPS = "0.5"        # ...RPI maker fee ASSUMED 0.5 bp (unverified: Paradex has not answered yet)
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
 LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses

@@ -37,7 +37,7 @@ import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
 import { egressProbe, describeEgress } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
-import { Maker, marketFromFeed, attachMaker, describeMaker } from './maker.js';
+import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
@@ -45,7 +45,7 @@ import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
-import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX } from './dashboard.js';
+import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 
 // ---------- small helpers ----------
@@ -156,7 +156,7 @@ export class Engine extends DurableObject {
   // memory. The minute alarm restarts it after a deploy or an eviction. It never trades.
   ensureFeed() {
     const cfg = h1Config(this.env);
-    if (!cfg.on) { this._h1?.stop(); this._h1 = null; this._maker = null; return null; }
+    if (!cfg.on) { this._h1?.stop(); this._h1 = null; this._maker = null; this._makerRpi = null; return null; }
     if (this._h1) return this._h1;
     const st = this.ctx.storage, env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
@@ -177,7 +177,7 @@ export class Engine extends DurableObject {
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
         await st.put(entries);
-        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX]) {
+        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX]) {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
@@ -190,7 +190,16 @@ export class Engine extends DurableObject {
       this._maker = new Maker(qc, { market: marketFromFeed(this._h1), oms: new PaperOms({ makerFeeBps: qc.makerFeeBps }),
         log: (e) => console.log(JSON.stringify(e)) });
       attachMaker(this._h1, this._maker);
-    } else this._maker = null;
+      // PR #94 (Thierry): a second paper book side by side, "Pro + RPI" (the same quoting plus RPI orders in the
+      // Retail book, filled only by RPI trades through their price). Its own position and PnL; paper only, like the
+      // first. QUOTE_RPI_BOOK = "off" drops it.
+      if (env.QUOTE_RPI_BOOK !== 'off') {
+        const rc = quoteConfig({ ...env, QUOTE_RPI: 'on' });
+        this._makerRpi = new Maker(rc, { market: marketFromFeed(this._h1), oms: new PaperOms({ makerFeeBps: rc.makerFeeBps, rpiFeeBps: rc.rpiFeeBps }),
+          log: (e) => console.log(JSON.stringify({ ...e, book: 'rpi' })) });
+        attachMaker(this._h1, this._makerRpi, this._h1.addBook('rpi'));
+      } else this._makerRpi = null;
+    } else { this._maker = null; this._makerRpi = null; }
     return this._h1;
   }
 
@@ -347,9 +356,12 @@ export class Engine extends DurableObject {
     if (url.pathname === '/quotes') {
       // Step 2 in shadow (paper orders only): what the bot would quote now. ?json=1 for the raw numbers.
       this.ensureFeed();
-      const st = this._maker ? this._maker.status() : null;
+      // PR #94: ?book=rpi = the "Pro + RPI" paper book. The text starts with both books side by side.
+      const rpi = url.searchParams.get('book') === 'rpi';
+      const st = (rpi ? this._makerRpi : this._maker)?.status() ?? null;
       if (url.searchParams.get('json')) return Response.json(st);
-      return new Response(describeMaker(st), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const head = describeBooks(this._maker?.status() ?? null, this._makerRpi?.status() ?? null);
+      return new Response(`${head ? `${head}\n\nDetail: ${rpi ? 'Pro + RPI' : 'Pro only'} (/quotes ${rpi ? '' : 'rpi '}for the other)\n` : ''}${describeMaker(st)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
     // through the Worker's /app/ws, which checks the sign-in ticket first.
@@ -360,8 +372,11 @@ export class Engine extends DurableObject {
       const [client, server] = Object.values(pair);
       server.accept();
       server.addEventListener('message', () => {});   // the page sends nothing that matters
-      this._push ||= new LivePush(() => ({ obs: this._h1, maker: this._maker }));
-      this._push.add(server);
+      // PR #94: one push per paper book (?book=rpi = Pro + RPI)
+      const book = url.searchParams.get('book') === 'rpi' ? 'rpi' : 'pro';
+      this._pushes ||= {};
+      this._pushes[book] ||= new LivePush(() => ({ obs: this._h1, maker: book === 'rpi' ? this._makerRpi : this._maker, rec: book === 'rpi' ? this._h1?.book('rpi') : this._h1 }));
+      this._pushes[book].add(server);
       return new Response(null, { status: 101, webSocket: client });
     }
     // Dashboard (PR #63), read-only: prices, paper quotes and fills between two times, and the side panel.
@@ -373,22 +388,28 @@ export class Engine extends DurableObject {
       try {
         // PR #66: ?view=orders = every paper order between from and to (at most 2 h); ?view=perf = the tuning screen.
         const view = url.searchParams.get('view');
-        const cfg = this._maker ? { maxPosition: this._maker.cfg.maxPosition, lot: this._maker.cfg.lot } : null;
+        // PR #94: ?book=rpi = the "Pro + RPI" paper book; otherwise "Pro only" (the main one)
+        const book = url.searchParams.get('book') === 'rpi' ? 'rpi' : 'pro';
+        const mk = book === 'rpi' ? this._makerRpi : this._maker;
+        const rec = h ? h.book(book) : null;
+        const live = rec ? rec.unsaved() : null;
+        const cfg = mk ? { maxPosition: mk.cfg.maxPosition, lot: mk.cfg.lot } : null;
+        const panel = async () => ({ ...livePanel(h, mk, now, await this.riskPanel()), book, books: { rpi: Boolean(this._makerRpi) } });
         if (view === 'orders') {
-          const o = await readOrders({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, resting: this._maker ? this._maker.oms.resting() : [], now });
+          const o = await readOrders({ list: (x) => st.list(x), from, to, live, resting: mk ? mk.oms.resting() : [], now, book });
           return Response.json({ ...o, lot: cfg?.lot ?? null });
         }
         if (view === 'perf') {
-          const p = await readPerf({ list: (x) => st.list(x), from, to, live: h ? h.unsaved() : null, cfg });
-          return Response.json({ ...p, live: livePanel(h, this._maker, now, await this.riskPanel()) });
+          const p = await readPerf({ list: (x) => st.list(x), from, to, live, cfg, book });
+          return Response.json({ ...p, live: await panel() });
         }
         // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
         if (url.searchParams.get('tf')) {
-          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live: h ? h.unsaved() : null });
-          return Response.json({ ...bars, live: livePanel(h, this._maker, now, await this.riskPanel()) });
+          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live, book });
+          return Response.json({ ...bars, live: await panel() });
         }
-        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live: h ? h.unsaved() : null });
-        return Response.json({ ...chart, live: livePanel(h, this._maker, now, await this.riskPanel()) });
+        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live, book });
+        return Response.json({ ...chart, live: await panel() });
       } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());
@@ -445,7 +466,7 @@ export class Engine extends DurableObject {
       }
       if (!retiredAt) {
         console.log(JSON.stringify({ event: 'engine.retired', id: this.ctx.id.toString() }));
-        const keep = (k) => [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX].some((p) => k.startsWith(p));
+        const keep = (k) => [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX].some((p) => k.startsWith(p));
         const drop = [...(await st.list()).keys()].filter((k) => !keep(k));
         for (let i = 0; i < drop.length; i += 128) await st.delete(drop.slice(i, i + 128));
         await st.put('retiredAt', Date.now());
@@ -1231,13 +1252,13 @@ export default {
     if (url.pathname === '/app/ws') {
       if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
       if (!(await checkTicket(env.TELEGRAM_BOT_TOKEN, url.searchParams.get('ticket'), { allowedIds: allowedUsers(env) }))) return new Response('forbidden', { status: 403 });
-      return engine(env).fetch('https://engine/live', { headers: { upgrade: 'websocket' } });
+      return engine(env).fetch(`https://engine/live${url.searchParams.get('book') === 'rpi' ? '?book=rpi' : ''}`, { headers: { upgrade: 'websocket' } });
     }
     if (url.pathname === '/app/data') {
       const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
       if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
       const q = new URLSearchParams();
-      for (const k of ['from', 'to', 'step', 'tf', 'view']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+      for (const k of ['from', 'to', 'step', 'tf', 'view', 'book']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       // PR #66: the page asks every second; it reads the pause flag on every 10th ask only (lite=1 the others),
       // and the order view does not need it.
       const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders';
@@ -1337,7 +1358,8 @@ export default {
         }
         if (cmd === '/quotes') {
           // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).
-          const text = (await (await engine(env).fetch('https://engine/quotes')).text()).slice(0, 3500);
+          const rpi = /\brpi\b/i.test(msg.text || '');   // PR #94: /quotes rpi = the Pro + RPI book
+          const text = (await (await engine(env).fetch(`https://engine/quotes${rpi ? '?book=rpi' : ''}`)).text()).slice(0, 3500);
           await telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
         }
         if (cmd === '/status') {
