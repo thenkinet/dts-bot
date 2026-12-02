@@ -667,7 +667,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     (M.hits || []).forEach(function (f) {
       var x = c.a.timeScale().timeToCoordinate(toChart(barStart(f[0], M.bar))), y = c.candles.priceToCoordinate(f[2]);
       if (x == null || y == null || x > right) return;
-      g.strokeStyle = f[1] > 0 ? C('sell') : C('buy'); g.lineWidth = 2.5; g.lineCap = 'round';   // PR #89: by position (a buy exit closes a short: red)
+      g.strokeStyle = f[1] > 0 ? C('sell') : C('buy'); g.lineWidth = 2.5; g.lineCap = 'round';   // PR #90: by position (a buy exit closes a short: red)
       var r = 6; g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x - r, y + r); g.lineTo(x + r, y - r); g.stroke();
     });
   }
@@ -681,13 +681,13 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       var q = d.xpos && d.xpos[i] != null ? d.xpos[i] : d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
       var mid = d.xpx && d.xpx[i] != null ? d.xpx[i] : d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
       var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit (long), +1 = buy exit (short)
-      // PR #89 (Thierry): signed by the position: (exit - price) / price, so a long sits above 0 (blue) and a short below (red)
+      // PR #90 (Thierry): signed by the position: (exit - price) / price, so a long sits above 0 (blue) and a short below (red)
       var gap = side && mid ? ((x - mid) / mid) * 100 : null;
       var e = d.entry && q ? d.entry[i] : null;
       return { open: !!(d.pos && d.pos[i]), t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e };
   }
   function monRows(d) { var out = []; for (var i = 0; i < d.t.length; i++) out.push(monRow(d, i)); return out; }
-  var exitPt = function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('buy') : C('sell') }; };   // PR #89 (Thierry): by position: long blue, short red
+  var exitPt = function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('buy') : C('sell') }; };   // PR #90 (Thierry): by position: long blue, short red
   var gapPt = function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: r.side < 0 ? C('buy') : C('sell') }; };   // side -1 = long: blue
   var entryPt = function (r) { return r.entry == null ? { time: r.t } : { time: r.t, value: r.entry }; };
   // PR #82: the live push moves the last bar of the Monitor too (4 times a second), not only the 5 s poll.
