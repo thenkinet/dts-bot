@@ -48,6 +48,7 @@ h3{font-size:14px;margin:14px 0 4px}
 .hist{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .hist svg{width:100%;height:150px;display:block}
 .hist .cap{font-size:12px;color:var(--muted)}
+svg.curve{width:100%;height:190px;display:block;margin-bottom:6px}
 table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
 th,td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--grid);white-space:nowrap}
 th:first-child,td:first-child{text-align:left}
@@ -119,9 +120,19 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       <span><i class="sw" style="border-color:var(--s3)"></i>fees</span>
     </div>
     <div class="small" id="pnlChart"></div>
+    <h3>Fill quality over time, bp</h3>
+    <p class="sub" id="fqcap"></p>
+    <div class="small" id="fqChart"><div class="empty" id="fqnote"></div></div>
     <h3>Position, BTC</h3>
     <div class="small" id="posChart"></div>
-    <h3>Fill quality, bp</h3>
+    <h3>Fill quality, bp: the markout curve</h3>
+    <div class="legend">
+      <span><i class="sw" style="border-color:var(--text);border-top-width:3px"></i>all fills</span>
+      <span><i class="sw" style="border-color:var(--buy)"></i>buys</span>
+      <span><i class="sw dash" style="border-color:var(--sell)"></i>sells</span>
+    </div>
+    <svg id="curve" class="curve"></svg>
+    <div class="tblwrap"><table id="curveTbl"></table></div>
     <div class="hist"><div><div class="cap" id="h1cap"></div><svg id="h1"></svg></div><div><div class="cap" id="h10cap"></div><svg id="h10"></svg></div></div>
     <h3>Per hour</h3>
     <div class="tblwrap"><table id="acts"></table></div>
@@ -141,7 +152,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Monitor</h3>
     <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit, coloured by the position: blue = we are long, red = we are short. × = an exit hit, at its price inside its bar (same colours: blue = a long closed, red = a short closed). On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Big dots at the right edge = the paper orders resting NOW, updated 4 times a second: one appears when an order is placed and goes when it is cancelled or filled (small, medium, large = its size; hollow = the exit). The % chart below: how far the exit is from the Pro best price that would hit it (a long's exit from the best bid, a short's from the best ask; 4 updates a second), signed by the position: long = blue, above 0; short = red, below 0. The further from 0, the further the exit; crossing 0 = the exit is reached. Flat = a grey line at 0, going on to the right in real time. Dashed on the % chart = the martingale's triggers, coloured by the position: the level = the % where the price is 15 bp against the average entry (about 0.21% for an exit at entry + 6 bp; 30 bp for a 2nd level), so the scale always shows it; the vertical line = when the position has been open 30 min (it then fires only if the price is against the entry). Until then a note says how many minutes are left. Whichever comes first starts the martingale (at most one try every 2 min). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
     <h3>Stats</h3>
-    <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
+    <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b> (the markout, how market makers judge their fills): for each fill, the gap in bp between our fill price and the fair price a moment later, + = good for us. Fair price = our centre at the fill, moved with the Binance perp (the same reference in /replay and in both books). "fill" = the spread captured at the fill; then 1 s, 5 s, 10 s, 30 s, 1 min, 5 min later. A healthy curve starts above 0 and stays there; a curve that falls below 0 means fast traders pick us off. <b>Fill quality over time</b>: the 1 min markout, average of the last 20 fills (blue above 0, red below). PnL can rise from luck or volume while this line falls: judge a change by this line and the curve at 30 s to 1 min, not by PnL alone. Each fill is measured 5 min after it, so the newest fills appear 5 min late, and a restart drops the fills still being measured. The table splits buys and sells, and in the Pro + RPI book Pro orders and RPI orders. Histograms: the 1 s and 1 min markouts, one bar per bp (fills before PR #99 used our centre price at 1 s). <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 1 min markout, PnL and the largest position (newest 24 hours of the window).</p>
     <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
     <p><b>Quoting now</b>: width = bp from our centre to the nearest level each side; κ = concentration (high = bunched near the centre); skew +1 = buy side favoured, −1 = sell side; fill rate vs its target moves κ and the width. <b>Since the engine restarted</b>: these counters restart with each deploy (orders placed and how they ended, positions closed and how long they stayed open, average lots per level vs the beta profile when flat).</p>
     <p>History: 7 days are kept. Paper orders and the Stats numbers are recorded from PR #66 on.</p>
@@ -551,9 +562,12 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     });
   }
   function makeTuneCharts() {
-    var a = small($('pnlChart')), b = small($('posChart'));
+    var a = small($('pnlChart')), b = small($('posChart')), q = small($('fqChart'));
     var l = function (c, color, w, title) { return c.addLineSeries({ color: color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, title: title, crosshairMarkerVisible: true, priceFormat: { type: 'price', precision: 3, minMove: 0.001 } }); };
-    T.charts = { pnl: a, pos: b,
+    T.charts = { pnl: a, pos: b, fq: q,
+      // PR #99: blue above 0 (fills that kept money), red below (picked off); never green
+      quality: q.addBaselineSeries({ baseValue: { type: 'price', price: 0 }, topLineColor: C('buy'), bottomLineColor: C('sell'), topFillColor1: 'rgba(0,0,0,0)', topFillColor2: 'rgba(0,0,0,0)',
+        bottomFillColor1: 'rgba(0,0,0,0)', bottomFillColor2: 'rgba(0,0,0,0)', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '1 min', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }),
       total: l(a, C('text'), 3, 'total'), spread: l(a, C('s1'), 2, 'spread'), inventory: l(a, C('s2'), 2, 'inventory'), fees: l(a, C('s3'), 2, 'fees'),
       position: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, title: 'BTC', priceFormat: { type: 'price', precision: 5, minMove: 0.00001 } }) };
   }
@@ -585,15 +599,52 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     (c.lines || []).forEach(function (l) { c.position.removePriceLine(l); });
     c.lines = d.limit ? [d.limit, -d.limit].map(function (v) { return c.position.createPriceLine({ price: v, color: C('bad'), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'limit' }); }) : [];
     c.position.applyOptions({ autoscaleInfoProvider: d.limit ? function (orig) { var r = orig(); var m = Math.max(d.limit * 1.15, r ? Math.max(Math.abs(r.priceRange.minValue), Math.abs(r.priceRange.maxValue)) : 0); return { priceRange: { minValue: -m, maxValue: m } }; } : undefined });
-    c.pnl.timeScale().fitContent(); c.pos.timeScale().fitContent();
+    var Q = d.quality || { t: [], q: [] };
+    c.quality.setData(series(Q.t, Q.q));
+    $('fqnote').textContent = Q.t.length ? '' : 'No fill with its 1 min markout in this window yet (each fill is measured 5 min after it).';
+    $('fqcap').textContent = '1 min markout: the gap between our fill price and the fair price 1 min later, average of the last ' + (Q.n || 20) + ' fills. Above 0 (blue) = fills kept money, below 0 (red) = picked off. It can fall while PnL rises: that is the warning.';
+    c.pnl.timeScale().fitContent(); c.pos.timeScale().fitContent(); c.fq.timeScale().fitContent();
+    drawCurve(d.curve);
     hist('h1', 'h1cap', d.marks.map(function (m) { return m[4]; }).filter(function (v) { return v != null; }), 'After 1 s');
-    hist('h10', 'h10cap', d.marks.map(function (m) { return m[5]; }).filter(function (v) { return v != null; }), 'After 10 s');
-    var rows = ['<tr><th>Hour</th><th>Fills</th><th>Fast cx</th><th>Quoting</th><th>Spread bp</th><th>10 s bp</th><th>PnL $</th><th>Max pos</th></tr>'];
+    hist('h10', 'h10cap', d.marks.filter(function (m) { return m.length >= 12; }).map(function (m) { return m[9]; }).filter(function (v) { return v != null; }), 'After 1 min');
+    var rows = ['<tr><th>Hour</th><th>Fills</th><th>Fast cx</th><th>Quoting</th><th>Spread bp</th><th>1 min bp</th><th>PnL $</th><th>Max pos</th></tr>'];
     d.activity.filter(function (h) { return h.quotingPct != null || h.fills; }).slice(-24).reverse().forEach(function (h) {   // newest 24 hours
-      rows.push('<tr><td>' + fmt(h.t) + '</td><td>' + h.fills + '</td><td>' + h.fastCancels + '</td><td>' + (h.quotingPct == null ? '–' : h.quotingPct + '%') + '</td><td>' + (h.spreadBps == null ? '–' : n(h.spreadBps, 1)) + '</td><td>' + (h.m10 == null ? '–' : sgn(h.m10, 1)) + '</td><td>' + sgn(h.pnl, 3) + '</td><td>' + n(h.maxAbs, 5) + '</td></tr>');
+      rows.push('<tr><td>' + fmt(h.t) + '</td><td>' + h.fills + '</td><td>' + h.fastCancels + '</td><td>' + (h.quotingPct == null ? '–' : h.quotingPct + '%') + '</td><td>' + (h.spreadBps == null ? '–' : n(h.spreadBps, 1)) + '</td><td>' + (h.m60 == null ? '–' : sgn(h.m60, 1)) + '</td><td>' + sgn(h.pnl, 3) + '</td><td>' + n(h.maxAbs, 5) + '</td></tr>');
     });
     if (rows.length === 1) rows.push('<tr><td colspan="8">Nothing recorded in this window yet.</td></tr>');
     $('acts').innerHTML = rows.join('');
+  }
+  // PR #99: the markout curve, average bp at the fill, 1 s ... 5 min (x spaced evenly, labelled), and its table.
+  function drawCurve(K) {
+    var svg = $('curve'), W = Math.max(300, Math.round(svg.clientWidth || 600)), H = 190, L = 34, R = 16, top = 10, bot = 22;
+    if (!K || !K.s) { svg.innerHTML = ''; $('curveTbl').innerHTML = ''; return; }
+    var lab = function (h) { return h === 0 ? 'fill' : h < 60 ? h + ' s' : (h / 60) + ' min'; };
+    var lines = [['all', C('text'), 3, ''], ['BUY', C('buy'), 2, ''], ['SELL', C('sell'), 2, '5 4']];
+    var vals = [0];
+    lines.forEach(function (l) { (K[l[0]].bp || []).forEach(function (v) { if (v != null) vals.push(v); }); });
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), pad = Math.max(0.5, (hi - lo) * 0.1);
+    lo -= pad; hi += pad;
+    var x = function (i) { return L + (W - L - R) * i / (K.s.length - 1); }, y = function (v) { return top + (H - top - bot) * (hi - v) / (hi - lo); };
+    var g = ['<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + C('muted') + '" stroke-dasharray="3 3"/>'];
+    K.s.forEach(function (h, i) { g.push('<text x="' + x(i) + '" y="' + (H - 6) + '" font-size="11" fill="' + C('muted') + '" text-anchor="middle">' + lab(h) + '</text>'); });
+    [lo + pad, 0, hi - pad].filter(function (v, i, a) { return i === 1 || Math.abs(v) > (hi - lo) * 0.08; }).forEach(function (v) { g.push('<text x="' + (L - 4) + '" y="' + (y(v) + 4) + '" font-size="11" fill="' + C('muted') + '" text-anchor="end">' + v.toFixed(1) + '</text>'); });
+    lines.forEach(function (l) {
+      var G = K[l[0]]; if (!G || !G.n) return;
+      var pts = []; G.bp.forEach(function (v, i) { if (v != null) pts.push(x(i).toFixed(1) + ',' + y(v).toFixed(1)); });
+      g.push('<polyline fill="none" stroke="' + l[1] + '" stroke-width="' + l[2] + '"' + (l[3] ? ' stroke-dasharray="' + l[3] + '"' : '') + ' points="' + pts.join(' ') + '"/>');
+      G.bp.forEach(function (v, i) { if (v != null) g.push('<circle cx="' + x(i) + '" cy="' + y(v) + '" r="3" fill="' + l[1] + '"><title>' + lab(K.s[i]) + ': ' + sgn(v, 2) + ' bp (' + G.n + ' fills)</title></circle>'); });
+    });
+    if (!K.all.n) g.push('<text x="' + (W / 2) + '" y="' + (H / 2) + '" font-size="13" fill="' + C('muted') + '" text-anchor="middle">No fill measured in this window yet (each fill is measured 5 min after it)</text>');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.innerHTML = g.join('');
+    var rows = ['<tr><th>Fills</th><th>n</th>' + K.s.map(function (h) { return '<th>' + lab(h) + '</th>'; }).join('') + '<th>% good 1 min</th></tr>'];
+    var i60 = K.s.indexOf(60);
+    [['all', 'All'], ['BUY', 'Buys'], ['SELL', 'Sells'], ['pro', 'Pro orders'], ['rpi', 'RPI orders']].forEach(function (r) {
+      var G = K[r[0]];
+      if (!G || (!G.n && r[0] !== 'all') || (r[0] === 'pro' && !K.rpi.n)) return;   // Pro / RPI split only in the Pro + RPI book
+      rows.push('<tr><td>' + r[1] + '</td><td>' + G.n + '</td>' + G.bp.map(function (v) { return '<td class="' + (v == null ? '' : v >= 0 ? 'ok' : 'bad') + '">' + sgn(v, 2) + '</td>'; }).join('') + '<td>' + (G.good[i60] == null ? '–' : G.good[i60] + '%') + '</td></tr>');
+    });
+    $('curveTbl').innerHTML = rows.join('');
   }
   // PR #80: the Stats numbers use the same window as the charts (the timeframe buttons and ◀ ▶), and feed the top numbers.
   function loadPerf() {

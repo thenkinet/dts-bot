@@ -40,7 +40,7 @@ import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TE
 import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
-import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
+import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents, chunkText } from './replay-quotes.js';
 import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
@@ -332,10 +332,10 @@ export class Engine extends DurableObject {
       const started = Date.now();
       const job = isFlow
         ? flowStored({ readMinutes, from, to, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents, pause })
-          .then((out) => telegram(env, `<pre>${esc(`${describeFlow(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'))
+          .then((out) => telegramPre(env, `${describeFlow(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`))
         : isReplay
         ? replayStored({ readMinutes, from, to, variants: replayVariants(env), pause })
-          .then((out) => telegram(env, `<pre>${esc(`${describeReplay(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'))
+          .then((out) => telegramPre(env, `${describeReplay(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`))
         : (async () => {
           const sent = [];
           for (const kind of ['rows', 'trades']) {
@@ -914,6 +914,14 @@ async function telegramFile(env, name, bytes, caption, chatId = env.TELEGRAM_CHA
   fd.append('document', new Blob([bytes], { type: 'application/gzip' }), name);
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd });
   return r.ok;
+}
+
+// PR #99: a long fixed-width text (/replay, /flow) as one or more <pre> messages, each under Telegram's 4,096 limit.
+async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
+  const parts = chunkText(text, 3800, (x) => esc(x).length);
+  let ok = true;
+  for (let i = 0; i < parts.length; i++) ok = (await telegram(env, `<pre>${esc(parts[i])}</pre>${parts.length > 1 ? `\n(${i + 1}/${parts.length})` : ''}`, chatId, 'HTML')) && ok;
+  return ok;
 }
 
 async function telegram(env, text, chatId = env.TELEGRAM_CHAT_ID, parseMode) {

@@ -17,8 +17,9 @@ import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { FlowAlarm } from './flow.js';
+import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 
-export const MARKOUT_MS = 1000;   // a fill is judged by where the reference is 1 s later
+export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
 // The Maker over events fed in pieces (so hours of data never sit in memory at once).
 export class QuoteReplay {
@@ -54,10 +55,15 @@ export class QuoteReplay {
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
     this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
     this.fills = [];                        // the last 200 only (hours of data must not pile up)
-    this.pending = [];                      // fills waiting for their 1 s markout
-    this.markSum = 0; this.markN = 0;
+    // PR #99: every fill's markout curve (1 s to 5 min) and the spread captured against our centre at the fill.
+    this.marks = new MarkoutBook();
     const onFill = this.oms.onFill;
-    this.oms.onFill = (f) => { const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift(); this.pending.push(x); onFill(f); };
+    this.oms.onFill = (f) => {
+      const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift();
+      const L = this.maker.last;
+      this.marks.add(f, L?.quoting ? L.centre?.price ?? null : null, x.ref);
+      onFill(f);
+    };
     this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
     this.rpiTrades = 0;   // trades marked RPI seen (the only ones an RPI maker can be filled by)
     this.firstAt = null; this.nextTick = null;
@@ -72,8 +78,7 @@ export class QuoteReplay {
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') {
-        // markouts that are due, measured on the reference just before this one
-        while (this.pending.length && e.at >= this.pending[0].at + MARKOUT_MS) this.judge(this.pending.shift(), this.s.ref?.px);
+        this.marks.onRef(e.at, e.px);   // markouts that are due, measured on the reference just before this one
         this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
         this.maker.onReference(e.at, e.px);
       } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
@@ -88,16 +93,14 @@ export class QuoteReplay {
     return this;
   }
 
-  judge(f, later) {
-    if (!(f.ref > 0 && later > 0)) return;
-    this.markSum += ((f.side === 'BUY' ? later - f.ref : f.ref - later) / f.ref) * 1e4; this.markN++;   // bp, + = good for us
-  }
-
   result() {
     const st = this.maker.status(this.clock ?? 0);
+    const mk = this.marks.result();
+    // PR #99: PnL split. spread = captured against our centre at each fill; inventory = the rest (holding the position).
+    const split = { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: st.pnl - mk.spreadUsd + st.fees };
     return {
       st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs, rpiTrades: this.rpiTrades,
-      markoutBps: this.markN ? this.markSum / this.markN : null,
+      markoutBps: mk.all.mv[MARKOUT_MS / 1000], mk, split,
       minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000,
     };
   }
@@ -179,7 +182,44 @@ export function describeReplay(out) {
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
     'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
+    '',
+    qualityTable(out.runs),
   ].join('\n');
+}
+
+// PR #99: Telegram refuses a message over 4,096 characters, and /replay is longer than that now: cut it into
+// pieces at line ends (each piece sent as its own message). size(piece) = its length as sent (after escaping).
+export function chunkText(text, max = 3800, size = (x) => x.length) {
+  const out = [];
+  let cur = '';
+  for (const line of String(text).split('\n')) {
+    const next = cur ? `${cur}\n${line}` : line;
+    if (cur && size(next) > max) { out.push(cur); cur = line; } else cur = next;
+  }
+  if (cur) out.push(cur);
+  return out.flatMap((c) => (size(c) <= max ? [c] : c.match(new RegExp(`[^]{1,${Math.max(1, Math.floor(max / 2))}}`, 'g'))));
+}
+
+// PR #99: fill quality per setting. The markout curve (bp, + = good for us): the gap between our fill price and
+// the fair price 1 s ... 5 min later (fair = our centre at the fill, moved with the Binance perp), and the PnL
+// split into spread captured and inventory (holding the position). Then where today's fills lose: by side, and
+// Pro vs RPI orders in the Pro + RPI book.
+export function qualityTable(runs) {
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
+  const lab = (h) => (h < 60 ? `${h}s` : `${h / 60}m`);
+  const H = HORIZONS_S;
+  const head = `${'setting'.padEnd(17)}${'fill'.padStart(6)}${H.map((h) => lab(h).padStart(6)).join('')}${'spr$'.padStart(7)}${'inv$'.padStart(7)}`;
+  const line = (r) => (r.mk ? `${r.label.slice(0, 16).padEnd(17)}${n(r.mk.all.edge).padStart(6)}${H.map((h) => n(r.mk.all.q[h]).padStart(6)).join('')}${n(r.split.spread, 2).padStart(7)}${n(r.split.inventory, 2).padStart(7)}` : null);
+  const curve = (m) => `${n(m.edge)} at the fill, ${H.map((h) => `${n(m.q[h])} at ${lab(h)}`).join(', ')} (${m.fills} fills)`;
+  const a = runs[0], b = runs.find((r) => r.label === 'Pro + RPI');
+  const out = [`Fill quality, bp (+ = good for us; ${lab(HEADLINE_S)} is the one to judge a change by):`, head, ...runs.map(line).filter(Boolean)];
+  if (a?.mk?.all.fills) {
+    out.push(`${a.label} buys: ${curve(a.mk.BUY)}`, `${a.label} sells: ${curve(a.mk.SELL)}`);
+    out.push(`${a.label}: 5 min after a fill the price had moved ${n(a.mk.all.mv[300])} bp for us on average (below 0 = against us: picked off); ${n(a.mk.all.good[HEADLINE_S], 0)}% of fills still in our favour after ${lab(HEADLINE_S)}.`);
+  }
+  if (b?.mk?.rpi.fills) out.push(`Pro + RPI, Pro orders: ${curve(b.mk.pro)}`, `Pro + RPI, RPI orders: ${curve(b.mk.rpi)}`);
+  out.push('fill = spread captured vs our centre at the fill · 1s..5m = fill price vs the fair price that long after (the markout) · spr$ = spread captured, inv$ = what holding the position won or lost (PnL = spr$ + inv$ - fees).');
+  return out.join('\n');
 }
 
 // Paradex Retail allows 1,000 orders a day and 30 a minute (whether cancels count is unverified): new orders

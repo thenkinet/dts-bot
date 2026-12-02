@@ -22,7 +22,8 @@
 import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor, PriceRange } from './quoter.js';
 import { profileLots } from './profile.js';
 import { spreadBps } from './feed.js';
-import { quoteRow, fillRow, orderRow, markRow, ACT_COLS } from './dashboard.js';
+import { quoteRow, fillRow, orderRow, markRow, ACT_COLS, LIVE_HORIZONS_S } from './dashboard.js';
+import { MarkoutBook } from './markout.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -450,28 +451,17 @@ export function attachMaker(obs, maker, sink = obs) {
   // Dashboard (PR #63): the paper quotes once a second and every paper fill are saved with the minute.
   // PR #66 (tuning views): every paper order's life (placed, until when, how it ended), the centre price at
   // each fill (spread captured) and 1 s and 10 s later (fill quality), and the minute's activity counts.
-  const pending = [];   // fills waiting for their 1 s and 10 s prices
-  const centreAt = (t) => {
-    if (maker.last?.t === t && maker.last.quoting) return maker.last.centre.price;
-    try { return centre(maker.cfg, maker.market.snapshot(t), maker.premium)?.price ?? null; } catch { return null; }
-  };
-  const markouts = (t) => {
-    if (!pending.length || t < pending[0].at + 1000) return;
-    const c = centreAt(t);
-    while (pending.length && t >= pending[0].at + 10_000) {
-      const f = pending.shift();
-      if (f.c1 === undefined) f.c1 = c;
-      sink.recordMark?.(markRow(f, f.c1, c));
-    }
-    for (const f of pending) if (f.c1 === undefined && t >= f.at + 1000) f.c1 = c;
-  };
-  sink.onTick = (t) => { maker.tick(t); markouts(t); };
+  // PR #99: each fill's markout curve (1 s, 5 s, 10 s, 30 s, 1 min, 5 min; markout.js), saved once its 5 min are up.
+  // Reference: the Binance perp (spot when missing), the same as /replay. A restart drops the fills still waiting.
+  const book = new MarkoutBook({ horizons: LIVE_HORIZONS_S, onDone: (rec) => sink.recordMark?.(markRow(rec, LIVE_HORIZONS_S)) });
+  const refAt = (t) => obs.feed.reference(t)?.price ?? null;
+  sink.onTick = (t) => { maker.tick(t); const r = refAt(t); if (r) book.onRef(t, r); };
   const onFill = maker.oms.onFill;
   maker.oms.onFill = (f) => {
     onFill?.(f);
     const c = maker.last?.quoting ? maker.last.centre.price : null;
     sink.recordFill?.(fillRow(f, c));
-    pending.push({ at: f.at, side: f.side, price: f.price, size: f.size });
+    book.add(f, c, refAt(f.at));
   };
   const onDone = maker.oms.onDone;
   maker.oms.onDone = (o, end, how) => { onDone?.(o, end, how); sink.recordOrder?.(orderRow(o, end, how)); };
