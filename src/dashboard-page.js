@@ -134,7 +134,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Every tab</h3>
     <p><b>Pro only / Pro + RPI</b> (top switch): two paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills).</p>
     <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
-    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Per month</b>: the PnL per day in the window × 30. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Position</b>: now.</p>
+    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Volume traded</b>: the total paper volume in the window, in $ (every fill, both sides). Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
@@ -367,11 +367,16 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var perDay = tot != null && days > 1 / 24 ? tot / days : null;
     k('PnL', tot == null ? '–' : sgn(tot) + ' $', tot == null ? '' : tot >= 0 ? 'ok' : 'bad');
     k('Max drawdown', dd == null ? '–' : (dd ? '−' : '') + n(dd, 2) + ' $', dd ? 'bad' : '');
-    k('Per month', perDay == null ? '–' : sgn(perDay * 30) + ' $', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
+    // PR #96 (Thierry): the fees taken out of the gross profit (instead of "Per month", the same kind of number as APR)
+    var Tt = P && P.totals, fee = Tt ? Tt.fees : null, gross = Tt && Tt.pnl != null && fee != null ? Tt.pnl + fee : null;
+    var share = gross > 0 && fee >= 0 ? n(100 * fee / gross, 0) + '% · ' : '';   // short enough for a phone tile
+    k('Fees' + (share ? ' · % of gross' : ''), fee == null ? '–' : share + (fee < 0 ? '+' : '') + '$' + n(Math.abs(fee), 2), fee > 0 ? 'bad' : fee < 0 ? 'ok' : '');
     k('APR' + (cap ? ' on $' + n(cap, 0) : ''), perDay == null || !cap ? '–' : sgn(100 * perDay * 365 / cap, 0) + '%', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
     var lev = P && P.risk ? P.risk.leverage.max : null;
     k('Max leverage', lev == null ? '–' : n(lev, 2) + '×');
-    k('Position', p ? n(p.position, 4) + ' BTC' : '–');
+    // PR #96 (Thierry): the total volume traded in the window (paper, the book picked), instead of the position
+    var vol = Tt ? Tt.volume : null;
+    k('Volume traded', vol == null ? '–' : '$' + Math.round(vol).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','));
     $('kpis').innerHTML = out.join('');
     risk();
   }
