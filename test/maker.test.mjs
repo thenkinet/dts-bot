@@ -746,5 +746,15 @@ await t('PR #92 book cross: the best opposite price reaching a live order fills 
   assert.equal(quoteConfig(ENV).bookCross, true);
 });
 
+await t('PR #93 stuck check: fills by trade or book cross, time in a position and at MAX_POSITION', async () => {
+  const { stuckLine } = await import('../src/replay-quotes.js');
+  const ev = synthetic({ minutes: 30, apiHalfBps: 3 });
+  const a = { label: 'today', ...runSession(ev, {}) }, b = { label: 'trades only', ...runSession(ev, { QUOTE_BOOK_CROSS: 'off' }) };
+  const line = stuckLine([a, b]);
+  assert.match(line, /^Stuck check: today: \d+ fills \(\d+ by book cross\), in a position \d+% of the time, at MAX_POSITION \d+%/);
+  assert.match(line, /trades only: \d+ fills \(0 by book cross\)/);
+  assert.ok(a.st.stats.inPosTicks >= (a.st.stats.atMaxTicks || 0));
+});
+
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
 console.log('\nall step-2 tests passed');

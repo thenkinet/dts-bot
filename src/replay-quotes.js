@@ -169,6 +169,7 @@ export function describeReplay(out) {
     retailLine(out.runs),
     riskLine(out.runs),
     trackLine(first),
+    stuckLine(out.runs),
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
@@ -193,6 +194,21 @@ export function trackLine(r) {
   return `Today's orders: placed ${T.orders.placed}, filled ${T.orders.filled}, cancelled ${T.orders.cancelCycle} new cycle + ${T.orders.cancelToxic} toxic flow + ${T.orders.cancelPull} gate. `
     + `Positions closed ${T.cycles.n} (${T.cycles.byExit} by an exit), open ${d(T.cycles.avgMs)} on average, longest ${d(T.cycles.maxMs)}. `
     + `Average lots per level, nearest first: bids ${T.levels.BUY.map(n).join(' ')}, asks ${T.levels.SELL.map(n).join(' ')} (beta when flat: ${T.levels.flat.join(' ')}).`;
+}
+
+// PR #93: fills by how (a trade through our price, or the Pro best price reaching our order, PR #92) and how
+// long each run sat in a position or at MAX_POSITION, for today and the 'trades only' row.
+export function stuckLine(runs) {
+  const one = (r) => {
+    if (!r?.st?.stats?.ticks) return null;
+    const s = r.st.stats, q = s.quoting || s.ticks;
+    const book = (r.fills || []).filter((f) => f.how === 'book').length;
+    const first = s.firstPosAt != null && s.startAt != null ? Math.round((s.firstPosAt - s.startAt) / 60_000) : null;
+    return `${r.label}: ${r.st.counts.fills} fills (${book} by book cross), in a position ${Math.round((100 * (s.inPosTicks || 0)) / Math.max(1, q))}% of the time, `
+      + `at MAX_POSITION ${Math.round((100 * (s.atMaxTicks || 0)) / Math.max(1, q))}%${first != null ? `, first position after ${first} min` : ''}`;
+  };
+  const parts = [runs[0], runs.find((r) => r.label === 'trades only')].map(one).filter(Boolean);
+  return parts.length ? `Stuck check: ${parts.join('; ')}.` : '';
 }
 
 // PR #74: the martingale's extra risk, side by side: worst position and worst drawdown with and without it.

@@ -116,6 +116,11 @@ export class Maker {
 
     const pos = Math.abs(this.oms.position);
     if (pos > this.stats.maxAbsPos) this.stats.maxAbsPos = pos;
+    // PR #93: how long the book stays in a position, and at MAX_POSITION (it can then only reduce)
+    if (pos >= this.cfg.lot / 2) this.stats.inPosTicks = (this.stats.inPosTicks || 0) + 1;
+    if (pos >= this.cfg.maxPosition - this.cfg.lot / 2) this.stats.atMaxTicks = (this.stats.atMaxTicks || 0) + 1;
+    if (pos >= this.cfg.lot / 2 && this.stats.firstPosAt == null) this.stats.firstPosAt = t;
+    this.stats.startAt ??= t;
     this.stats.lastPx = c.price;
     if (this.stats.pnlStart == null) this.stats.pnlStart = this.oms.pnl(c.price);
     const pnl = this.oms.pnl(c.price) - this.stats.pnlStart;     // PR #74: worst drop from the best paper PnL so far
