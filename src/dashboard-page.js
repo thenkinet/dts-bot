@@ -30,6 +30,9 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 .bar button:disabled{opacity:.4}
 .bar .sp{flex:1}
 .when{color:var(--muted);font-size:12px}
+#same{margin-left:auto;border-style:dashed}
+#same.on{border-style:solid}
+#sameNote:empty,#bookNote:empty{display:none}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin:2px 0 6px}
 .legend span{display:inline-flex;align-items:center;gap:5px}
 .sw{display:inline-block;width:16px;height:0;border-top:2px solid}
@@ -77,7 +80,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 </head><body>
 <div class="wrap">
   <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="mon">Monitor</button><button data-tab="tune">Stats</button><button data-tab="help">Help</button></div>
-  <div class="bar" id="books"><button data-book="pro" class="on">Pro only</button><button data-book="rpi">Pro + RPI</button><button data-book="nohang">No hanging exit</button><span class="when" id="bookNote"></span></div>
+  <div class="bar" id="books"><button data-book="pro" class="on">Pro only</button><button data-book="rpi">Pro + RPI</button><button data-book="nohang">No hanging exit</button><button id="same" class="on" title="Cut every book to start when the youngest one started">Same start</button></div>
+  <div class="when" id="sameNote"></div><div class="when" id="bookNote"></div>
   <div id="top">
     <div class="bar" id="tfs">
       <button data-tf="1m" class="on">1m</button><button data-tf="15m">15m</button><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1D">1D</button>
@@ -150,6 +154,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Every tab</h3>
     <p><b>Pro only / Pro + RPI / No hanging exit</b> (top switch): three paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills). <b>No hanging exit</b> = Pro only quoting with no exit order at average entry + 6 bp: a position closes only when the skewed ladder gets filled on the other side (martingale and the last resort as in the other books; the last resort walks the ladder's no-loss limit). Compare it with Pro only on PnL and the 1 min markout (Stats). Recorded from PR #100 on.</p>
     <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
+    <p><b>Same start</b> (button next to the books, on by default): the books started at different times (Pro only first, Pro + RPI with PR #94, No hanging exit with PR #100), so each one's totals covered a different stretch of time. With Same start on, every tab of every book (PnL, fills, fill quality, volume, fees, charts, orders) starts when the youngest running book started, so switching books compares exactly the same time range. The line under the switch says which start time is in use and when each book started (UTC+1). If the window you look at ends before that time (◀ into the past), it is shown uncut. Off = each book from its own start, as before. Once every book has 7 days of history, the starts line up by themselves.</p>
     <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Volume traded</b>: the total paper volume in the window, in $ (every fill, both sides). Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
     <h3>Chart</h3>
@@ -204,16 +209,20 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var lines = ['perp', 'qBid', 'qAsk'];
   var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx'];   // every per-bar column
 
-  var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null, book: 'pro' };
+  var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null, book: 'pro', same: true, cut: null };
   var BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit' };
   try { var sb = localStorage.getItem('dts.book'); if (BOOK_LABEL[sb]) state.book = sb; } catch (e) {}
+  // PR #103 (Thierry): "Same start" (on by default): every tab of every book starts when the youngest book started,
+  // so switching books compares the same time range. Off = each book from its own start, as before.
+  try { if (localStorage.getItem('dts.same') === '0') state.same = false; } catch (e) {}
 
   function api(params) {
     if (state.book !== 'pro') params.book = state.book;   // PR #94: the Pro + RPI paper book; PR #100: No hanging exit
-    var bk = state.book;   // an answer for the other book (switched meanwhile) is dropped
+    if (state.same) params.same = 1;   // PR #103: same start for all books
+    var bk = state.book, sm = state.same;   // an answer for the other book (switched meanwhile) is dropped
     var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
     return fetch('/app/data?' + q, { headers: { 'x-telegram-init-data': initData }, cache: 'no-store' })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); if (bk !== state.book) { var x = new Error('book switched'); x.stale = true; throw x; } return j; }); });
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); if (bk !== state.book || sm !== state.same) { var x = new Error('book switched'); x.stale = true; throw x; } return j; }); });
   }
 
   function candle(d, i) {
@@ -282,11 +291,28 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     state.busy = true;
     var to = state.live ? Date.now() : state.to, from = to - WINDOW[state.tf];
     state.from = from; state.toMs = to;
-    $('when').textContent = BOOK_LABEL[state.book] + ' · ' + state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(to) + ' (UTC+1) · all tabs';
+    whenLine();
     loadPerf();
-    api({ tf: state.tf, from: from, to: to }).then(function (d) { draw(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
+    api({ tf: state.tf, from: from, to: to }).then(function (d) { state.cut = d.cut != null && d.cut > from ? d.cut : null; whenLine(); draw(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
       .catch(function (e) { if (!e.stale) msg('Could not load: ' + e.message); })
       .then(function () { state.busy = false; buttons(); });
+  }
+  // The window line; with "same start" in force, the window starts at the cut (PR #103).
+  function whenLine() {
+    if (state.from == null) return;
+    var from = state.cut != null && state.cut > state.from ? state.cut : state.from;
+    $('when').textContent = BOOK_LABEL[state.book] + ' · ' + state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(state.toMs) + ' (UTC+1)' + (state.cut != null && state.cut > state.from ? ' · same start' : '') + ' · all tabs';
+  }
+  // PR #103: which start time is in use, shown under the book switch.
+  function sameNote(L) {
+    var S = L && L.same, el = $('sameNote');
+    if (!state.same) { el.textContent = 'Same start off: each book counts from its own start, so totals are not comparable.'; return; }
+    if (!S || S.since == null) { el.textContent = 'Same start: no book has started yet.'; return; }
+    var young = Object.keys(S.starts || {}).filter(function (b) { return S.starts[b] === S.since; })[0];
+    var before = state.from != null && state.toMs != null && S.since >= state.toMs - 60000;
+    el.innerHTML = '<b>Same start: all books from ' + fmt(S.since) + ' (UTC+1)</b>' + (young ? ', when ' + esc(BOOK_LABEL[young] || young) + ' started' : '') +
+      (before ? ' · this window ends before it, so it is shown uncut' : '') +
+      ' · starts: ' + Object.keys(S.starts || {}).map(function (b) { return esc(BOOK_LABEL[b] || b) + ' ' + (S.starts[b] == null ? '–' : fmt(S.starts[b])); }).join(', ');
   }
   function poll() {
     if (!state.live || state.busy || !state.data) return;
@@ -316,6 +342,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     if (!L) return;
     if (L.paused === undefined) L.paused = state.paused; else state.paused = L.paused;
     state.L = L;
+    sameNote(L);
     if (L.books) $('bookNote').textContent = [!L.books.rpi ? 'Pro + RPI is not running (QUOTE_RPI_BOOK off)' : '', L.books.nohang === false ? 'No hanging exit is not running (QUOTE_NOHANG_BOOK off)' : ''].filter(Boolean).join(' · ');
     var p = L.paper, parts = [];
     parts.push('Bot ' + (L.paused == null ? '?' : L.paused ? '<span class="bad">paused</span>' : '<span class="ok">running</span>'));
@@ -444,6 +471,17 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     };
   });
   bookButtons();
+  // PR #103: the "Same start" switch; everything is read again with or without the cut.
+  function sameButton() { $('same').classList.toggle('on', state.same); }
+  $('same').onclick = function () {
+    state.same = !state.same;
+    try { localStorage.setItem('dts.same', state.same ? '1' : '0'); } catch (e) {}
+    sameButton(); state.cut = null; sameNote(state.L);
+    state.data = null; state.busy = false; T.busy = false; O.busy = false; T.perf = null; M.first = true;
+    O.list = []; O.fills = []; O.from = null; O.to = null;
+    load();
+  };
+  sameButton();
   $('back').onclick = function () { state.to = (state.live ? Date.now() : state.to) - WINDOW[state.tf]; state.live = false; state.data = null; load(); };
   $('fwd').onclick = function () {
     var next = state.to + WINDOW[state.tf];

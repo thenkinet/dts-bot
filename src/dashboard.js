@@ -28,6 +28,29 @@ export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hangi
 export const parseBook = (b) => (BOOKS.includes(b) ? b : 'pro');
 const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX } };
 export const bookPrefixes = (book) => PREFIXES[book] || PREFIXES.pro;
+// PR #103 (Thierry): "Same start". The books started at different times (Pro only from the start, Pro + RPI with PR #94,
+// No hanging exit with PR #100), so their totals were not comparable. bookStarts() = when each book's first paper row was
+// saved (its oldest h1q* key; the 7-day clean-up moves it forward), sameStart() = the youngest of them. With "same start"
+// on, every view of every book is cut to start there, so switching books compares the same time range.
+export async function bookStarts({ list, books = BOOKS }) {
+  const out = {};
+  for (const b of books) {
+    const p = bookPrefixes(b).q;
+    const k = [...(await list({ prefix: p, limit: 1 })).keys()][0];
+    out[b] = k ? Number(k.slice(p.length)) : null;
+  }
+  return out;
+}
+export const sameStart = (starts) => {
+  const ts = Object.values(starts || {}).filter((t) => Number.isFinite(t));
+  return ts.length ? Math.max(...ts) : null;
+};
+// A window [from, to] cut to start at `since` (when given and inside the window; a window that ends before it is left
+// as it is, so the history buttons still work): { from, cut } where cut = the time actually applied, or null.
+export function cutFrom(from, to, since) {
+  if (since == null || !Number.isFinite(Number(since)) || !(Number(since) < to - 60_000)) return { from, cut: null };
+  return { from: Math.max(from, Math.floor(Number(since))), cut: Math.floor(Number(since)) };
+}
 export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run', 'exit', 'centre', 'entry'];   // run: when the paper book started (a deploy restarts it)
 // PR #77 (monitor): exit = the price of the resting exit (size-weighted if several), centre = our centre price,
 // entry = the open position's average entry. Rows saved before PR #77 have only the first six.
@@ -243,11 +266,12 @@ export function chartStep(spanMs, askedStepMs = 0) {
 // Prices, paper quotes and paper fills from `from` to `to` (ms), thinned to one point per step (the last value
 // in each step). list(opts): the engine storage's list. live: the Observer's unsaved minute, or null:
 // { minute, cols, rows, qrows, fills }. Returns columns (arrays of equal length, null = no data) and fills.
-export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0, live = null, book = 'pro' }) {
+export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0, live = null, book = 'pro', since = null }) {
   const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  ({ from } = cutFrom(from, to, since));   // PR #103: same start
   const { fine, stepMs } = chartStep(to - from, asked);
   const buckets = new Map();   // bucket time -> [bid, ask, fair, perp, qBid, qAsk]
   const put = (t, i, v) => {
@@ -302,7 +326,7 @@ export const TF_WINDOW = { '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 
 export const TZ_MS = 3_600_000;   // UTC+1 (Thierry, Malta)
 export const barStart = (t, bar, tzMs = TZ_MS) => Math.floor((t + tzMs) / bar) * bar - tzMs;
 
-export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null, book = 'pro' }) {
+export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null, book = 'pro', since = null }) {
   const P = bookPrefixes(book);
   const bar = TIMEFRAMES[tf];
   if (!bar) throw new Error(`timeframe must be one of ${Object.keys(TIMEFRAMES).join(', ')}`);
@@ -310,6 +334,11 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   from = from != null && Number(from) > 0 ? Math.floor(Number(from)) : to - TF_WINDOW[tf];
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  // PR #103: same start. The first bar still starts on its round time, but the minutes before the cut are left out
+  // (prices, quotes, position and fills), so a 15m/1h/4h/1D first bar holds only the time after the cut.
+  const { cut } = cutFrom(from, to, since);
+  if (cut != null) from = Math.max(from, cut);
+  const first = cut != null ? Math.max(from, cut) : -Infinity;
   from = barStart(from, bar, tzMs);
   // One minute earlier, for the first open.
   const got = await list({ prefix: P.m, start: key(P.m, from - 60_000), end: key(P.m, to + 1) });
@@ -328,7 +357,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   let prev = null, prevLast = null;
   for (const m of mins) {
     const r = m.row, t = r[0], close = r[3];
-    if (t >= from) {
+    if (t >= from && t >= first) {
       const b = barStart(t, bar, tzMs);
       let x = bars.get(b);
       if (!x) bars.set(b, (x = { lo: null, lh: null, ll: null, lc: null, o: null, h: null, l: null, c: null, bid: null, ask: null, perp: null, qBid: null, qAsk: null, pos: null, exit: null, entry: null, xpos: null, xpx: null }));
@@ -354,13 +383,13 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
       // PR #85: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
       // position opened and closed inside a 15m/1h bar still shows (it used to vanish when flat at the close).
       if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
-      for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
+      for (const f of m.fills || []) if (f[0] >= from && f[0] >= first && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
     if (r[14] != null) prevLast = r[14];
   }
   const ts = [...bars.keys()].sort((a, b) => a - b);
-  const out = { tf, bar, tzMs, from, to, t: ts };
+  const out = { tf, bar, tzMs, from, to, t: ts, cut };
   for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx']) out[k] = ts.map((t) => bars.get(t)[k]);
   fills.sort((a, b) => a[0] - b[0]);
   out.fills = fills.slice(-1000);
@@ -372,11 +401,12 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
 // Every paper order on the chart: the orders alive at any time between from and to (at most 2 h), with
 // the paper fills. Saved orders come from h1q:, the minute not saved yet from live, the ones still
 // resting from resting (the paper book now). Returns { from, to, cols, orders, fills, fillCols, truncated }.
-export async function readOrders({ list, from, to, live = null, resting = [], now = Date.now(), maxRows = 30_000, book = 'pro' }) {
+export async function readOrders({ list, from, to, live = null, resting = [], now = Date.now(), maxRows = 30_000, book = 'pro', since = null }) {
   const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > ORDERS_MAX_SPAN_MS) from = to - ORDERS_MAX_SPAN_MS;
+  ({ from } = cutFrom(from, to, since));   // PR #103: same start
   const orders = [], fills = [];
   const take = (os, fs) => {
     for (const o of os || []) if (o[1] != null && o[1] >= from && o[0] <= to) orders.push(o);
@@ -402,11 +432,13 @@ export async function readOrders({ list, from, to, live = null, resting = [], no
 //   - position (low and high in each minute) against the limit;
 //   - fill quality: each fill's centre move 1 s and 10 s later (bp, + = in our favour);
 //   - activity per hour (UTC+1): fills, fast cancels, % of the time quoting, quoted spread (2 x the nearest half-width).
-export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg = null, book = 'pro' }) {
+export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg = null, book = 'pro', since = null }) {
   const P = bookPrefixes(book);
   to = Math.floor(Number(to)); from = Math.floor(Number(from));
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  const { from: cutAt, cut } = cutFrom(from, to, since);   // PR #103: same start (PnL, fills, markouts, risk from there)
+  from = cutAt;
   // PR #99: a fill's markout row is saved 5 min after the fill: read 6 more minutes for the fills near the end.
   const got = await list({ prefix: P.m, start: key(P.m, from - (from % 60_000)), end: key(P.m, to + MARK_LAG_MS + 1) });
   const all = [...got.values()];
@@ -473,7 +505,7 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
   const risk = await readRisk({ list, from, to, mins, pnl, cfg });
   const fq = fillQuality(marks);
   return {
-    from, to, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity, risk, quality: fq.line, curve: fq.curve,
+    from, to, cut, tzMs, pnl, pos, marks: marks.slice(-5000), markCols: MARK_COLS, activity, risk, quality: fq.line, curve: fq.curve,
     limit: cfg?.maxPosition ?? null, lot: cfg?.lot ?? null,
     totals: {
       pnl: r6(total), spread: r6(spread), inventory: r6(total - spread + fees), fees: r6(fees), volume: r2(volume), maxAbs,
