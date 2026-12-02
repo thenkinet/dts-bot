@@ -58,6 +58,13 @@ export function quoteConfig(env = {}) {
     sideMax: num(env.QUOTE_SIDE_MAX, maxPos),                     // most volume resting on one side
     minHalfBps: Math.max(0.5, num(env.QUOTE_MIN_HALF_BPS, 3)),    // nearest level at least this far from the centre
     depthBps: Math.max(0, num(env.QUOTE_DEPTH_BPS, 10)),          // the ladder spans [half, half + depth]
+    // PR #97 (Thierry): "on" (defaults only) = the ladder's depth is the p80 of the Binance price range over one rest
+    // period (high - low in bp, rolling QUOTE_RANGE_HOURS, from 30 min of data), and κ is capped at QUOTE_RANGE_KAPPA
+    // (2 = the same volume on every level) so the outer levels carry volume.
+    rangeMode: env.QUOTE_RANGE_MODE === 'on',
+    rangeHours: clamp(num(env.QUOTE_RANGE_HOURS, 24), 1, 168),
+    rangePct: clamp(num(env.QUOTE_RANGE_PCT, 80), 50, 99),
+    rangeKappa: clamp(num(env.QUOTE_RANGE_KAPPA, 2.5), 1, 50),
     volMult: Math.max(0, num(env.QUOTE_VOL_MULT, 1)),             // half >= volMult x expected move over the horizon
     volHorizonS: Math.max(0.05, num(env.QUOTE_VOL_HORIZON_S, 1)),
     spreadMult: Math.max(0, num(env.QUOTE_SPREAD_MULT, 0.25)),    // half >= spreadMult x Paradex API spread
@@ -172,6 +179,41 @@ export function centre(cfg, m, premium) {
   const ref = m.reference?.price;
   if (!(ref > 0) || premium?.v == null) return null;
   return { price: ref * (1 + premium.v), src: `reference (${m.reference.src})`, premiumBps: premium.v * 10_000 };
+}
+
+// ---- PR #97: the price range over one rest period ----------------------------------------------------
+// Per-second high and low of the reference price, kept for `hours` (a ring). p(windowS, pct) = the pct-th
+// percentile of (high - low) / mid over back-to-back windows of windowS seconds, in bp. Recomputed at most once a
+// minute; null until there are 30 min of data.
+export class PriceRange {
+  constructor({ hours = 24 } = {}) {
+    this.n = Math.round(hours * 3600);
+    this.hi = new Float64Array(this.n); this.lo = new Float64Array(this.n); this.sec = new Float64Array(this.n).fill(-1);
+    this.first = null; this.cache = null;
+  }
+  update(t, px) {
+    if (!(px > 0)) return;
+    const s = Math.floor(t / 1000), i = s % this.n;
+    if (this.sec[i] !== s) { this.sec[i] = s; this.hi[i] = px; this.lo[i] = px; } else { if (px > this.hi[i]) this.hi[i] = px; if (px < this.lo[i]) this.lo[i] = px; }
+    if (this.first == null) this.first = s;
+    this.last = s;
+  }
+  p(windowS, pct = 80) {
+    if (this.last == null || this.last - this.first < 1800) return null;
+    const w = Math.max(1, Math.round(windowS));
+    if (this.cache && this.cache.w === w && this.cache.pct === pct && this.last - this.cache.at < 60) return this.cache.v;
+    const from = Math.max(this.first, this.last - this.n + 1), out = [];
+    for (let a = this.last - w + 1; a >= from; a -= w) {
+      let hi = -Infinity, lo = Infinity;
+      for (let s = a; s < a + w; s++) { const i = s % this.n; if (this.sec[i] !== s) continue; if (this.hi[i] > hi) hi = this.hi[i]; if (this.lo[i] < lo) lo = this.lo[i]; }
+      if (hi > 0 && lo > 0) out.push(((hi - lo) / ((hi + lo) / 2)) * 10_000);
+    }
+    if (out.length < 20) return null;
+    out.sort((x, y) => x - y);
+    const v = out[Math.min(out.length - 1, Math.floor((pct / 100) * out.length))];
+    this.cache = { w, pct, at: this.last, v };
+    return v;
+  }
 }
 
 // ---- Volatility -----------------------------------------------------------------------------------
@@ -302,7 +344,7 @@ export function quoteBook(cfg, s) {
     const reduces = (side === 'SELL' && x > 0) || (side === 'BUY' && x < 0), adds = (side === 'BUY' && x > 0) || (side === 'SELL' && x < 0);
     const capK = (cfg.kappaAdaptMax ?? 50) + ((cfg.flatKappaMax ?? 50) - (cfg.kappaAdaptMax ?? 50)) * Math.max(0, Math.min(1, s.flat || 0));
     const k = Math.min(p.kappa * (s.kappaMult ?? 1) * (reduces ? inv : adds ? 1 / inv : 1), Math.max(p.kappa, capK));
-    return Math.round(clamp(k, CONTRACT.kappa.min, CONTRACT.kappa.max) * 10) / 10;
+    return Math.round(clamp(s.kappaMax > 0 ? Math.min(k, s.kappaMax) : k, CONTRACT.kappa.min, CONTRACT.kappa.max) * 10) / 10;   // PR #97: kappaMax
   };
   const kappas = { BUY: kOf('BUY'), SELL: kOf('SELL') };
   const orders = [];

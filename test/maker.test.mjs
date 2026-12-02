@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { betaShape, betaCdf, levelWeights, allocateLots, profileLots } from '../src/profile.js';
-import { restFor, contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
+import { PriceRange, restFor, contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker } from '../src/maker.js';
 import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
@@ -907,6 +907,22 @@ await t('PR #95 no hanging exit: QUOTE_EXIT_MODE none never places an exit; the 
   assert.ok(!r.fills.some((f) => f.role === 'hang'), 'no exit fill');
   assert.ok(r.st.counts.fills > 0);
   assert.ok(r.st.stats.maxAbsPos <= WR_MAX + 1e-12);
+});
+
+await t('PR #97 ATR p80 range: ladder depth = p80 of the price range over one rest period, flatter beta', () => {
+  const r = new PriceRange({ hours: 1 });
+  // 40 min, a saw of 10 $ every 30 s on 100,000 (1 bp per 30 s window)
+  for (let t = 0; t < 2_400_000; t += 1000) r.update(t, 100_000 + ((t / 1000) % 30 < 15 ? 0 : 10));
+  near(r.p(30, 80), 1, 0.01, '1 bp range over 30 s');
+  assert.ok(r.p(1, 80) < 0.01, 'within one second: no range');
+  const fresh = new PriceRange({ hours: 1 }); fresh.update(0, 100_000); fresh.update(600_000, 100_010);
+  assert.equal(fresh.p(30), null, 'under 30 min of data: none');
+  // in the engine: on defaults the depth follows the range and κ is capped
+  const ev = synthetic({ minutes: 60, apiHalfBps: 3 });
+  const a = runSession(ev, { QUOTE_RANGE_MODE: 'on', QUOTE_RANGE_KAPPA: '2' }), b = runSession(ev, {});
+  assert.ok(a.st.stats.rangeN > 0, 'range used after 30 min');
+  assert.ok(a.st.avgKappa < b.st.avgKappa, `κ lower (${a.st.avgKappa} vs ${b.st.avgKappa})`);
+  assert.equal(quoteConfig(ENV).rangeMode, false, 'off by default');
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }

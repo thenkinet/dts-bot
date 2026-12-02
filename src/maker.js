@@ -19,7 +19,7 @@
 // On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
 //   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
 //   from the centre, or with everything else when the gate closes.
-import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor } from './quoter.js';
+import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor, PriceRange } from './quoter.js';
 import { profileLots } from './profile.js';
 import { spreadBps } from './feed.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS } from './dashboard.js';
@@ -36,6 +36,7 @@ export class Maker {
     this.startedAt = now();
     this.fillRate = new FillRate(cfg.fillWindowMs, this.startedAt);   // PR #73: our ladder fills per hour
     this.fillMult = 1;                    // smoothed width multiplier from the fill rate
+    this.range = cfg.rangeMode ? new PriceRange({ hours: cfg.rangeHours }) : null;   // PR #97
     this.fillAt = null;
     this.entry = { qty: 0, px: 0, since: null, marti: 0 };   // PR #74: the open position's average entry, for the martingale
     this.last = null;                     // the last tick's decision, for /quotes
@@ -91,6 +92,12 @@ export class Maker {
     const flat = this.cfg.flatAfterMs > 0 && params.src === 'defaults' ? Math.max(0, Math.min(1, (flatMs - this.cfg.flatAfterMs) / this.cfg.flatRampMs)) : 0;
     if (flat > 0) this.stats.flatTicks = (this.stats.flatTicks || 0) + 1;
     const w = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: m.apiSpreadBps, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position, flat });
+    // PR #97: depth = the p80 price range over one rest period (the rest that applies now), κ capped (flatter beta)
+    let rangeBps = null;
+    if (this.range && params.src === 'defaults') {
+      rangeBps = this.range.p(restFor(this.cfg, { fillMult: this.fillMult, src: params.src }) / 1000, this.cfg.rangePct);
+      if (rangeBps > 0) { w.depthBps = rangeBps; this.stats.rangeSum = (this.stats.rangeSum || 0) + rangeBps; this.stats.rangeN = (this.stats.rangeN || 0) + 1; }
+    }
     const kappaMult = (onKappa ? 1 / (this.fillMult * this.fillMult) : 1) * (flat > 0 ? 1 + 3 * flat : 1);   // flat: κ up to x4 more, within the raised cap   // fills at 1/4 of the target: κ x 4
     this.stats.halfSum += w.halfBps; this.stats.multSum += this.fillMult; this.stats.halfN++; this.stats.why[w.why] = (this.stats.why[w.why] || 0) + 1;
     this.tidyHangs(t, c.price);
@@ -100,6 +107,7 @@ export class Maker {
     const noLossEntry = this.cfg.noLossClose && Math.abs(this.oms.position) > 1e-12 ? this.entry.px * (1 - Math.sign(this.oms.position) * this.lastResort(t) / 10_000) : null;   // PR #93: walks with the last resort
     const inflightNow = this.oms.inflight?.(t) || [];
     const book = quoteBook(this.cfgPro, { centre: c.price, halfBps: w.halfBps, halfBySide: w.side, kappaMult, flat, depthBps: w.depthBps,
+      kappaMax: this.range && params.src === 'defaults' ? this.cfg.rangeKappa : null,
       noLossEntry, bestBid: m.apiBid, bestAsk: m.apiAsk,
       position: this.oms.position, hanging, inflight: inflightNow, params, block });
     // PR #94: the RPI ladder (Pro + RPI book only), against the Retail book. No fresh Retail book -> none.
@@ -162,6 +170,7 @@ export class Maker {
   // ---- 2. Fast cancel, on every Binance price ------------------------------------------------------
   onReference(t, px) {
     if (!(px > 0)) return null;
+    this.range?.update(t, px);   // PR #97
     const win = this.cfg.fastMs;
     this.refs.push([t, px]);
     while (this.refs.length && this.refs[0][0] < t - win) this.refs.shift();

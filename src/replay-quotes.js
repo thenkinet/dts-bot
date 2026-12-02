@@ -174,6 +174,7 @@ export function describeReplay(out) {
     riskLine(out.runs),
     trackLine(first),
     stuckLine(out.runs),
+    rangeLine(out.runs),
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
@@ -212,6 +213,18 @@ export function trackLine(r) {
 
 // PR #93: fills by how (a trade through our price, or the Pro best price reaching our order, PR #92) and how
 // long each run sat in a position or at MAX_POSITION, for today and the 'trades only' row.
+export function rangeLine(runs) {
+  const one = (r) => {
+    const T = r?.st?.track, s = r?.st?.stats;
+    if (!T || !s?.ticks) return null;
+    const n = (x) => (Number.isFinite(x) ? x.toFixed(1) : '-');
+    const rng = s.rangeN ? `, ladder depth ${n(s.rangeSum / s.rangeN)} bp (p80 range over one rest)` : `, ladder depth ${n(r.cfg.depthBps)} bp (fixed)`;
+    return `${r.label}: nearest ${n(r.st.avgHalfBps)} bp${rng}, lots per level bids ${T.levels.BUY.map(n).join(' ')}, asks ${T.levels.SELL.map(n).join(' ')}`;
+  };
+  const parts = [runs[0], runs.find((r) => r.label === 'ATR p80 range')].map(one).filter(Boolean);
+  return parts.length > 1 ? `Ladder spread:\n${parts.map((x) => `  ${x}`).join('\n')}` : '';
+}
+
 export function stuckLine(runs) {
   const one = (r) => {
     if (!r?.st?.stats?.ticks) return null;
@@ -245,6 +258,8 @@ export function replayVariants(env) {
     // PR #94 (Thierry): the second paper book, Pro quoting plus RPI orders in the Retail book (one position)
     { label: 'Pro + RPI', env: { ...env, QUOTE_RPI: 'on' } },
     // PR #92 (Thierry): today fills on trades AND when the best opposite price reaches our order; this row is the old model
+    // PR #97 (Thierry): ladder depth = p80 of the Binance range over one rest period, flatter beta (κ <= 2.5)
+    { label: 'ATR p80 range', env: { ...env, QUOTE_RANGE_MODE: 'on' } },
     { label: 'trades only', env: { ...env, QUOTE_BOOK_CROSS: 'off' } },
     // PR #93 (Thierry): a wider position limit, same lot and same resting volume per side (QUOTE_SIDE_MAX stays at
     // today's MAX_POSITION), so only the cap moves. Paper only: wrangler's MAX_POSITION also caps live trading.

@@ -56,6 +56,7 @@ QUOTE_MIN_HALF_BPS = "3"         # nearest level at least 3 bp from the centre..
 QUOTE_VOL_MULT = "1"             # ...or 1x the expected 1-second move...
 QUOTE_SPREAD_MULT = "0.25"       # ...or 1/4 of Paradex's API spread, whichever is widest
 QUOTE_DEPTH_BPS = "10"           # the ladder goes 10 bp further out
+QUOTE_RANGE_MODE = "off"         # PR #97 (Thierry): "on" = ladder depth from the p80 Binance range over one rest period, flatter beta. Off until /replay ("ATR p80 range")
 QUOTE_INV_GAIN = "2.5"           # PR #79 (Thierry): skew halfway between max (4, PR #75) and mild (1): full lean at 40% of MAX_POSITION
 QUOTE_INV_WIDEN = "2"            # PR #79 halfway: the side that adds to the position sits further out (at full MAX_POSITION: 3x as far)...
 QUOTE_INV_TIGHTEN = "0.45"       # ...and the side that reduces it comes closer (at full MAX_POSITION: 0.55x as far)
