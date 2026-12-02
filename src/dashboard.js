@@ -384,6 +384,9 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
       // PR #85: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
       // position opened and closed inside a 15m/1h bar still shows (it used to vanish when flat at the close).
       if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
+      // PR #106 (Thierry): a position with no exit order (the "No hanging exit" book) keeps its entry and position too,
+      // unless a minute of the bar had an exit (that one wins, as above).
+      else if (r[9] && r[13] != null && x.exit == null) { x.entry = r[13]; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
       for (const f of m.fills || []) if (f[0] >= from && f[0] >= first && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
