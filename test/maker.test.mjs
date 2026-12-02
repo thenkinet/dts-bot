@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { betaShape, betaCdf, levelWeights, allocateLots, profileLots } from '../src/profile.js';
 import { PriceRange, restFor, contractParams, applyVeto, quoteConfig, lean, sideModes, ladderPrices, quoteBook, diffOrders, widths, Volatility, Premium, centre, CONTRACT } from '../src/quoter.js';
 import { PaperOms } from '../src/paper-oms.js';
-import { Maker, marketFromFeed, attachMaker, describeMaker } from '../src/maker.js';
+import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from '../src/maker.js';
+import { BOOKS, BOOK_LABEL, parseBook, bookPrefixes } from '../src/dashboard.js';
 import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
 import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD, BASE_ENV as WR } from './quote-replay.mjs';
 const WR_MAX = Number(WR.MAX_POSITION);
@@ -996,6 +997,27 @@ await t('PR #99 /replay: fill quality table and PnL split (spread + inventory - 
   const parts = chunkText('a\n'.repeat(3000) + 'b'.repeat(9000), 3800);
   assert.ok(parts.every((p) => p.length <= 3800)); assert.equal(parts.join('').replace(/\n/g, '').length, 3000 + 9000);
   assert.deepEqual(chunkText('x\ny', 3800), ['x\ny']);
+});
+
+await t('PR #100 a third paper book "No hanging exit": own keys, its config, /quotes table with three rows', () => {
+  assert.deepEqual(BOOKS, ['pro', 'rpi', 'nohang']);
+  assert.equal(parseBook('nohang'), 'nohang'); assert.equal(parseBook('rpi'), 'rpi'); assert.equal(parseBook(null), 'pro'); assert.equal(parseBook('x'), 'pro');
+  assert.deepEqual(bookPrefixes('nohang'), { q: 'h1qn:', m: 'h1mn:' });
+  assert.deepEqual(bookPrefixes('rpi'), { q: 'h1qr:', m: 'h1mr:' }); assert.deepEqual(bookPrefixes('pro'), { q: 'h1q:', m: 'h1m:' });
+  const keys = BOOKS.flatMap((b) => Object.values(bookPrefixes(b)));
+  assert.equal(new Set(keys).size, keys.length, 'every book has its own keys');
+  // the worker builds it as Pro only with no exit order, even if the base env had RPI on or another exit mode
+  const nc = quoteConfig({ ...WR, QUOTE_RPI: 'on', QUOTE_EXIT_MODE: 'average', ...{ QUOTE_RPI: 'off', QUOTE_EXIT_MODE: 'none' } });
+  assert.equal(nc.exitMode, 'none'); assert.equal(nc.rpiShare, 0);
+  const base = quoteConfig(WR);
+  assert.equal(nc.maxPosition, base.maxPosition, 'same MAX_POSITION as the other books');
+  // /quotes head: three rows; null with one book only
+  const st = (pnl, fills) => ({ pnl, position: 0, maxDrawdown: 0.1, counts: { fills, rpiFills: 0 }, cfg: base });
+  const head = describeBooks(BOOKS.map((b, i) => [BOOK_LABEL[b], st(i, i + 1)]));
+  assert.match(head, /Pro only/); assert.match(head, /Pro \+ RPI/); assert.match(head, /No hanging exit\s+2\.00/);
+  assert.match(head, /close only through the skewed ladder/);
+  assert.equal(describeBooks([['Pro only', st(0, 0)], ['Pro + RPI', null], ['No hanging exit', null]]), null);
+  assert.doesNotMatch(describeBooks([['Pro only', st(0, 0)], ['No hanging exit', st(1, 1)]]), /RPI = fills/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }
