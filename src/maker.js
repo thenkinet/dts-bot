@@ -49,6 +49,8 @@ export class Maker {
     this.stats.ticks++;
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
+    // PR #92: a resting paper order that Paradex's best opposite price has reached fills (book cross).
+    if (this.cfg.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
     // Paradex's own level against Binance: the Retail mid when fresh (tight book), else the API VAMP.
     const level = m.retailMid > 0 ? m.retailMid : m.apiVamp;
     if (m.reference?.price > 0 && level > 0) this.premium.update(t, level, m.reference.price);

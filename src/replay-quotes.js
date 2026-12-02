@@ -209,6 +209,8 @@ export function riskLine(runs) {
 export function replayVariants(env) {
   return [
     { label: 'today', env },
+    // PR #92 (Thierry): today fills on trades AND when the best opposite price reaches our order; this row is the old model
+    { label: 'trades only', env: { ...env, QUOTE_BOOK_CROSS: 'off' } },
     // PR #87 (Thierry): rest longer so the price comes to our quotes (today 30 s, cap about 60 s)
     { label: 'rest 45 s', env: { ...env, QUOTE_MIN_REST_S: '45' } },
     { label: 'rest 60 s', env: { ...env, QUOTE_MIN_REST_S: '60' } },
