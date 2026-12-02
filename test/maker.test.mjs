@@ -1099,15 +1099,6 @@ await t('PR #105 internal ω: flow and EMA cross, each -1..+1, 0 until warm or w
   const b = new InternalOmega({ mode: 'both' }); b.parts = null;
   for (let u = 0; u <= 20_000; u += 100) b.onFlow(u, 0.2, 0);
   near(b.value(20_000), 0.5, 1e-9, 'both = average (EMA not warm yet: 0)');
-  // walls: Retail VAMP skew counts only beyond its p95 of the last hour
-  const w = new InternalOmega({ mode: 'walls' });
-  for (let u = 0; u < 20 * 60_000; u += 1000) w.onBook(u, 90_000, 90_000 * (1 + ((u / 1000) % 100) * 1e-6));   // skew 0..0.99 bp
-  assert.equal(new InternalOmega({ mode: 'walls' }).wallsOmega(0), 0, 'no book');
-  w.onBook(20 * 60_000, 90_000, 90_000 * (1 + 0.5e-4)); assert.equal(w.wallsOmega(20 * 60_000), 0, '0.5 bp: ordinary');
-  w.onBook(20 * 60_000 + 1, 90_000, 90_000 * (1 + 3e-4)); assert.equal(w.wallsOmega(20 * 60_000 + 1), 1, '3 bp toward the ask: bids heavy, full lean long');
-  w.onBook(20 * 60_000 + 2, 90_000, 90_000 * (1 - 3e-4)); assert.equal(w.value(20 * 60_000 + 2), -1, 'an ask wall: lean short, added to flow + EMA');
-  w.onBook(20 * 60_000 + 3, 90_000, null); assert.equal(w.wallsOmega(20 * 60_000 + 3), -1, 'a missing VAMP is ignored');
-  assert.equal(w.wallsOmega(20 * 60_000 + 6000), 0, 'stale book');
 });
 
 await t('PR #105 internal ω in the Maker: replaces the default ω (inventory skew on top), never a signal\'s ω; off by default', () => {
@@ -1130,11 +1121,12 @@ await t('PR #105 /replay: three internal ω rows and their line', async () => {
   const { replayStored, replayVariants, describeReplay } = await import('../src/replay-quotes.js');
   const { fakeStore } = await import('./bench-replay.mjs');
   const labels = replayVariants(WR).map((v) => v.label);
-  for (const l of ['ω flow', 'ω EMA cross', 'ω flow + EMA', 'ω + walls']) assert.ok(labels.includes(l), l);
+  for (const l of ['ω flow', 'ω EMA cross', 'ω flow + EMA']) assert.ok(labels.includes(l), l);
+  assert.ok(!labels.includes('ω + walls'), 'no order-book term (Thierry: the DEX book has no influence)');
   const out = await replayStored({ ...fakeStore(1), variants: replayVariants(WR).filter((v) => v.label === 'today' || v.label.startsWith('ω')) });
   const txt = describeReplay(out);
   assert.match(txt, /Internal ω \(Binance perp/); assert.match(txt, /ω flow: leaning long \d+% \/ short \d+%/);
-  assert.match(txt, /ω flow \+ EMA: leaning long/); assert.match(txt, /ω \+ walls: .*walls acting [\d.]+% of the time/);
+  assert.match(txt, /ω flow \+ EMA: leaning long/);
 });
 
 if (fails) { console.log(`\n${fails} step-2 test(s) FAILED`); process.exit(1); }

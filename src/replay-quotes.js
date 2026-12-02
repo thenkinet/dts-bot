@@ -93,10 +93,7 @@ export class QuoteReplay {
         this.cc?.onRef(e.at, e.px);
         this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
         this.maker.onReference(e.at, e.px);
-      } else if (e.kind === 'paradex') {
-        this.s.px = e; this.s.pxAt = e.at;
-        if (this.cfg.iomega === 'walls' && e.rb > 0 && e.ra > e.rb) this.maker.onBook(e.at, (e.rb + e.ra) / 2, e.retailVamp);   // PR #105
-      }
+      } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
       else if (e.kind === 'flow') { this.maker.onFlow(e.at, e.buy, e.sell); const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
       else if (e.kind === 'trade') {
         if (e.rpi) this.rpiTrades++;
@@ -291,8 +288,7 @@ export function iomegaLine(runs) {
   const one = (r) => {
     const w = r.st.iomega;
     return `${r.label}: leaning long ${n(w.longPct)}% / short ${n(w.shortPct)}% of the time, average |ω| ${n(w.avgAbs, 2)}, `
-      + `direction right 1 min later ${n(w.rightPct)}% (${w.checks} checks)${w.agreePct != null ? `, flow and EMA agree ${n(w.agreePct)}% when both lean` : ''}`
-      + `${w.wallsPct != null ? `, walls acting ${n(w.wallsPct, 1)}% of the time (|VAMP skew| p95 ${n(w.wallP95, 2)} / p99 ${n(w.wallP99, 2)} bp)` : ''}; `
+      + `direction right 1 min later ${n(w.rightPct)}% (${w.checks} checks)${w.agreePct != null ? `, flow and EMA agree ${n(w.agreePct)}% when both lean` : ''}; `
       + `inv$ ${n(r.split.inventory, 2)} vs today ${n(a.split.inventory, 2)}, 1 min markout ${n(r.mk.all.q[60], 1)} vs ${n(a.mk.all.q[60], 1)} bp`;
   };
   return `Internal ω (Binance perp; + = lean long, bids closer; on top of today's inventory skew):\n${rows.map((r) => `  ${one(r)}`).join('\n')}`;
@@ -366,7 +362,5 @@ export function replayVariants(env) {
     { label: IOMEGA_LABEL.flow, env: { ...env, QUOTE_IOMEGA: 'flow' } },
     { label: IOMEGA_LABEL.ema, env: { ...env, QUOTE_IOMEGA: 'ema' } },
     { label: IOMEGA_LABEL.both, env: { ...env, QUOTE_IOMEGA: 'both' } },
-    // Thierry: + the Retail book's short-range VAMP skew, only beyond its p95 (a wall near the price, extreme imbalance)
-    { label: IOMEGA_LABEL.walls, env: { ...env, QUOTE_IOMEGA: 'walls' } },
   ];
 }

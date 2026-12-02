@@ -210,8 +210,6 @@ export class Maker {
 
   // PR #105: one Binance perp flow row (market buy and sell volume since the previous row), for the internal ω.
   onFlow(t, buy, sell) { this.iomega?.onFlow(t, buy, sell); }
-  // PR #105: the Retail book's mid and short-range VAMP, for the internal ω's walls term.
-  onBook(t, mid, vamp) { this.iomega?.onBook(t, mid, vamp); }
 
   // Cancel our resting orders on one side and keep that side out for QUOTE_COOLDOWN_MS.
   pullSide(t, side, why) {
