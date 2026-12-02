@@ -296,6 +296,12 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
   assert.match(DASHBOARD_HTML, /var gap = side && mid \? \(\(x - mid\) \/ mid\) \* 100 : !q \? 0 : null;/, 'PR #91: flat = 0');
 });
 
+await t('PR #91: the page script parses (a comment once swallowed closing braces)', () => {
+  const scripts = [...DASHBOARD_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length > 0);
+  for (const js of scripts) new Function(js);   // throws a SyntaxError if the page would not run
+});
+
 await t('PR #91 Monitor: resting orders as dots only (no line to the axis); the % line sits at 0 when flat, no flat tag', () => {
   assert.doesNotMatch(DASHBOARD_HTML, /lineTo\(right, y\)/);
   assert.match(DASHBOARD_HTML, /rad = rel <= 1 \/ 3 \? 3\.5 : rel <= 2 \/ 3 \? 5 : 6\.5/);
@@ -303,6 +309,8 @@ await t('PR #91 Monitor: resting orders as dots only (no line to the axis); the 
   assert.match(DASHBOARD_HTML, /color: !r\.side \? C\('muted'\)/);
   assert.match(DASHBOARD_HTML, /title: 'martingale'/, 'the drawdown trigger as a series on the % chart');
   assert.match(DASHBOARD_HTML, /martingale timer in /, 'the 30 min timer');
+  assert.match(DASHBOARD_HTML, /d\.xpx\[j\] = p\.fair != null \? p\.fair/, 'the % moves with the fair price, 4 times a second');
+  assert.match(DASHBOARD_HTML, /how far the fair price/);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {

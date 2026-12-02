@@ -326,7 +326,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
       if (r[9] != null) x.pos = r[9];
       // PR #85: exit, entry, position and price at the bar's LAST MINUTE WITH AN EXIT, not only at its close, so a
       // position opened and closed inside a 15m/1h bar still shows (it used to vanish when flat at the close).
-      if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[14] ?? r[3] ?? null; }
+      if (r[11] != null) { x.exit = r[11]; x.entry = r[13] ?? null; x.xpos = r[9]; x.xpx = r[3] ?? r[14] ?? null; }   // PR #91: the fair price (continuous), else the last trade
       for (const f of m.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
     }
     if (close != null) prev = close;
