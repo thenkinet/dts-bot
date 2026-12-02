@@ -24,6 +24,7 @@ import { profileLots } from './profile.js';
 import { spreadBps } from './feed.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS, LIVE_HORIZONS_S } from './dashboard.js';
 import { MarkoutBook } from './markout.js';
+import { InternalOmega } from './internal-omega.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -38,6 +39,8 @@ export class Maker {
     this.fillRate = new FillRate(cfg.fillWindowMs, this.startedAt);   // PR #73: our ladder fills per hour
     this.fillMult = 1;                    // smoothed width multiplier from the fill rate
     this.range = cfg.rangeMode ? new PriceRange({ hours: cfg.rangeHours }) : null;   // PR #97
+    // PR #105: internal ω from the Binance perp (flow and/or EMA cross), used only while no signal is in force
+    this.iomega = cfg.iomega && cfg.iomega !== 'off' ? new InternalOmega({ mode: cfg.iomega, flowTauMs: cfg.iomegaFlowMs, fastTauMs: cfg.iomegaFastMs, slowTauMs: cfg.iomegaSlowMs, scale: cfg.iomegaScale }) : null;
     this.fillAt = null;
     this.entry = { qty: 0, px: 0, since: null, marti: 0 };   // PR #74: the open position's average entry, for the martingale
     this.last = null;                     // the last tick's decision, for /quotes
@@ -64,7 +67,7 @@ export class Maker {
     if (m.reference?.price > 0 && level > 0) this.premium.update(t, level, m.reference.price);
 
     const g = this.market.gate(t);
-    const params = applyVeto(contractParams(this.signal(), t), this.veto());
+    let params = applyVeto(contractParams(this.signal(), t), this.veto());
     const c = g.ok ? centre(this.cfg, m, this.premium) : null;
     if (!g.ok || params.paused || !c) {
       const reasons = !g.ok ? g.reasons : params.paused ? ['CRO pause'] : ['no centre price yet'];
@@ -76,6 +79,8 @@ export class Maker {
     }
     this.stats.quoting++;
     if (params.src === 'defaults') this.stats.onDefaults++;
+    // PR #105: on the defaults, the internal ω takes the contract ω's place (a signal's ω always wins). Inventory skew on top, as usual.
+    if (this.iomega && params.src === 'defaults') { const w = this.iomega.value(t); params = { ...params, omega: w, omegaSrc: 'internal' }; this.iomega.sample(t, w); }
     this.vol.update(t, c.price);
 
     // ---- 2. Widths and the ladder ----
@@ -180,6 +185,7 @@ export class Maker {
   onReference(t, px) {
     if (!(px > 0)) return null;
     this.range?.update(t, px);   // PR #97
+    this.iomega?.onRef(t, px);   // PR #105
     const win = this.cfg.fastMs;
     this.refs.push([t, px]);
     while (this.refs.length && this.refs[0][0] < t - win) this.refs.shift();
@@ -201,6 +207,11 @@ export class Maker {
     if (fresh) this.stats.flowCancels = (this.stats.flowCancels || 0) + 1;
     return { side, cancelled: n };
   }
+
+  // PR #105: one Binance perp flow row (market buy and sell volume since the previous row), for the internal ω.
+  onFlow(t, buy, sell) { this.iomega?.onFlow(t, buy, sell); }
+  // PR #105: the Retail book's mid and short-range VAMP, for the internal ω's walls term.
+  onBook(t, mid, vamp) { this.iomega?.onBook(t, mid, vamp); }
 
   // Cancel our resting orders on one side and keep that side out for QUOTE_COOLDOWN_MS.
   pullSide(t, side, why) {
@@ -414,6 +425,7 @@ export class Maker {
       avgHalfBps: s.halfN ? s.halfSum / s.halfN : null, avgFillMult: s.halfN ? s.multSum / s.halfN : null, avgKappa: s.halfN ? s.kSum / s.halfN : null,
       maxDrawdown: s.maxDrawdown, entry: this.entry, track: trackSummary(this),
       fillsPerH: this.fillRate.perHour(t), fillMult: this.fillMult, cfg: this.cfg,
+      iomega: this.iomega ? this.iomega.summary() : null,
     };
   }
 }

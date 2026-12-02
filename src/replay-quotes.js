@@ -19,6 +19,7 @@ import { PaperOms } from './paper-oms.js';
 import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 import { CancelCheck, cancelCheckLines } from './cancel-check.js';
+import { IOMEGA_LABEL } from './internal-omega.js';
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
@@ -92,8 +93,11 @@ export class QuoteReplay {
         this.cc?.onRef(e.at, e.px);
         this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
         this.maker.onReference(e.at, e.px);
-      } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
-      else if (e.kind === 'flow') { const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
+      } else if (e.kind === 'paradex') {
+        this.s.px = e; this.s.pxAt = e.at;
+        if (this.cfg.iomega === 'walls' && e.rb > 0 && e.ra > e.rb) this.maker.onBook(e.at, (e.rb + e.ra) / 2, e.retailVamp);   // PR #105
+      }
+      else if (e.kind === 'flow') { this.maker.onFlow(e.at, e.buy, e.sell); const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
       else if (e.kind === 'trade') {
         if (e.rpi) this.rpiTrades++;
         if (this.rpi && !e.rpi) continue;   // RPI orders only meet Retail takers
@@ -133,7 +137,7 @@ export function rowsToEvents(minute) {
     if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv), rb, ra });
     // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)
     const buy = v(r, I.buy), sell = v(r, I.sell);
-    ev.push({ at: t, kind: 'flow', net: buy == null || sell == null ? null : buy - sell });
+    ev.push({ at: t, kind: 'flow', net: buy == null || sell == null ? null : buy - sell, buy, sell });   // PR #105: buy and sell kept for the internal ω
   }
   return ev;
 }
@@ -190,6 +194,7 @@ export function describeReplay(out) {
     cancelCheckLines(first.cancelCheck, first.minutes),
     stuckLine(out.runs),
     rangeLine(out.runs),
+    iomegaLine(out.runs),
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
@@ -277,6 +282,22 @@ export function rangeLine(runs) {
   return parts.length > 1 ? `Ladder spread:\n${parts.map((x) => `  ${x}`).join('\n')}` : '';
 }
 
+// PR #105 (Thierry): the internal ω rows. How often each leaned (|ω| >= 0.2), how hard, and whether its direction was
+// the price's direction 1 min later (one check a second while leaning; 50% = no better than a coin).
+export function iomegaLine(runs) {
+  const a = runs[0], rows = Object.values(IOMEGA_LABEL).map((l) => runs.find((r) => r.label === l)).filter((r) => r?.st?.iomega);
+  if (!rows.length) return '';
+  const n = (x, d = 0) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
+  const one = (r) => {
+    const w = r.st.iomega;
+    return `${r.label}: leaning long ${n(w.longPct)}% / short ${n(w.shortPct)}% of the time, average |ω| ${n(w.avgAbs, 2)}, `
+      + `direction right 1 min later ${n(w.rightPct)}% (${w.checks} checks)${w.agreePct != null ? `, flow and EMA agree ${n(w.agreePct)}% when both lean` : ''}`
+      + `${w.wallsPct != null ? `, walls acting ${n(w.wallsPct, 1)}% of the time (|VAMP skew| p95 ${n(w.wallP95, 2)} / p99 ${n(w.wallP99, 2)} bp)` : ''}; `
+      + `inv$ ${n(r.split.inventory, 2)} vs today ${n(a.split.inventory, 2)}, 1 min markout ${n(r.mk.all.q[60], 1)} vs ${n(a.mk.all.q[60], 1)} bp`;
+  };
+  return `Internal ω (Binance perp; + = lean long, bids closer; on top of today's inventory skew):\n${rows.map((r) => `  ${one(r)}`).join('\n')}`;
+}
+
 export function stuckLine(runs) {
   const one = (r) => {
     if (!r?.st?.stats?.ticks) return null;
@@ -340,5 +361,12 @@ export function replayVariants(env) {
     { label: 'no martingale', env: { ...env, QUOTE_MARTI_LEVELS: '0' } },
     { label: 'marti no timer', env: { ...env, QUOTE_MARTI_TIME_S: '0' } },
     { label: 'fast re-quote', env: { ...env, QUOTE_MIN_REST_S: '0', QUOTE_REQUOTE_TOL_BPS: '1' } },
+    // PR #105 (Thierry): internal ω on the defaults. flow = Binance perp buy vs sell volume (EMA 30 s, fast);
+    // EMA cross = EMA(10 s) - EMA(60 s) of the perp price over its typical size (filtered); both = their average.
+    { label: IOMEGA_LABEL.flow, env: { ...env, QUOTE_IOMEGA: 'flow' } },
+    { label: IOMEGA_LABEL.ema, env: { ...env, QUOTE_IOMEGA: 'ema' } },
+    { label: IOMEGA_LABEL.both, env: { ...env, QUOTE_IOMEGA: 'both' } },
+    // Thierry: + the Retail book's short-range VAMP skew, only beyond its p95 (a wall near the price, extreme imbalance)
+    { label: IOMEGA_LABEL.walls, env: { ...env, QUOTE_IOMEGA: 'walls' } },
   ];
 }
