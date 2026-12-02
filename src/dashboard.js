@@ -18,8 +18,16 @@ export const H1_MIN_PREFIX = 'h1m:';     // one summary row per minute (long ran
 // PR #94: the "Pro + RPI" paper book is saved beside the main ("Pro only") one, under its own keys.
 export const H1_QUOTE_RPI_PREFIX = 'h1qr:';
 export const H1_MIN_RPI_PREFIX = 'h1mr:';
-export const BOOKS = ['pro', 'rpi'];
-export const bookPrefixes = (book) => (book === 'rpi' ? { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX } : { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX });
+// PR #100 (Thierry): a third paper book, "No hanging exit" (Pro only quoting, positions close only through the
+// skewed ladder, QUOTE_EXIT_MODE none), under its own keys too.
+export const H1_QUOTE_NOHANG_PREFIX = 'h1qn:';
+export const H1_MIN_NOHANG_PREFIX = 'h1mn:';
+export const BOOKS = ['pro', 'rpi', 'nohang'];
+export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit' };
+// Any ?book= value -> one of BOOKS ('pro' when unknown).
+export const parseBook = (b) => (BOOKS.includes(b) ? b : 'pro');
+const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX } };
+export const bookPrefixes = (book) => PREFIXES[book] || PREFIXES.pro;
 export const QUOTE_COLS = ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run', 'exit', 'centre', 'entry'];   // run: when the paper book started (a deploy restarts it)
 // PR #77 (monitor): exit = the price of the resting exit (size-weighted if several), centre = our centre price,
 // entry = the open position's average entry. Rows saved before PR #77 have only the first six.

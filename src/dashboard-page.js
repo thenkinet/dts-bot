@@ -5,7 +5,7 @@
 // PR #78: Thierry is colour-blind: never red and green together. Blue = buy / up / good, red = sell / down / bad;
 // other series in gold and purple.
 // PR #94: a switch between the two paper books, "Pro only" and "Pro + RPI" (RPI orders in the Retail book too):
-// every tab, live push included, shows the book picked.
+// every tab, live push included, shows the book picked. PR #100: a third, "No hanging exit" (Pro only, no exit order).
 // Scripts: Telegram's own Mini App script, and Lightweight Charts 4.2.0 (pinned) from unpkg.
 export const DASHBOARD_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
@@ -73,7 +73,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 </head><body>
 <div class="wrap">
   <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="mon">Monitor</button><button data-tab="tune">Stats</button><button data-tab="help">Help</button></div>
-  <div class="bar" id="books"><button data-book="pro" class="on">Pro only</button><button data-book="rpi">Pro + RPI</button><span class="when" id="bookNote"></span></div>
+  <div class="bar" id="books"><button data-book="pro" class="on">Pro only</button><button data-book="rpi">Pro + RPI</button><button data-book="nohang">No hanging exit</button><span class="when" id="bookNote"></span></div>
   <div id="top">
     <div class="bar" id="tfs">
       <button data-tf="1m" class="on">1m</button><button data-tf="15m">15m</button><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1D">1D</button>
@@ -143,7 +143,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   </div>
   <div id="helpView" class="hidden help">
     <h3>Every tab</h3>
-    <p><b>Pro only / Pro + RPI</b> (top switch): two paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills).</p>
+    <p><b>Pro only / Pro + RPI / No hanging exit</b> (top switch): three paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills). <b>No hanging exit</b> = Pro only quoting with no exit order at average entry + 6 bp: a position closes only when the skewed ladder gets filled on the other side (martingale and the last resort as in the other books; the last resort walks the ladder's no-loss limit). Compare it with Pro only on PnL and the 1 min markout (Stats). Recorded from PR #100 on.</p>
     <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
     <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Volume traded</b>: the total paper volume in the window, in $ (every fill, both sides). Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
@@ -200,10 +200,11 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var DKEYS = ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx'];   // every per-bar column
 
   var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null, book: 'pro' };
-  try { if (localStorage.getItem('dts.book') === 'rpi') state.book = 'rpi'; } catch (e) {}
+  var BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit' };
+  try { var sb = localStorage.getItem('dts.book'); if (BOOK_LABEL[sb]) state.book = sb; } catch (e) {}
 
   function api(params) {
-    if (state.book === 'rpi') params.book = 'rpi';   // PR #94: the Pro + RPI paper book
+    if (state.book !== 'pro') params.book = state.book;   // PR #94: the Pro + RPI paper book; PR #100: No hanging exit
     var bk = state.book;   // an answer for the other book (switched meanwhile) is dropped
     var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
     return fetch('/app/data?' + q, { headers: { 'x-telegram-init-data': initData }, cache: 'no-store' })
@@ -276,7 +277,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     state.busy = true;
     var to = state.live ? Date.now() : state.to, from = to - WINDOW[state.tf];
     state.from = from; state.toMs = to;
-    $('when').textContent = (state.book === 'rpi' ? 'Pro + RPI · ' : 'Pro only · ') + state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(to) + ' (UTC+1) · all tabs';
+    $('when').textContent = BOOK_LABEL[state.book] + ' · ' + state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(to) + ' (UTC+1) · all tabs';
     loadPerf();
     api({ tf: state.tf, from: from, to: to }).then(function (d) { draw(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
       .catch(function (e) { if (!e.stale) msg('Could not load: ' + e.message); })
@@ -310,7 +311,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     if (!L) return;
     if (L.paused === undefined) L.paused = state.paused; else state.paused = L.paused;
     state.L = L;
-    if (L.books) $('bookNote').textContent = L.books.rpi ? '' : 'Pro + RPI is not running (QUOTE_RPI_BOOK off)';
+    if (L.books) $('bookNote').textContent = [!L.books.rpi ? 'Pro + RPI is not running (QUOTE_RPI_BOOK off)' : '', L.books.nohang === false ? 'No hanging exit is not running (QUOTE_NOHANG_BOOK off)' : ''].filter(Boolean).join(' · ');
     var p = L.paper, parts = [];
     parts.push('Bot ' + (L.paused == null ? '?' : L.paused ? '<span class="bad">paused</span>' : '<span class="ok">running</span>'));
     parts.push('paper quoting ' + (!p ? 'off' : p.quoting ? '<span class="ok">on</span>' : '<span class="bad">blocked</span>'));
@@ -857,7 +858,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     W.timer = null;
     if (W.ws || !W.ticket || !window.WebSocket) return;
     var ws;
-    try { ws = new WebSocket((location.protocol === 'http:' ? 'ws://' : 'wss://') + location.host + '/app/ws?ticket=' + encodeURIComponent(W.ticket) + (state.book === 'rpi' ? '&book=rpi' : '')); } catch (e) { return; }
+    try { ws = new WebSocket((location.protocol === 'http:' ? 'ws://' : 'wss://') + location.host + '/app/ws?ticket=' + encodeURIComponent(W.ticket) + (state.book !== 'pro' ? '&book=' + state.book : '')); } catch (e) { return; }
     W.ws = ws;
     ws.onopen = function () { W.open = true; W.retry = 0; };
     ws.onmessage = function (e) { W.last = Date.now(); try { onPush(JSON.parse(e.data)); } catch (x) {} };

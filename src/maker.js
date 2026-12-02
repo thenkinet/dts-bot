@@ -497,14 +497,18 @@ export function trackSummary(mk) {
 }
 const dur = (ms) => (ms == null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000 ? `${(ms / 60_000).toFixed(1)} min` : `${(ms / 3_600_000).toFixed(1)} h`);
 
-// PR #94: the two paper books side by side (Pro only, Pro + RPI), for the top of /quotes. Null when only one runs.
-export function describeBooks(pro, rpi) {
-  if (!pro || !rpi) return null;
+// PR #94: the paper books side by side, for the top of /quotes. books = [[label, status], ...] (PR #100: a third,
+// "No hanging exit"). Null when only one runs.
+export function describeBooks(books) {
+  const on = books.filter(([, st]) => st);
+  if (on.length < 2) return null;
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
-  const row = (label, st) => `${label.padEnd(11)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(6)}${String(st.counts.rpiFills || 0).padStart(5)}${n(st.position, 4).padStart(9)}${n(st.maxDrawdown, 2).padStart(7)}`;
-  return ['Paper books side by side (since the last restart)', `${'book'.padEnd(11)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
-    row('Pro only', pro), row('Pro + RPI', rpi),
-    `RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp assumed, unverified).`].join('\n');
+  const row = (label, st) => `${label.padEnd(16)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(6)}${String(st.counts.rpiFills || 0).padStart(5)}${n(st.position, 4).padStart(9)}${n(st.maxDrawdown, 2).padStart(7)}`;
+  const rpi = on.find(([l]) => l === 'Pro + RPI')?.[1];
+  return ['Paper books side by side (since the last restart)', `${'book'.padEnd(16)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
+    ...on.map(([l, st]) => row(l, st)),
+    ...(rpi ? [`RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp assumed, unverified).`] : []),
+    ...(on.some(([l]) => l === 'No hanging exit') ? ['No hanging exit = Pro only quoting with no exit order: positions close only through the skewed ladder (martingale and last resort the same).'] : [])].join('\n');
 }
 
 export function describeMaker(st) {
