@@ -471,5 +471,62 @@ await t('PR #102: fill quality line skips the first noisy fills, scale ignores a
   assert.ok(line.range[0] > -5 && line.range[1] < 10, `scale fits the recent values, not the -25 / +30 spike (${line.range})`);
 });
 
+await t('PR #103: same start, every book cut to when the youngest book started (PnL, fills, markouts, bars, orders)', async () => {
+  const { bookStarts, sameStart, cutFrom, H1_QUOTE_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX } = await import('../src/dashboard.js');
+  const st = fakeStorage(), h0 = 1_800_000_000_000 - (1_800_000_000_000 % 3_600_000);
+  // Pro only from h0, Pro + RPI from h0 + 20 min, No hanging exit from h0 + 40 min.
+  st.m.set(key(H1_QUOTE_PREFIX, h0), { rows: [] }); st.m.set(key(H1_QUOTE_PREFIX, h0 + 60_000), { rows: [] });
+  st.m.set(key(H1_QUOTE_RPI_PREFIX, h0 + 1_200_000), { rows: [] });
+  st.m.set(key(H1_QUOTE_NOHANG_PREFIX, h0 + 2_400_000), { rows: [] });
+  const starts = await bookStarts({ list: st.list });
+  assert.deepEqual(starts, { pro: h0, rpi: h0 + 1_200_000, nohang: h0 + 2_400_000 });
+  assert.equal(sameStart(starts), h0 + 2_400_000, 'the youngest book');
+  assert.equal(sameStart(await bookStarts({ list: st.list, books: ['pro', 'rpi'] })), h0 + 1_200_000, 'only the running books count');
+  assert.equal(sameStart({ pro: null }), null);
+  assert.deepEqual(cutFrom(h0, h0 + 3_600_000, null), { from: h0, cut: null });
+  assert.deepEqual(cutFrom(h0, h0 + 3_600_000, h0 + 600_000), { from: h0 + 600_000, cut: h0 + 600_000 });
+  assert.deepEqual(cutFrom(h0, h0 + 3_600_000, h0 + 3_590_000), { from: h0, cut: null }, 'a window that ends before the start is left uncut');
+  // The Pro book's minutes: a fill and a PnL rise before the cut, another after it.
+  const since = h0 + 1_800_000;
+  const sum = (t, pnl, fills = [], marks = []) => ({ row: [t, 99, 101, 100, 100, 100, 100, 99, 101, 0, pnl, null, null, null, 100, 100, 100], fills, run: 1, pos: [0, 0], marks });
+  for (let i = 0; i < 60; i++) {
+    const t = h0 + i * 60_000;
+    const fills = i === 10 || i === 50 ? [[t + 1000, 1, 99.9, 0.0002, 0, 100, 0.00001]] : [];
+    const marks = i === 10 || i === 50 ? [[t + 1000, 1, 99.9, 0.0002, 1, 1, 1, 1, 1, i, 1, 0]] : [];
+    st.m.set(key(H1_MIN_PREFIX, t), sum(t, i < 30 ? i * 0.1 : 3 + (i - 30) * 0.01, fills, marks));
+  }
+  const all = await readPerf({ list: st.list, from: h0, to: h0 + 3_600_000 });
+  const cut = await readPerf({ list: st.list, from: h0, to: h0 + 3_600_000, since });
+  assert.equal(all.cut, null); assert.equal(cut.cut, since);
+  assert.equal(all.marks.length, 2); assert.equal(cut.marks.length, 1, 'markouts before the start are left out');
+  assert.ok(cut.pnl.t[0] >= since - 60_000, 'PnL starts at the cut');
+  assert.equal(cut.pnl.total[0], 0);
+  assert.ok(Math.abs(cut.totals.pnl - 0.29) < 1e-9, `PnL counted from the cut only (${cut.totals.pnl})`);
+  assert.ok(Math.abs(all.totals.pnl - 3.29) < 1e-9, "uncut: from the window start");
+  assert.equal(cut.totals.volume, Math.round(99.9 * 0.0002 * 100) / 100, 'one fill after the cut');
+  // Bars: a 1h bar keeps its round start, but holds only the minutes and fills after the cut.
+  const b = await readBars({ list: st.list, tf: '1h', from: h0, to: h0 + 3_600_000, since });
+  assert.equal(b.cut, since);
+  assert.equal(b.fills.length, 1); assert.ok(b.fills[0][0] >= since);
+  const b1 = await readBars({ list: st.list, tf: '1m', from: h0, to: h0 + 3_600_000, since });
+  assert.equal(b1.t[0], since, 'the 1m chart starts at the cut');
+  const bAll = await readBars({ list: st.list, tf: '1m', from: h0, to: h0 + 3_600_000 });
+  assert.equal(bAll.t[0], h0); assert.equal(bAll.cut, null);
+  // Orders: none from before the cut.
+  st.m.set(key(H1_MIN_NOHANG_PREFIX, h0), sum(h0, 0));
+  const ord = (t) => [t, t + 5000, 1, 99, 0.0002, 0, 0, 0];
+  st.m.set(key(H1_QUOTE_PREFIX, h0 + 600_000), { rows: [], orders: [ord(h0 + 600_000)], fills: [] });
+  st.m.set(key(H1_QUOTE_PREFIX, since + 60_000), { rows: [], orders: [ord(since + 60_000)], fills: [] });
+  const o = await readOrders({ list: st.list, from: h0, to: h0 + 3_600_000, since });
+  assert.deepEqual(o.orders.map((x) => x[0]), [since + 60_000]);
+});
+
+await t('PR #103: the page has the Same start switch (on by default), sends same=1 and shows the start in use', async () => {
+  assert.ok(DASHBOARD_HTML.includes('id="same" class="on"'));
+  assert.ok(DASHBOARD_HTML.includes('if (state.same) params.same = 1;'));
+  assert.ok(DASHBOARD_HTML.includes('Same start: all books from '));
+  assert.ok(DASHBOARD_HTML.includes("localStorage.setItem('dts.same'"));
+});
+
 if (fails) { console.log(`\n${fails} FAILED`); process.exit(1); }
 console.log('\ndashboard tests passed');
