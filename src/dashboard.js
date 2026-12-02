@@ -534,7 +534,8 @@ export function livePanel(obs, maker, now = Date.now(), risk = null) {
         fillsPerH: s.fillsPerH ?? null, fillTarget: s.cfg?.fillTargetPerH ?? null, fillMult: s.fillMult ?? null, adapt: s.cfg?.adapt ?? null,
       } : null,
       limit: s.cfg?.maxPosition ?? null,
-      marti: s.cfg ? { levels: s.cfg.martiLevels, used: s.entry?.marti ?? 0, resting: s.resting.some((o) => o.role === 'avg'), placed: s.stats.martiPlaced, filled: s.stats.martiFilled } : null,
+      marti: s.cfg ? { levels: s.cfg.martiLevels, used: s.entry?.marti ?? 0, resting: s.resting.some((o) => o.role === 'avg'), placed: s.stats.martiPlaced, filled: s.stats.martiFilled,
+        stepBps: s.cfg.martiStepBps ?? null, timeMs: s.cfg.martiTimeMs ?? null, since: s.entry?.since ?? null } : null,   // PR #91: the triggers, for the Monitor
     };
   }
   return out;

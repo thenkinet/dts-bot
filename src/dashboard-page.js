@@ -38,7 +38,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 .tabs{display:flex;gap:6px;margin-bottom:8px}
 .tabs button{font:inherit;font-weight:600;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
 .tabs button.on{background:var(--text);color:var(--bg);border-color:var(--text)}
-#ov,#mov{position:absolute;left:0;top:0;z-index:2;pointer-events:none}
+#ov,#mov,#pov{position:absolute;left:0;top:0;z-index:2;pointer-events:none}
 .hidden{display:none!important}
 h3{font-size:14px;margin:14px 0 4px}
 .sub{color:var(--muted);font-size:12px;margin:0 0 4px}
@@ -92,7 +92,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   </div>
   <div id="monView" class="hidden">
     <div id="monPrice" class="big"><canvas id="mov"></canvas></div>
-    <div id="monPos" class="mid"><div class="empty" id="mnote"></div></div>
+    <div id="monPos" class="mid"><canvas id="pov"></canvas><div class="empty" id="mnote"></div></div>
     <div class="legend">
       <span><i class="sw" style="border-color:var(--buy);border-top-width:4px"></i><i class="sw" style="border-color:var(--sell);border-top-width:4px;margin-left:-4px"></i>last price</span>
       <span><i class="sw" style="border-color:var(--buy)"></i>bid</span><span><i class="sw" style="border-color:var(--sell)"></i>ask</span>
@@ -100,8 +100,9 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       <span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i>exit of a long</span><span><i class="sw" style="border-color:var(--sell);border-top-width:3px"></i>exit of a short</span>
       <span><b style="color:var(--sell)">×</b><b style="color:var(--buy)">×</b> exit hit</span>
       <span><b style="color:var(--buy)">•</b><b style="color:var(--sell)">•</b> paper orders (1m)</span>
-      <span><i class="sw" style="border-color:var(--buy);border-top-width:3px"></i><i class="sw" style="border-color:var(--sell);border-top-width:3px;margin-left:-4px"></i>resting now (live)</span>
-      <span>below: distance to the exit, % (<b style="color:var(--buy)">long +</b> · <b style="color:var(--sell)">short −</b>)</span>
+      <span><b style="color:var(--buy);font-size:17px;line-height:1">●</b><b style="color:var(--sell);font-size:17px;line-height:1">●</b> resting now (live)</span>
+      <span>below: distance to the exit, % (<b style="color:var(--buy)">long +</b> · <b style="color:var(--sell)">short −</b> · flat = 0)</span>
+      <span><i class="sw" style="border-color:var(--buy);border-top-style:dashed"></i><i class="sw" style="border-color:var(--sell);border-top-style:dashed;margin-left:-4px"></i>martingale: drawdown trigger (level) and 30 min timer (vertical)</span>
     </div>
   </div>
   <div id="tuneView" class="hidden">
@@ -134,7 +135,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
     <h3>Monitor</h3>
-    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit, coloured by the position: blue = we are long, red = we are short. × = an exit hit, at its price inside its bar (same colours: blue = a long closed, red = a short closed). On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Lines to the price axis = the paper orders resting NOW, updated 4 times a second: one appears when an order is placed and goes when it is cancelled or filled (thick = large, thin = small, dashed = the exit). The % chart below: how far the price is from the exit, signed by the position: long = blue, above 0; short = red, below 0. The further from 0, the further the exit; crossing 0 = the exit is reached. Empty = flat (no exit). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
+    <p>Candles = the Paradex last trade price, blue up, red down. Blue = Paradex Pro best bid, red = best ask, at each bar's close. Dashed = our average entry (the position's price). The thick line = our exit, coloured by the position: blue = we are long, red = we are short. × = an exit hit, at its price inside its bar (same colours: blue = a long closed, red = a short closed). On 1m, dots = each paper order where and when it was placed (bids blue, asks red; small, medium, large = its size against the largest order in view; hollow = the exit; strong = still resting), so you can see how often the quotes refresh; the newest 2 hours of the view. Big dots at the right edge = the paper orders resting NOW, updated 4 times a second: one appears when an order is placed and goes when it is cancelled or filled (small, medium, large = its size; hollow = the exit). The % chart below: how far the exit is from the Pro best price that would hit it (a long's exit from the best bid, a short's from the best ask; 4 updates a second), signed by the position: long = blue, above 0; short = red, below 0. The further from 0, the further the exit; crossing 0 = the exit is reached. Flat = a grey line at 0, going on to the right in real time. Dashed on the % chart = the martingale's triggers, coloured by the position: the level = the % where the price is 15 bp against the average entry (about 0.21% for an exit at entry + 6 bp; 30 bp for a 2nd level), so the scale always shows it; the vertical line = when the position has been open 30 min (it then fires only if the price is against the entry). Until then a note says how many minutes are left. Whichever comes first starts the martingale (at most one try every 2 min). Live: 4 updates a second, like the Chart. Zoom and scroll move both charts. The exit is recorded from PR #77 on; last trade candles for older days fill in a few hours after the update.</p>
     <h3>Stats</h3>
     <p><b>PnL</b> from the start of the window: total = spread + inventory − fees. Spread: each fill's distance to our centre price × size. Inventory: what holding the position won or lost. <b>Position</b> each minute; dashed = MAX_POSITION either way. <b>Fill quality</b>: how far our centre price moved 1 s and 10 s after each fill, in bp; right of 0 = in our favour, left = picked off. <b>Per hour</b>: fills, fast cancels, % of the time quoting, quoted spread (nearest bid to nearest ask), the 10 s move, PnL and the largest position (newest 24 hours of the window).</p>
     <p><b>Risk</b>: the real Paradex account, read once a minute (read-only): <b>equity</b> (account value), <b>margin used</b> by open positions and orders (and % of equity), the same at the <b>start</b> of the window, and <b>free margin</b>. <b>Leverage</b> = the paper position's value (BTC × price) ÷ equity, average and maximum over the window. <b>Max position</b>: the cap, in BTC, $ and leverage. <b>Daily loss limit</b> (MAX_DAILY_LOSS): the real account may lose this much from 00:00 UTC (01:00 UTC+1) before the bot halts; "today" = the loss so far. <b>Drawdown limit from start</b>: not in the engine yet. <b>Worst day / today drawdown</b>: the largest fall of the paper PnL inside one UTC day; the worst day needs a full day in the window. While the bot is paused the account is flat, so margin used stays near 0. The account is recorded from PR #81 on.</p>
@@ -302,6 +303,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     settings(p);
     kpis();
     // PR #89: without the live push, the book from the 1 s panel (no placement time: drawn from the last bar)
+    if (p && 'marti' in p) { M.marti = p.marti; if (tab === 'mon') hitsSoon(); }   // PR #91: the martingale triggers
     if (p && p.resting && !(M.restAt && Date.now() - M.restAt < 3000)) {
       M.resting = p.resting.map(function (o) { return [null, null, o.side === 'BUY' ? 1 : -1, o.price, o.size, 0, o.exit ? 1 : 0, -1]; });
       if (tab === 'mon') hitsSoon();
@@ -609,7 +611,9 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       ask: a.addLineSeries({ color: faint(C('sell')), lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: 'ask', crosshairMarkerVisible: false }),
       entry: a.addLineSeries({ color: C('text'), lineWidth: 1, lineStyle: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'entry', crosshairMarkerVisible: false }),
       exit: a.addLineSeries({ color: C('text'), lineWidth: 3, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'exit', crosshairMarkerVisible: false }),
-      gap: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }) };
+      gap: b.addLineSeries({ color: C('text'), lineWidth: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }),
+      // PR #91 (Thierry): the martingale's drawdown trigger, as a % on the same scale (a series, so the scale always keeps it in view)
+      trig: b.addLineSeries({ color: C('text'), lineWidth: 1, lineStyle: 2, lineType: 1, priceLineVisible: false, lastValueVisible: true, title: 'martingale', crosshairMarkerVisible: false, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }) };
     M.charts.gap.createPriceLine({ price: 0, color: C('muted'), lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
     var link = function (from, to) {
       from.timeScale().subscribeVisibleLogicalRangeChange(function (r) { if (M.sync || !r) return; M.sync = true; to.timeScale().setVisibleLogicalRange(r); M.sync = false; });
@@ -643,27 +647,23 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       });
       g.globalAlpha = 1;
     }
-    // PR #89 (Thierry): the paper orders resting NOW, live (every frame of the push): a line from where each order was
-    // placed to the price axis, thick = large, thin = small (against the largest resting order), dashed = the exit.
-    // Each appears when it is placed and goes when it is cancelled or filled. Every timeframe.
+    // PR #91 (Thierry): the paper orders resting NOW, live (every frame of the push): one dot each at the current time
+    // (just right of the last bar), no line. Small, medium, large = its size against the largest resting order;
+    // hollow = the exit. Each appears when it is placed and goes when it is cancelled or filled. Every timeframe.
     if (state.live && M.resting && M.resting.length) {
-      var tsr = c.a.timeScale(), n = state.data ? state.data.t.length : 0, xl = n ? tsr.logicalToCoordinate(n - 1) : null, bigR = 0;
+      var tsr = c.a.timeScale(), n = state.data ? state.data.t.length : 0, xn = n ? tsr.logicalToCoordinate(n) : null, bigR = 0;
+      var xr = Math.max(6, Math.min(xn != null ? xn : right - 10, right - 7));
       M.resting.forEach(function (o) { if (o[4] > bigR) bigR = o[4]; });
       M.resting.forEach(function (o) {
         var y = c.candles.priceToCoordinate(o[3]);
         if (y == null || y < 0 || y > h) return;
-        var x0 = o[0] != null ? xOf(o[0], tsr) : null;
-        if (x0 == null) x0 = xl != null ? xl : right - 30;
-        x0 = Math.max(0, Math.min(x0, right - 6));
-        var rel = bigR ? o[4] / bigR : 1, col = o[2] > 0 ? C('buy') : C('sell');
-        g.globalAlpha = 0.95; g.strokeStyle = col; g.lineWidth = rel <= 1 / 3 ? 1.5 : rel <= 2 / 3 ? 2.5 : 3.5;
-        g.setLineDash(o[6] === 1 ? [5, 3] : []);
-        g.beginPath(); g.moveTo(x0, y); g.lineTo(right, y); g.stroke();
-        g.setLineDash([]);
-        g.beginPath(); g.arc(x0, y, 2.5, 0, 2 * Math.PI); g.fillStyle = col; g.fill();
+        var rel = bigR ? o[4] / bigR : 1, col = o[2] > 0 ? C('buy') : C('sell'), rad = rel <= 1 / 3 ? 3.5 : rel <= 2 / 3 ? 5 : 6.5;
+        g.globalAlpha = 0.95; g.beginPath(); g.arc(xr, y, rad, 0, 2 * Math.PI);
+        if (o[6] === 1) { g.strokeStyle = col; g.lineWidth = 2; g.stroke(); } else { g.fillStyle = col; g.fill(); }
       });
       g.globalAlpha = 1;
     }
+    timerLine();
     (M.hits || []).forEach(function (f) {
       var x = c.a.timeScale().timeToCoordinate(toChart(barStart(f[0], M.bar))), y = c.candles.priceToCoordinate(f[2]);
       if (x == null || y == null || x > right) return;
@@ -671,7 +671,29 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
       var r = 6; g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x - r, y + r); g.lineTo(x + r, y - r); g.stroke();
     });
   }
-  // PR #82: the Monitor's candles are the Paradex last trade price (lo, lh, ll, lc); the gap is measured from it.
+  // PR #91 (Thierry): the martingale's timer on the % chart: a vertical line where the open position reaches 30 min
+  // (60 min for a 2nd level). Still ahead of the last bar: a note with the minutes left instead.
+  function timerLine() {
+    var cv = $('pov'), box = $('monPos'), c = M.charts, mt = M.marti;
+    if (!cv || !c) return;
+    var dpr = window.devicePixelRatio || 1, w = box.clientWidth, h = box.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    var g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    var d = state.data, n = d ? d.t.length : 0, pos = n && d.pos ? d.pos[n - 1] : 0;
+    if (!state.live || !mt || !mt.since || !mt.timeMs || !pos || !n || mt.used >= mt.levels) return;
+    var at = mt.since + mt.timeMs * ((mt.used || 0) + 1), ts = c.a.timeScale(), right = w - c.b.priceScale('right').width();
+    // whole bars only (the same time axis as the price chart): the last bar's centre plus the bars to go
+    var x1 = ts.logicalToCoordinate(n - 1), x0 = ts.logicalToCoordinate(n - 2), col = pos > 0 ? C('buy') : C('sell');
+    var x = x1 == null || x0 == null ? null : x1 + (x1 - x0) * ((at - d.t[n - 1]) / (d.bar || 60000) - 0.5);
+    g.strokeStyle = col; g.fillStyle = col; g.font = '11px -apple-system,system-ui,sans-serif';
+    if (x != null && x >= 0 && x <= right) {
+      g.lineWidth = 1.5; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); g.setLineDash([]);
+      g.textAlign = x > right - 80 ? 'right' : 'left'; g.fillText('martingale timer', x + (x > right - 80 ? -4 : 4), 12);
+    } else if (x != null && x > right) {
+      g.textAlign = 'right'; g.fillText('martingale timer in ' + Math.max(1, Math.round((at - Date.now()) / 60000)) + ' min', right - 4, 12);
+    }
+  }
+  // PR #82: the Monitor's candles are the Paradex last trade price (lo, lh, ll, lc); the gap from the Pro best bid / ask (PR #91).
   function lcandle(d, i) {
     var t = toChart(d.t[i]);
     return !d.lc || d.lc[i] == null ? { time: t } : { time: t, open: d.lo[i], high: d.lh[i], low: d.ll[i], close: d.lc[i] };
@@ -679,23 +701,34 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   function monRow(d, i) {
       // PR #85: the position, exit and price at the bar's last minute with an exit (xpos, xpx), else at its close
       var q = d.xpos && d.xpos[i] != null ? d.xpos[i] : d.pos ? d.pos[i] : null, x = d.exit ? d.exit[i] : null, bid = d.bid[i], ask = d.ask[i];
-      var mid = d.xpx && d.xpx[i] != null ? d.xpx[i] : d.lc && d.lc[i] != null ? d.lc[i] : bid != null && ask != null ? (bid + ask) / 2 : null;
       var side = x == null || !q ? 0 : q > 0 ? -1 : 1;   // -1 = sell exit (long), +1 = buy exit (short)
+      // PR #91 (Thierry): measured from the Pro best price that would hit our exit (4 times a second): a long's sell exit
+      // from the best bid, a short's buy exit from the best ask; the last trade only when that side is missing
+      var mid = side < 0 && bid != null ? bid : side > 0 && ask != null ? ask : d.lc && d.lc[i] != null ? d.lc[i] : null;
       // PR #90 (Thierry): signed by the position: (exit - price) / price, so a long sits above 0 (blue) and a short below (red)
-      var gap = side && mid ? ((x - mid) / mid) * 100 : null;
+      // PR #91 (Thierry): flat = 0, so the line goes on to the right in real time (a flat line = a flat position)
+      var gap = side && mid ? ((x - mid) / mid) * 100 : !q ? 0 : null;
       var e = d.entry && q ? d.entry[i] : null;
-      return { open: !!(d.pos && d.pos[i]), t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e };
+      // PR #91 (Thierry): where the martingale fires on its drawdown: the price at entry -/+ its step (15 bp, 30 bp for a 2nd
+      // level), shown as its distance to the exit, the same measure as the line (long: above 0; short: below 0)
+      var mt = M.marti, step = mt && mt.stepBps ? mt.stepBps * ((mt.used || 0) + 1) : 15, tp = side && e ? e * (1 + (side < 0 ? -step : step) / 10000) : null;
+      var trig = tp ? ((x - tp) / tp) * 100 : null;
+      return { open: !!(d.pos && d.pos[i]), t: toChart(d.t[i]), exit: side ? x : null, side: side, gap: gap == null ? null : Math.round(gap * 1000) / 1000, entry: e == null ? null : e, trig: trig == null ? null : Math.round(trig * 1000) / 1000 };
   }
   function monRows(d) { var out = []; for (var i = 0; i < d.t.length; i++) out.push(monRow(d, i)); return out; }
   var exitPt = function (r) { return r.exit == null ? { time: r.t } : { time: r.t, value: r.exit, color: r.side < 0 ? C('buy') : C('sell') }; };   // PR #90 (Thierry): by position: long blue, short red
-  var gapPt = function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: r.side < 0 ? C('buy') : C('sell') }; };   // side -1 = long: blue
+  var gapPt = function (r) { return r.gap == null ? { time: r.t } : { time: r.t, value: r.gap, color: !r.side ? C('muted') : r.side < 0 ? C('buy') : C('sell') }; };   // side -1 = long: blue; flat: grey at 0
+  var trigPt = function (r) { return r.trig == null ? { time: r.t } : { time: r.t, value: r.trig, color: r.side < 0 ? C('buy') : C('sell') }; };
   var entryPt = function (r) { return r.entry == null ? { time: r.t } : { time: r.t, value: r.entry }; };
   // PR #82: the live push moves the last bar of the Monitor too (4 times a second), not only the 5 s poll.
   function monLive(d, j) {
     if (!M.charts || tab !== 'mon') return;
     M.n = d.t.length;   // the chart follows a new bar itself here (drawMon must not shift again)
     var c = M.charts, r = monRow(d, j), t = toChart(d.t[j]), v = function (a) { return a[j] == null ? { time: t } : { time: t, value: a[j] }; };
-    try { c.candles.update(lcandle(d, j)); c.bid.update(v(d.bid)); c.ask.update(v(d.ask)); c.exit.update(exitPt(r)); c.entry.update(entryPt(r)); c.gap.update(gapPt(r)); } catch (e) {}
+    // PR #91 (Thierry): live, the % follows the position NOW: flat since the last frame = 0 at once (the bar's
+    // exit stays drawn on the price chart, as in PR #85, but the % no longer waits for the next bar)
+    var g = d.pos && !d.pos[j] ? { t: t, gap: 0, side: 0 } : r;
+    try { c.candles.update(lcandle(d, j)); c.bid.update(v(d.bid)); c.ask.update(v(d.ask)); c.exit.update(exitPt(r)); c.entry.update(entryPt(r)); c.gap.update(gapPt(g)); c.trig.update(trigPt(d.pos && !d.pos[j] ? { t: t } : r)); } catch (e) {}
     hitsSoon();
     monState(r, d.t.length);
   }
@@ -705,12 +738,12 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var c = M.charts, open = !!(last && last.open && last.exit != null);
     if (M.open !== open) {
       M.open = open;   // PR #85: titles off too (the axis kept an empty "exit" / "entry" tag)
-      c.exit.applyOptions({ lastValueVisible: open, title: open ? 'exit' : '' }); c.gap.applyOptions({ lastValueVisible: open });
+      c.exit.applyOptions({ lastValueVisible: open, title: open ? 'exit' : '' });   // PR #91: the % label stays (0.00 when flat)
       c.entry.applyOptions({ lastValueVisible: open, title: open ? 'entry' : '' });
     }
     var el = $('mnote');
-    el.className = 'empty' + (n && !open ? ' flat' : '');
-    el.textContent = !n ? 'No data in this window' : open ? '' : 'Flat now: no exit';
+    el.className = 'empty';   // PR #91 (Thierry): no flat tag: the % line sits at 0 instead
+    el.textContent = !n ? 'No data in this window' : '';
   }
   function barStart(t, bar) { return Math.floor((t + TZ * 1000) / bar) * bar - TZ * 1000; }
   function drawMon(d, first) {
@@ -722,7 +755,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var ser = function (v) { return d.t.map(function (t, i) { return v[i] == null ? { time: toChart(t) } : { time: toChart(t), value: v[i] }; }); };
     c.candles.setData(d.t.map(function (_, i) { return lcandle(d, i); }));
     c.bid.setData(ser(d.bid)); c.ask.setData(ser(d.ask));
-    c.exit.setData(R.map(exitPt)); c.entry.setData(R.map(entryPt)); c.gap.setData(R.map(gapPt));
+    c.exit.setData(R.map(exitPt)); c.entry.setData(R.map(entryPt)); c.gap.setData(R.map(gapPt)); c.trig.setData(R.map(trigPt));
     M.hits = (d.fills || []).filter(function (f) { return f[4] === 1; }); M.bar = d.bar;
     // Both charts get the same view, set on each (the link only follows later zooms and scrolls).
     var n = d.t.length, r = keep || (n > 120 ? { from: n - 120, to: n + 3 } : { from: -0.5, to: n + 3 });

@@ -293,7 +293,24 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
   assert.match(DASHBOARD_HTML, /resting now \(live\)/);
   assert.match(DASHBOARD_HTML, /long = blue, above 0; short = red, below 0/);
   assert.match(DASHBOARD_HTML, /value: r\.exit, color: r\.side < 0 \? C\('buy'\) : C\('sell'\)/, 'exit line by position too');
-  assert.match(DASHBOARD_HTML, /var gap = side && mid \? \(\(x - mid\) \/ mid\) \* 100 : null;/);
+  assert.match(DASHBOARD_HTML, /var gap = side && mid \? \(\(x - mid\) \/ mid\) \* 100 : !q \? 0 : null;/, 'PR #91: flat = 0');
+});
+
+await t('PR #91: the page script parses (a comment once swallowed closing braces)', () => {
+  const scripts = [...DASHBOARD_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length > 0);
+  for (const js of scripts) new Function(js);   // throws a SyntaxError if the page would not run
+});
+
+await t('PR #91 Monitor: resting orders as dots only (no line to the axis); the % line sits at 0 when flat, no flat tag', () => {
+  assert.doesNotMatch(DASHBOARD_HTML, /lineTo\(right, y\)/);
+  assert.match(DASHBOARD_HTML, /rad = rel <= 1 \/ 3 \? 3\.5 : rel <= 2 \/ 3 \? 5 : 6\.5/);
+  assert.doesNotMatch(DASHBOARD_HTML, /Flat now: no exit/);
+  assert.match(DASHBOARD_HTML, /color: !r\.side \? C\('muted'\)/);
+  assert.match(DASHBOARD_HTML, /title: 'martingale'/, 'the drawdown trigger as a series on the % chart');
+  assert.match(DASHBOARD_HTML, /martingale timer in /, 'the 30 min timer');
+  assert.match(DASHBOARD_HTML, /var mid = side < 0 && bid != null \? bid : side > 0 && ask != null \? ask/, 'long: from the best bid; short: from the best ask');
+  assert.match(DASHBOARD_HTML, /the Pro best price that would hit it/);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
