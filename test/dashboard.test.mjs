@@ -291,7 +291,9 @@ await t('PR #86 Monitor: paper orders as dots sized by relative size, and the vi
 await t('PR #89 Monitor: the paper orders resting now, live from the push (and the panel as fallback)', () => {
   assert.match(DASHBOARD_HTML, /M\.resting = p\.resting; M\.restAt = Date\.now\(\)/);
   assert.match(DASHBOARD_HTML, /resting now \(live\)/);
-  assert.match(DASHBOARD_HTML, /red = we are long \(the exit sells\), blue = we are short/);
+  assert.match(DASHBOARD_HTML, /long = blue, above 0; short = red, below 0/);
+  assert.match(DASHBOARD_HTML, /value: r\.exit, color: r\.side < 0 \? C\('buy'\) : C\('sell'\)/, 'exit line by position too');
+  assert.match(DASHBOARD_HTML, /var gap = side && mid \? \(\(x - mid\) \/ mid\) \* 100 : null;/);
 });
 
 await t('page (PR #66): 1 s refresh, a Chart and a Tuning tab, the order layer, no trading button', () => {
