@@ -115,7 +115,15 @@ export class Maker {
     if (this.cfgRpi && m.retailBid > 0 && m.retailAsk > m.retailBid) {
       const rs = ((m.retailAsk - m.retailBid) / ((m.retailAsk + m.retailBid) / 2)) * 10_000;
       rw = widths(this.cfg, { sigma1sBps: this.vol.sigma1s(), apiSpreadBps: rs, widen: params.widen, fillMult: onWidth ? this.fillMult : 1, position: this.oms.position, flat });
-      rbook = quoteBook(this.cfgRpi, { centre: c.price, halfBps: rw.halfBps, halfBySide: rw.side, kappaMult, flat, depthBps: rw.depthBps,
+      // PR #98: from the Retail touch: the nearest level at the Retail best price on each side (in bp from the centre),
+      // scaled by the inventory push/pull of the width (the side that adds sits further, the side that reduces closer)
+      let rHalf = rw.halfBps, rSide = rw.side;
+      if (this.cfg.rpiFromTouch) {
+        const tb = Math.max(0, ((c.price - m.retailBid) / c.price) * 10_000), ta = Math.max(0, ((m.retailAsk - c.price) / c.price) * 10_000);
+        const k = (s) => (rw.side?.[s] && rw.halfBps > 0 ? rw.side[s] / rw.halfBps : 1);
+        rSide = { BUY: tb * k('BUY'), SELL: ta * k('SELL') }; rHalf = (rSide.BUY + rSide.SELL) / 2;
+      }
+      rbook = quoteBook(this.cfgRpi, { centre: c.price, halfBps: rHalf, halfBySide: rSide, kappaMult, flat, depthBps: rw.depthBps,
         noLossEntry, bestBid: m.retailBid, bestAsk: m.retailAsk, position: this.oms.position, hanging, inflight: inflightNow, params, block });
       for (const o of rbook.orders) o.role = 'rpi';
     }

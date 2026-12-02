@@ -50,7 +50,8 @@ export function quoteConfig(env = {}) {
   const maxPos = num(env.MAX_POSITION, 0);
   return {
     mode: env.QUOTING === 'shadow' ? 'shadow' : 'off',            // there is no "live" mode in this code
-    fair: ['reference', 'api-vamp', 'retail-vamp'].includes(env.QUOTE_FAIR) ? env.QUOTE_FAIR : 'reference',
+    // PR #98: 'retail-mid' = the Retail (RPI) book's mid as the centre (Thierry's proposal, /replay row 'centre RPI mid')
+    fair: ['reference', 'api-vamp', 'retail-vamp', 'retail-mid'].includes(env.QUOTE_FAIR) ? env.QUOTE_FAIR : 'reference',
     levels: clamp(Math.round(num(env.QUOTE_LEVELS, 5)), 1, 20),
     lot,                                                          // one order's size (BTC); >= Paradex's $10 minimum
     tick: num(env.QUOTE_TICK, 0.1),
@@ -154,6 +155,9 @@ export function quoteConfig(env = {}) {
     // Exits and the martingale stay Pro orders. QUOTE_RPI_FEE_BPS: the RPI maker fee, 0.5 bp ASSUMED (unverified).
     rpiShare: env.QUOTE_RPI === 'on' ? clamp(num(env.QUOTE_RPI_SHARE, 0.5), 0, 1) : 0,
     rpiFeeBps: num(env.QUOTE_RPI_FEE_BPS, num(env.QUOTE_MAKER_FEE_BPS, 0.5)),
+    // PR #98 (Thierry): the RPI ladder starts at the Retail touch (its nearest bid at the Retail best bid, ask at the
+    // best ask; inventory still pushes the adding side out in the same ratio). "off" = from the width, as PR #94.
+    rpiFromTouch: env.QUOTE_RPI_FROM_TOUCH !== 'off',
   };
 }
 
@@ -176,6 +180,7 @@ export class Premium {
 export function centre(cfg, m, premium) {
   if (cfg.fair === 'api-vamp') return m.apiVamp > 0 ? { price: m.apiVamp, src: 'api-vamp' } : null;
   if (cfg.fair === 'retail-vamp') return m.retailVamp > 0 ? { price: m.retailVamp, src: 'retail-vamp' } : null;
+  if (cfg.fair === 'retail-mid') return m.retailMid > 0 ? { price: m.retailMid, src: 'retail-mid' } : null;
   const ref = m.reference?.price;
   if (!(ref > 0) || premium?.v == null) return null;
   return { price: ref * (1 + premium.v), src: `reference (${m.reference.src})`, premiumBps: premium.v * 10_000 };

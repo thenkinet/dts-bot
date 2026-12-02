@@ -221,7 +221,7 @@ export function rangeLine(runs) {
     const rng = s.rangeN ? `, ladder depth ${n(s.rangeSum / s.rangeN)} bp (p80 range over one rest)` : `, ladder depth ${n(r.cfg.depthBps)} bp (fixed)`;
     return `${r.label}: nearest ${n(r.st.avgHalfBps)} bp${rng}, lots per level bids ${T.levels.BUY.map(n).join(' ')}, asks ${T.levels.SELL.map(n).join(' ')}`;
   };
-  const parts = [runs[0], runs.find((r) => r.label === 'ATR p80 range')].map(one).filter(Boolean);
+  const parts = [runs[0], ...['ATR p80 range', 'range p90', 'range p95', 'range 1 h window'].map((l) => runs.find((r) => r.label === l))].map(one).filter(Boolean);
   return parts.length > 1 ? `Ladder spread:\n${parts.map((x) => `  ${x}`).join('\n')}` : '';
 }
 
@@ -257,9 +257,16 @@ export function replayVariants(env) {
     { label: 'today', env },
     // PR #94 (Thierry): the second paper book, Pro quoting plus RPI orders in the Retail book (one position)
     { label: 'Pro + RPI', env: { ...env, QUOTE_RPI: 'on' } },
+    { label: 'RPI from width', env: { ...env, QUOTE_RPI: 'on', QUOTE_RPI_FROM_TOUCH: 'off' } },   // PR #98: RPI ladder as PR #94 (not from the touch)
     // PR #92 (Thierry): today fills on trades AND when the best opposite price reaches our order; this row is the old model
     // PR #97 (Thierry): ladder depth = p80 of the Binance range over one rest period, flatter beta (κ <= 2.5)
     { label: 'ATR p80 range', env: { ...env, QUOTE_RANGE_MODE: 'on' } },
+    // PR #98 (Thierry): the same range at p90 / p95, and over the last hour only (follows volatility faster)
+    { label: 'range p90', env: { ...env, QUOTE_RANGE_MODE: 'on', QUOTE_RANGE_PCT: '90' } },
+    { label: 'range p95', env: { ...env, QUOTE_RANGE_MODE: 'on', QUOTE_RANGE_PCT: '95' } },
+    { label: 'range 1 h window', env: { ...env, QUOTE_RANGE_MODE: 'on', QUOTE_RANGE_HOURS: '1' } },
+    // PR #98 (Thierry): the Retail (RPI) mid as the centre, instead of Binance x premium
+    { label: 'centre RPI mid', env: { ...env, QUOTE_FAIR: 'retail-mid' } },
     { label: 'trades only', env: { ...env, QUOTE_BOOK_CROSS: 'off' } },
     // PR #93 (Thierry): a wider position limit, same lot and same resting volume per side (QUOTE_SIDE_MAX stays at
     // today's MAX_POSITION), so only the cap moves. Paper only: wrangler's MAX_POSITION also caps live trading.

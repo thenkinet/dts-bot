@@ -105,6 +105,7 @@ QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fe
 QUOTE_RPI_BOOK = "on"            # PR #94 (Thierry): a 2nd paper book side by side, "Pro + RPI" (dashboard switch, /quotes rpi, /replay row). "off" = Pro only
 QUOTE_RPI_SHARE = "0.5"          # ...half of each side's volume rests as RPI orders in the Retail book (Retail takers only), half on Pro; one MAX_POSITION
 QUOTE_RPI_FEE_BPS = "0.5"        # ...RPI maker fee ASSUMED 0.5 bp (unverified: Paradex has not answered yet)
+QUOTE_RPI_FROM_TOUCH = "on"      # PR #98 (Thierry): the RPI ladder starts at the Retail best bid/ask (the touch). "off" = from the width (PR #94)
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.
 LATENCY_TEST = "on"              # "on" = the command works; anything else = it refuses
