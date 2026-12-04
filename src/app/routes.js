@@ -10,12 +10,17 @@
 //   GET  /m/api/me                signed in? passkeys list
 //   POST /m/api/devices/remove    {id} remove a passkey (needs Face ID in the last 5 min)
 //   POST /m/api/logout
+//   PR #111, alerts on the phone (Web Push from our own Worker):
+//   GET  /m/sw.js                 the service worker: shows each push, confirms it, opens the inbox on tap
+//   GET  /m/api/push/key          our public push key;  POST /m/api/push/subscribe {subscription}  (signed in)
+//   GET  /m/api/push/inbox        the last alerts + push status (signed in);  POST /m/api/push/test (signed in)
+//   POST /m/api/push/ack {id}     "shown on the phone" (from the service worker);  POST /m/api/push/seen {id}
 //
 // store: AppDesk over RPC (desk.js) or a fake with the same methods (tests).
 
 import { registrationOptions, loginOptions, verifyRegistration, verifyAssertion, randomId } from './passkey.js';
 import { makeSession, checkSession, readCookie, sessionCookie, clearCookie } from './session.js';
-import { APP_HTML, MANIFEST, ICON_PNG } from './page.js';
+import { APP_HTML, MANIFEST, ICON_PNG, SW_JS } from './page.js';
 
 export const ENROL_TTL_MS = 10 * 60_000;     // a setup link works once, for 10 minutes
 export const CHALLENGE_TTL_MS = 5 * 60_000;  // a Face ID request must be answered within 5 minutes
@@ -57,6 +62,15 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     if (p === '/m' || p === '/m/') return new Response(APP_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
     if (p === '/m/manifest.webmanifest') return new Response(MANIFEST, { headers: { 'content-type': 'application/manifest+json', 'cache-control': 'max-age=3600' } });
     if (p === '/m/icon.png') return new Response(ICON_PNG, { headers: { 'content-type': 'image/png', 'cache-control': 'max-age=86400' } });
+    // Scope "/" so it serves the dashboard (/app) and this page; no-cache so a new version is picked up.
+    if (p === '/m/sw.js') return new Response(SW_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/' } });
+    if (p === '/m/api/push/key') return json({ key: await store.pushKey() });
+    if (p === '/m/api/push/inbox') {
+      const u = await appUser(request, env, store);
+      if (!u.ok) return json({ error: 'Not signed in.' }, 401);
+      const [items, status] = await Promise.all([store.pushInbox(60), store.pushStatus()]);
+      return json({ items, status });
+    }
     if (p === '/m/api/me') {
       const u = await appUser(request, env, store);
       if (!u.ok) return json({ signedIn: false, enrolled: (await store.list('pk:')).length > 0 });
@@ -67,7 +81,10 @@ export async function handleApp(request, env, store, url = new URL(request.url))
   }
   if (request.method !== 'POST') return new Response('method not allowed', { status: 405 });
   // Our own page only: a POST from any other site is refused (with SameSite cookies, a second lock).
-  if (request.headers.get('origin') !== url.origin) return json({ error: 'wrong origin' }, 403);
+  // PR #111: the service worker's "shown" / "seen" may come without an Origin header; nothing else may.
+  const origin0 = request.headers.get('origin');
+  const swCall = p === '/m/api/push/ack' || p === '/m/api/push/seen';
+  if (origin0 !== url.origin && !(swCall && origin0 == null)) return json({ error: 'wrong origin' }, 403);
   if (!env.ADMIN_TOKEN) return json({ error: 'ADMIN_TOKEN is not set in Cloudflare' }, 503);
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return json({ error: 'bad request' }, 400);
@@ -120,6 +137,21 @@ export async function handleApp(request, env, store, url = new URL(request.url))
   }
 
   if (p === '/m/api/logout') return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
+
+  // ---- PR #111: alerts on the phone ----
+  const okId = (x) => typeof x === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(x);
+  if (p === '/m/api/push/ack') return json({ ok: okId(body.id) ? await store.pushAck(body.id) : false });
+  if (p === '/m/api/push/seen') return json({ ok: okId(body.id) ? await store.pushSeen(body.id) : false });
+  if (p.startsWith('/m/api/push/')) {
+    const u = await appUser(request, env, store);
+    if (!u.ok) return json({ error: 'Not signed in.' }, 401);
+    if (p === '/m/api/push/subscribe') {
+      try { await store.pushSubscribe(body.subscription, u.credId, origin); } catch (e) { return json({ error: String(e?.message || e) }, 400); }
+      return json({ ok: true });
+    }
+    if (p === '/m/api/push/unsubscribe') { if (typeof body.endpoint === 'string') await store.pushUnsubscribe(body.endpoint); return json({ ok: true }); }
+    if (p === '/m/api/push/test') return json({ ok: true, ...(await store.pushTest()) });
+  }
 
   if (p === '/m/api/devices/remove') {
     const u = await appUser(request, env, store);

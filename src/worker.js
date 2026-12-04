@@ -966,8 +966,12 @@ async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
 // PR #108: every alert the bot raises on its own goes through here (notify.js adds the level: ● CRITICAL,
 // ▲ WARNING, ■ INFO). Telegram is the only way out today; the home-screen app's Web Push comes later.
 // Answers to commands keep using telegram() directly.
+// PR #111: and to the DTS app (inbox + Web Push to the phone). AppDesk stores and pushes on its own, so this
+// waits only for the hand-over, never for Apple. Telegram is unchanged.
 function alert(env, level, text) {
-  return notify((t) => telegram(env, t), level, text);
+  const app = appStore(env);
+  const toApp = app ? app.appAlert(level, text).catch((e) => console.log(JSON.stringify({ event: 'app.alert_handover_failed', error: String(e?.message || e) }))) : null;
+  return Promise.all([notify((t) => telegram(env, t), level, text), toApp]).then(([sent]) => sent);
 }
 
 async function telegram(env, text, chatId = env.TELEGRAM_CHAT_ID, parseMode) {
