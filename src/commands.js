@@ -64,6 +64,10 @@ export async function runCommand(env, line, out) {
     // PR #114, read-only: what the long-term archive (R2) holds, what is still to save.
     await out.pre(await archiveStatus({ sources: SOURCES, env }).catch((e) => `Archive: could not read it (${String(e?.message || e).slice(0, 150)}).`));
   }
+  if (cmd === '/depthsize') {
+    // PR #119, read-only: the 1-hour depth size test (how big recording the order book at every change would be).
+    await out.pre((await (await engine(env).fetch('https://engine/depthsize')).text()).slice(0, 3800));
+  }
   if (cmd === '/feed') {
     // H1, read-only: what the live feed sees now, and who leads.
     const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
@@ -136,7 +140,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {},
+  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -206,6 +210,7 @@ export const COMMANDS = [
   { command: 'app', description: 'Set up the DTS app on your iPhone: one-time link (10 min)' },
   { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
   { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
+  { command: 'depthsize', description: 'Depth size test: how big saving every order book change would be' },
 ];
 export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),

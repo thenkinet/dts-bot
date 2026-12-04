@@ -124,12 +124,14 @@ export class Feed {
       const f = this.fair();
       if (f) this.series.paradexFair.push(at, f.fair);
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
+      this.sizeDepth('api', this.lob, at);
     } else if (family === 'order_book_retail') {
       this.lobRetail.apply(d, at);
       this.keepBest(d, at);
       const rb = this.lobRetail.best();
       if (rb.bid > 0 && rb.ask > 0) this.series.paradexRetail.push(at, (rb.bid + rb.ask) / 2);
       const sp = this.spreadsNow(at); this.spreads.add(at, sp.api, sp.retail);
+      this.sizeDepth('retail', this.lobRetail, at);
     } else if (family === 'trades') {
       const tr = this.trades.onTrade(d, at);
       if (tr) {
@@ -144,6 +146,13 @@ export class Feed {
     } else if (family === 'fills') {
       this.oms.onFill(d, at);
     }
+  }
+
+  // PR #119: the 1-hour depth size test (depth-size.js), read-only, after the book and fair price are done.
+  // Off unless the engine plugs a DepthSizer in (this.depthSize); it never breaks the feed.
+  sizeDepth(book, lob, at) {
+    if (!this.depthSize) return;
+    try { this.depthSize.onBook(book, lob, at); } catch { /* a measurement never breaks the feed */ }
   }
 
   // Paradex's own best prices, when a book message carries them (null on the plain snapshot feed).
