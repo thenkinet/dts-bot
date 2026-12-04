@@ -8,12 +8,21 @@
 // every tab, live push included, shows the book picked. PR #100: a third, "No hanging exit" (Pro only, no exit order).
 // PR #107: a fourth, "Pro + RPI, no hanging exit".
 // Scripts: Telegram's own Mini App script, and Lightweight Charts 4.2.0 (pinned) from unpkg.
+// PR #109: the same page is the DTS app's home (home-screen icon, passkey sign-in at /m). Opened from the icon
+// (standalone), Telegram's script is not loaded and /app/data is asked with the app's sign-in cookie instead.
 export const DASHBOARD_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>DTS dashboard</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="manifest" href="/m/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/m/icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DTS">
+<script>
+// PR #109: Telegram's script only outside the home-screen app (in Telegram, as before).
+if (!(window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true)) document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
+</script>
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{color-scheme:light;--bg:#ffffff;--card:#f5f5f4;--text:#191919;--muted:#666666;--grid:#ececec;--line:#d6d6d6;
@@ -157,6 +166,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <h3>Every tab</h3>
     <p><b>Pro only / Pro + RPI / No hanging exit / Pro + RPI, no hanging exit</b> (top switch): four paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills). <b>No hanging exit</b> = Pro only quoting with no exit order at average entry + 6 bp: a position closes only when the skewed ladder gets filled on the other side (martingale and the last resort as in the other books; the last resort walks the ladder's no-loss limit). Compare it with Pro only on PnL and the 1 min markout (Stats). Recorded from PR #100 on. <b>Pro + RPI, no hanging exit</b> = the Pro + RPI book with no exit order either (both ladders close the position); compare it with Pro + RPI. Recorded from PR #107 on.</p>
     <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
+    <p><b>DTS app</b> (PR #109): this dashboard also opens from a DTS icon on your iPhone home screen, without Telegram. Set it up once: send <b>/app</b> to the bot, open the link in Safari, tap <b>Set up with Face ID</b> (a passkey saved in Apple Passwords), then Share → Add to Home Screen. Signed in for 30 days; passkeys are listed and removed at <a href="/m">/m</a>. Telegram keeps working as before.</p>
     <p><b>Same start</b> (button next to the books, on by default): the books started at different times (Pro only first, Pro + RPI with PR #94, No hanging exit with PR #100, Pro + RPI, no hanging exit with PR #107), so each one's totals covered a different stretch of time. With Same start on, every tab of every book (PnL, fills, fill quality, volume, fees, charts, orders) starts when the youngest running book started, so switching books compares exactly the same time range. The line under the switch says which start time is in use and when each book started (UTC+1). If the window you look at ends before that time (◀ into the past), it is shown uncut. Off = each book from its own start, as before. Once every book has 7 days of history, the starts line up by themselves.</p>
     <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Volume traded</b>: the total paper volume in the window, in $ (every fill, both sides). Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
@@ -183,7 +193,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var C = function (n) { return css.getPropertyValue('--' + n).trim(); };
   var $ = function (id) { return document.getElementById(id); };
   var msg = function (t) { $('msg').textContent = t || ''; };
-  if (!initData) { msg('Open this page from the Dashboard button in your DTS bot chat in Telegram.'); return; }
+  // PR #109: no Telegram launch data = the DTS app: /app/data uses the passkey sign-in cookie; not signed in -> /m.
+  var inApp = !initData;
   if (!window.LightweightCharts) { msg('The chart library did not load. Check the connection and reopen.'); return; }
 
   // Every time on this page is UTC+1 (Thierry's rule). The chart library draws UTC, so times are shifted by 1 h.
@@ -224,8 +235,8 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     if (state.same) params.same = 1;   // PR #103: same start for all books
     var bk = state.book, sm = state.same;   // an answer for the other book (switched meanwhile) is dropped
     var q = Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
-    return fetch('/app/data?' + q, { headers: { 'x-telegram-init-data': initData }, cache: 'no-store' })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); if (bk !== state.book || sm !== state.same) { var x = new Error('book switched'); x.stale = true; throw x; } return j; }); });
+    return fetch('/app/data?' + q, { headers: inApp ? {} : { 'x-telegram-init-data': initData }, cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { return r.json().then(function (j) { if (r.status === 401 && j.signin) { location.replace('/m?from=app'); var s = new Error('sign in'); s.stale = true; throw s; } if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); if (bk !== state.book || sm !== state.same) { var x = new Error('book switched'); x.stale = true; throw x; } return j; }); });
   }
 
   function candle(d, i) {

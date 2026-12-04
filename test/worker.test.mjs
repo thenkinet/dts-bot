@@ -86,7 +86,9 @@ await t('PR #108: an alert reaches Telegram with its level in front (shape + wor
   assert.equal(r.status, 200);
   const m = calls.find((c) => c.url.endsWith('/sendMessage'));
   assert.equal(m.body.chat_id, '111');
-  assert.match(m.body.text, /^■ INFO · Alert received: \{"ts":\d+,"msg":"hi"\}\nbot PR #108$/);
+  const { VERSION } = await import('../src/version.js');
+  assert.match(m.body.text, /^■ INFO · Alert received: \{"ts":\d+,"msg":"hi"\}\nbot /);
+  assert.ok(m.body.text.endsWith(`bot ${VERSION}`));
   assert.ok(!m.body.text.includes(base.SIGNAL_SECRET));
 });
 

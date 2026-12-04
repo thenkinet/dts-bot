@@ -48,6 +48,8 @@ import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
 import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
+import { handleApp, appUser, createEnrolLink } from './app/routes.js';
+export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -1025,12 +1027,16 @@ const COMMANDS = [
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
   { command: 'flow', description: 'Binance order-flow study: Retail trend follower + maker alarm (paper), e.g. /flow 12h' },
   { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
+  { command: 'app', description: 'Set up the DTS app on your iPhone: one-time link (10 min)' },
   { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
 }).catch(() => {});
 const allowedUsers = (env) => String(env.TELEGRAM_USER_IDS || '').split(',').map((x) => x.trim()).filter(Boolean);
+// PR #109: the DTS app's store (AppDesk). One object, named 'app'.
+const appStore = (env) => (env.APP ? env.APP.get(env.APP.idFromName('app')) : null);
+const APP_TICKET_KEY = (env) => `app:${env.ADMIN_TOKEN}`;   // live-push tickets for app sign-ins (not Telegram's)
 const telegramLinked = (env) => Boolean(env.TELEGRAM_CHAT_ID) && allowedUsers(env).length > 0;
 
 // Secrets the bot needs, by name. /health reports which are set, never their values.
@@ -1293,6 +1299,13 @@ export default {
       return target.fetch(`https://engine/h1/export${url.search}`);
     }
 
+    // PR #109: the DTS app (home-screen web app): set up, passkey sign-in, its icon. Never trades.
+    if (url.pathname === '/m' || url.pathname.startsWith('/m/')) {
+      const store = appStore(env);
+      if (!store) return new Response('The app store (APP binding) is not deployed yet.', { status: 503 });
+      return handleApp(request, env, store, url);
+    }
+
     // The trade dashboard (PR #63): a Telegram Mini App, opened from the bot's Dashboard button. The page
     // itself holds no data; /app/data answers only to Telegram's signed launch data from an allowed user.
     // Read-only: there is no route here that trades.
@@ -1303,23 +1316,36 @@ export default {
     // sends is ignored.
     if (url.pathname === '/app/ws') {
       if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
-      if (!(await checkTicket(env.TELEGRAM_BOT_TOKEN, url.searchParams.get('ticket'), { allowedIds: allowedUsers(env) }))) return new Response('forbidden', { status: 403 });
+      const ticket = url.searchParams.get('ticket');
+      const okTicket = (await checkTicket(env.TELEGRAM_BOT_TOKEN, ticket, { allowedIds: allowedUsers(env) }))
+        || (Boolean(env.ADMIN_TOKEN) && await checkTicket(APP_TICKET_KEY(env), ticket, { allowedIds: ['app'] }));   // PR #109: signed in by the app
+      if (!okTicket) return new Response('forbidden', { status: 403 });
       const book = parseBook(url.searchParams.get('book'));
       return engine(env).fetch(`https://engine/live${book === 'pro' ? '' : `?book=${book}`}`, { headers: { upgrade: 'websocket' } });
     }
     if (url.pathname === '/app/data') {
-      const who = await checkInitData(request.headers.get('x-telegram-init-data'), { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
-      if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
-      const q = new URLSearchParams();
-      for (const k of ['from', 'to', 'step', 'tf', 'view', 'book', 'same']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       // PR #66: the page asks every second; it reads the pause flag on every 10th ask only (lite=1 the others),
       // and the order view does not need it.
       const lite = url.searchParams.get('lite') === '1' || url.searchParams.get('view') === 'orders';
+      const initData = request.headers.get('x-telegram-init-data');
+      let who;
+      if (initData) who = await checkInitData(initData, { botToken: env.TELEGRAM_BOT_TOKEN, allowedIds: allowedUsers(env) });
+      else {
+        // PR #109: opened in the DTS app: the passkey sign-in cookie. The store (removed passkey?) is read on the
+        // full asks only, so the 1 s polls stay cheap.
+        const store = appStore(env);
+        const u = store ? await appUser(request, env, store, { checkStore: !lite }) : { ok: false };
+        if (!u.ok) return Response.json({ error: 'Sign in to the DTS app', signin: true }, { status: 401, headers: { 'cache-control': 'no-store' } });
+        who = { ok: true, userId: 'app', app: true };
+      }
+      if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
+      const q = new URLSearchParams();
+      for (const k of ['from', 'to', 'step', 'tf', 'view', 'book', 'same']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
       const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), lite ? null : controlCall(env, '').catch(() => null)]);
       const j = await r.json();
       if (j.live && !lite) j.live.paused = ctl ? Boolean(ctl.halted) : null;
       // PR #66: a 5-minute ticket for the live push (/app/ws), on the full asks.
-      if (!lite && r.ok) j.ws = await makeTicket(env.TELEGRAM_BOT_TOKEN, who.userId);
+      if (!lite && r.ok) j.ws = await makeTicket(who.app ? APP_TICKET_KEY(env) : env.TELEGRAM_BOT_TOKEN, who.userId);
       return Response.json(j, { status: r.status, headers: { 'cache-control': 'no-store' } });
     }
 
@@ -1349,7 +1375,7 @@ export default {
         if (cmd === '/start' || cmd === '/help') {
           await setCommands(env);                                  // refreshes the menu after an update
           await dashboardButton(env, url.origin);                  // PR #63: the Dashboard button next to the message box
-          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /flow [hours], /oi, /dashboard.');
+          await telegram(env, 'Linked. Commands: /status, /check, /spread, /latency, /binance, /feed, /version, /killall, /flatten, /resume, /latencytest, /placeprobe, /egress, /quotes, /replay [hours], /export [hours], /flow [hours], /oi, /dashboard, /app.');
         }
         if (cmd === '/dashboard') {
           // PR #63: the trade dashboard (read-only). Sets the chat's Dashboard button and sends one to tap.
@@ -1357,6 +1383,12 @@ export default {
           const sent = await telegramButton(env, 'Trade dashboard (read-only): prices, paper quotes and paper fills. Tap the button below, or the Dashboard button next to the message box.',
             { text: '📈 Open dashboard', web_app: { url: `${url.origin}/app` } });
           if (!sent || !ok) await telegram(env, `Telegram refused the dashboard button${ok ? '' : ' (menu)'}. It works only in a private chat with the bot.`);
+        }
+        if (cmd === '/app') {
+          // PR #109: a one-time link (10 min) to set up the DTS app on the iPhone with a passkey (Face ID).
+          const store = appStore(env);
+          if (!store) await telegram(env, 'The app is not deployed yet (APP binding missing).');
+          else await telegram(env, `Set up the DTS app on your iPhone (works once, for 10 minutes):\n${await createEnrolLink(store, url.origin)}\n\nOpen it in Safari (in Telegram: tap ⋯ then Open in Safari), tap "Set up with Face ID", then Share → Add to Home Screen. Telegram keeps working as before.`);
         }
         if (cmd === '/check') {
           // A post-only bid 10% below the market cannot fill; it is cancelled at once.

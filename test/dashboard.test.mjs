@@ -426,7 +426,9 @@ await t('/app: the page, with no data, no secret and no trading button', async (
 
 await t('/app/data: refused without Telegram sign-in or for another user; never reaches the engine', async () => {
   engineCalls.length = 0;
-  assert.equal((await worker.fetch(req('/app/data'), env)).status, 403);
+  const none = await worker.fetch(req('/app/data'), env);   // PR #109: no Telegram data = the DTS app: asked to sign in
+  assert.equal(none.status, 401);
+  assert.equal((await none.json()).signin, true);
   const other = initData({ auth_date: String(nowS), user: user(999) });
   assert.equal((await worker.fetch(req('/app/data', { headers: { 'x-telegram-init-data': other } }), env)).status, 403);
   assert.equal(engineCalls.length, 0);
