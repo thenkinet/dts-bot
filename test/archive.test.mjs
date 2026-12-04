@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN } from '../src/archive/archive.js';
 import { SOURCES } from '../src/archive/sources.js';
 import { dtsSource, DTS_PREFIXES, minuteDatasets } from '../src/archive/source-dts.js';
-import { TRADES } from '../src/archive/schemas.js';
+import { TRADES, CANDLES, FUNDING } from '../src/archive/schemas.js';
+import { paradexHistorySource, klineRow } from '../src/archive/source-paradex-history.js';
+import { binanceResearchSource, BINANCE_DAILY } from '../src/archive/source-binance-research.js';
+import { createHash } from 'node:crypto';
 import { SNAPSHOT_COLS } from '../src/feed.js';
 import { TRADE_COLS } from '../src/trades.js';
 import { H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from '../src/strategy.js';
@@ -72,7 +75,7 @@ function fakeEngine({ end, hours = 3, rowsPerMin = 600, skipMinutes = new Set() 
   return { store, readRange, calls };
 }
 
-const env = { MARKET: 'BTC-USD-PERP', H1_KEEP_DAYS: '7', SNAPSHOT_MS: '100', QUOTE_LEVELS: '5', QUOTE_EXIT_BPS: '6',
+const env = { ARCHIVE_PARADEX_HISTORY: 'off', MARKET: 'BTC-USD-PERP', H1_KEEP_DAYS: '7', SNAPSHOT_MS: '100', QUOTE_LEVELS: '5', QUOTE_EXIT_BPS: '6',
   PARADEX_PRIVATE_KEY: 'secret', PARADEX_RETAIL_ACCOUNT: '0xabc', ADMIN_TOKEN: 'x', TELEGRAM_USER_IDS: '1', MAX_POSITION: '0.002' };
 
 await t('paths: venue / market / dataset / date folders, hour in the file name; progress files sort by time', () => {
@@ -88,7 +91,7 @@ await t('paths: venue / market / dataset / date folders, hour in the file name; 
 
 await t('settings snapshot: the recording and quoting settings, never a key, token, account or Telegram id', () => {
   const s = settingsSnapshot(env);
-  assert.deepEqual(Object.keys(s).sort(), ['H1_KEEP_DAYS', 'MARKET', 'MAX_POSITION', 'QUOTE_EXIT_BPS', 'QUOTE_LEVELS', 'SNAPSHOT_MS']);
+  assert.deepEqual(Object.keys(s).sort(), ['ARCHIVE_PARADEX_HISTORY', 'H1_KEEP_DAYS', 'MARKET', 'MAX_POSITION', 'QUOTE_EXIT_BPS', 'QUOTE_LEVELS', 'SNAPSHOT_MS']);
   assert.ok(!JSON.stringify(s).includes('secret') && !JSON.stringify(s).includes('0xabc'));
 });
 
@@ -134,18 +137,18 @@ await t('cron: oldest hours first, at most 4 a run, done hours never redone; set
   const eng = fakeEngine({ end: Date.parse('2026-12-04T12:00:00Z'), hours: 6 });
   const bucket = new FakeBucket();
   const keepEnv = { ...env, H1_KEEP_DAYS: '1' };   // look back 24 h: 6 hours with data, the rest empty
-  const r1 = await runArchive({ bucket, sources: SOURCES, env: keepEnv, readRange: eng.readRange, now, version: 'PR #114' });
+  const r1 = await runArchive({ sources: SOURCES, env: { ...keepEnv, ARCHIVE: bucket }, readRange: eng.readRange, now, version: 'PR #114' });
   assert.equal(r1[0].error, null);
   assert.equal(r1[0].saved.length, MAX_HOURS_PER_RUN);
   assert.equal(r1[0].saved[0].hour, Date.parse('2026-12-03T12:00:00Z'), 'the oldest kept hour comes first');
   assert.equal(r1[0].due, 24);
   let runs = 1;
   while ((await hoursDue({ bucket, source: dtsSource, market: 'BTC-USD-PERP', env: keepEnv, now })).length) {
-    await runArchive({ bucket, sources: SOURCES, env: keepEnv, readRange: eng.readRange, now, version: 'PR #114' }); runs++;
+    await runArchive({ sources: SOURCES, env: { ...keepEnv, ARCHIVE: bucket }, readRange: eng.readRange, now, version: 'PR #114' }); runs++;
   }
   assert.equal(runs, 6);
   const before = bucket.puts;
-  const again = await runArchive({ bucket, sources: SOURCES, env: keepEnv, readRange: eng.readRange, now, version: 'PR #114' });
+  const again = await runArchive({ sources: SOURCES, env: { ...keepEnv, ARCHIVE: bucket }, readRange: eng.readRange, now, version: 'PR #114' });
   assert.equal(again[0].saved.length, 0); assert.equal(bucket.puts, before, 'nothing redone');
   const last = await (await bucket.get(indexPath({ source: 'dts', market: 'BTC-USD-PERP', hour: Date.parse('2026-12-04T11:00:00Z') }))).json();
   assert.equal(last.version, 'PR #114');
@@ -164,7 +167,7 @@ await t('an engine error stops that run; the next run retries the same hour (no 
   const bucket = new FakeBucket();
   let n = 0;
   const flaky = async (...a) => { if (++n === 3) throw new Error('engine read h1s: -> HTTP 500'); return eng.readRange(...a); };
-  const r = await runArchive({ bucket, sources: SOURCES, env: { ...env, H1_KEEP_DAYS: '1' }, readRange: flaky, now, version: 'x' });
+  const r = await runArchive({ sources: SOURCES, env: { ...{ ...env, ARCHIVE: bucket }, H1_KEEP_DAYS: '1' }, readRange: flaky, now, version: 'x' });
   assert.match(r[0].error, /HTTP 500/);
   assert.equal(r[0].saved.length, 0);
   const due = await hoursDue({ bucket, source: dtsSource, market: 'BTC-USD-PERP', env: { ...env, H1_KEEP_DAYS: '1' }, now });
@@ -172,28 +175,113 @@ await t('an engine error stops that run; the next run retries the same hour (no 
 });
 
 await t('/archive status: hours saved, still to save, incomplete hours, last hour size; says so when no bucket', async () => {
-  assert.match(await archiveStatus({ bucket: null, sources: SOURCES, env }), /not connected/);
+  assert.match(await archiveStatus({ sources: SOURCES, env }), /dts: bucket ARCHIVE not connected yet/);
   const end = Date.parse('2026-12-04T12:00:00Z');
   const skip = new Set(Array.from({ length: 20 }, (_, i) => end - H + i * 60_000));   // 11h: 20 minutes missing
   const eng = fakeEngine({ end, hours: 2, skipMinutes: skip });
   const bucket = new FakeBucket();
   const e1 = { ...env, H1_KEEP_DAYS: '1' };
   const now = end + 5 * 60_000;
-  for (let i = 0; i < 7; i++) await runArchive({ bucket, sources: SOURCES, env: e1, readRange: eng.readRange, now, version: 'x' });
-  const text = await archiveStatus({ bucket, sources: SOURCES, env: e1, now });
-  assert.match(text, /24 hours saved, 2026-12-03 12h to 2026-12-04 11h UTC/);
+  for (let i = 0; i < 7; i++) await runArchive({ sources: SOURCES, env: { ...e1, ARCHIVE: bucket }, readRange: eng.readRange, now, version: 'x' });
+  const text = await archiveStatus({ sources: [dtsSource], env: { ...e1, ARCHIVE: bucket }, now });
+  assert.match(text, /dts \(BTC-USD-PERP\): 24 hours saved, 2026-12-03 12h to 2026-12-04 11h UTC/);
   assert.match(text, /To save: 0 hours/);
   assert.match(text, /Incomplete hours \(100 ms rows under 95%\): 23, latest 2026-12-04 11h UTC/);   // 22 empty hours + the gappy 11h
   assert.match(text, /100 ms rows 66\.7% complete/);
 });
 
-await t('sources: each has the shared shape (id, kind, keepHours, collect); ids are unique', () => {
+await t('sources: each has the shared shape (id, kind, keepHours or range, collect); ids are unique', () => {
   const ids = new Set();
   for (const s of SOURCES) {
     assert.equal(typeof s.id, 'string'); assert.ok(!ids.has(s.id)); ids.add(s.id);
     assert.ok(['recorder', 'history'].includes(s.kind));
-    assert.equal(typeof s.keepHours, 'function'); assert.equal(typeof s.collect, 'function');
+    assert.ok(typeof s.keepHours === 'function' || typeof s.range === 'function'); assert.equal(typeof s.collect, 'function');
   }
+});
+
+
+await t('Paradex history (PR #115): one day of trades (all pages), candles last/mark/index, funding; newest day first', async () => {
+  const day = Date.parse('2026-12-02T00:00:00Z');
+  const urls = [];
+  const fetchFn = async (u) => {
+    urls.push(u);
+    const q = new URL(u);
+    if (q.pathname.endsWith('/trades')) {
+      if (!q.searchParams.get('cursor')) return Response.json({ results: [{ id: 't2', created_at: day + 2000, price: '92001.5', size: '0.01', side: 'SELL', trade_type: 'FILL' }], next: 'p2' });
+      return Response.json({ results: [{ id: 't1', created_at: day + 1000, price: '92000', size: '0.02', side: 'BUY', trade_type: 'FILL' }], next: null });
+    }
+    if (q.pathname.endsWith('/klines')) {
+      const a = Number(q.searchParams.get('start_at'));
+      const kind = q.searchParams.get('price_kind');
+      return Response.json({ results: kind === 'mark' ? [{ time: a, open: 1, high: 2, low: 0.5, close: 1.5, volume: 0 }] : [[a, 10, 11, 9, 10.5, 3]] });
+    }
+    if (q.pathname.endsWith('/funding/data')) return Response.json({ results: [{ created_at: day + 5, funding_rate: '0.0001', funding_rate_8h: '0.0008', funding_premium: '1.2', funding_index: '55' }], next: null });
+    return new Response('nope', { status: 404 });
+  };
+  const bucket = new FakeBucket();
+  const e = { MARKET: 'BTC-USD-PERP', PARADEX_ENV: 'prod', ARCHIVE_PARADEX_FROM: '2026-12-01', ARCHIVE: bucket };
+  const now = Date.parse('2026-12-04T09:00:00Z');
+  const due = await hoursDue({ bucket, source: paradexHistorySource, market: 'BTC-USD-PERP', env: e, now });
+  assert.deepEqual(due.map((h) => new Date(h).toISOString().slice(0, 10)), ['2026-12-03', '2026-12-02', '2026-12-01'], 'yesterday back to the start, newest first');
+  const rec = await archiveHour({ bucket, source: paradexHistorySource, market: 'BTC-USD-PERP', hour: day, env: e, fetchFn, now, version: 'x' });
+  assert.ok(urls.every((u) => u.startsWith('https://api.prod.paradex.trade/v1/')));
+  assert.equal(rec.files['trades-history'].key, 'v1/venue=paradex/market=BTC-USD-PERP/dataset=trades-history/date=2026-12-02/paradex_BTC-USD-PERP_trades-history_2026-12-02.csv.gz');
+  const tr = (await gunzip((await bucket.get(rec.files['trades-history'].key)).bytes)).trim().split('\n');
+  assert.equal(tr[0], TRADES.join(','));
+  assert.deepEqual(tr.slice(1), [`paradex,BTC-USD-PERP,${day + 1000},,92000,0.02,1,,t1`, `paradex,BTC-USD-PERP,${day + 2000},,92001.5,0.01,-1,,t2`], 'both pages, oldest first');
+  const cd = (await gunzip((await bucket.get(rec.files['candles-1m'].key)).bytes)).trim().split('\n');
+  assert.equal(cd[0], CANDLES.join(','));
+  assert.equal(cd.length - 1, 12, '3 prices x 4 six-hour asks, one candle each here');
+  assert.ok(cd.some((l) => l.startsWith(`paradex,BTC-USD-PERP,mark,${day},1,2,0.5,1.5`)), 'object-shaped klines read too');
+  assert.ok(cd.some((l) => l.startsWith(`paradex,BTC-USD-PERP,index,${day},10,11,9,10.5`)), 'underlying saved as index');
+  const fu = (await gunzip((await bucket.get(rec.files.funding.key)).bytes)).trim().split('\n');
+  assert.equal(fu[0], FUNDING.join(','));
+  assert.equal(fu[1], `paradex,BTC-USD-PERP,${day + 5},0.0001,0.0008,1.2,55`);
+  assert.equal(rec.trades, 2); assert.equal(rec.version, null, 'history days carry no settings');
+  assert.ok((await bucket.get('v1/_index/source=paradex-history/market=BTC-USD-PERP/date=2026-12-02/day.json')), 'daily progress file');
+  // A Paradex error: no progress file, retried next run.
+  const r = await runArchive({ sources: [paradexHistorySource], env: e, fetchFn: async () => new Response('busy', { status: 429 }), now, version: 'x' });
+  assert.match(r[0].error, /HTTP 429/);
+  assert.equal(klineRow([1, '2', 3, 4, 5, 6])[1], 2);
+});
+
+await t('Binance research (PR #115): own bucket, off unless on; zips kept as published after the checksum; one file in memory at a time', async () => {
+  const day = Date.parse('2026-12-01T00:00:00Z');
+  const research = new FakeBucket(), archive = new FakeBucket();
+  const body = (name) => new TextEncoder().encode(`zip of ${name}`);
+  let inFlight = 0, maxInFlight = 0;
+  const fetchFn = async (u) => {
+    const name = u.split('/').pop();
+    if (name.includes('premiumIndex') || u.includes('/premiumIndexKlines/')) return new Response('no', { status: 404 });
+    if (name.endsWith('.CHECKSUM')) {
+      const zip = name.replace('.CHECKSUM', '');
+      return new Response(`${createHash('sha256').update(body(zip)).digest('hex')}  ${zip}\n`);
+    }
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    const r = new Response(body(name)); setTimeout(() => inFlight--, 0); await new Promise((x) => setTimeout(x, 1));
+    return r;
+  };
+  const now = Date.parse('2026-12-04T09:00:00Z');
+  const off = await runArchive({ sources: [binanceResearchSource], env: { RESEARCH: research, ARCHIVE: archive }, fetchFn, now });
+  assert.equal(off.length, 0, 'off by default');
+  const e = { RESEARCH: research, ARCHIVE: archive, ARCHIVE_BINANCE_RESEARCH: 'on', ARCHIVE_BINANCE_FROM: '2026-12-01' };
+  const due = await hoursDue({ bucket: research, source: binanceResearchSource, market: 'BTCUSDT', env: e, now });
+  assert.deepEqual(due.map((h) => new Date(h).toISOString().slice(0, 10)), ['2026-12-02', '2026-12-01'], 'up to 2 days ago, newest first');
+  const r = await runArchive({ sources: [binanceResearchSource], env: e, fetchFn, now, version: 'x' });
+  assert.equal(r[0].error, null); assert.equal(r[0].saved.length, 2);
+  assert.equal(archive.objects.size, 0, 'nothing from Binance in our own archive');
+  const k = 'v1/venue=binance/market=BTCUSDT/dataset=perp-aggTrades/date=2026-12-01/BTCUSDT-aggTrades-2026-12-01.zip';
+  assert.ok(research.objects.has(k));
+  assert.equal(new TextDecoder().decode(research.objects.get(k).bytes), 'zip of BTCUSDT-aggTrades-2026-12-01.zip');
+  const idx = await (await research.get('v1/_index/source=binance-research/market=BTCUSDT/date=2026-12-01/day.json')).json();
+  assert.deepEqual(idx.missing, ['perp-premiumIndex-1m'], 'a file Binance lacks is listed, not fatal');
+  assert.equal(Object.keys(idx.files).length, BINANCE_DAILY.length - 1);
+  assert.equal(maxInFlight, 1, 'downloads one at a time');
+  // A corrupted download stops the day (no progress file), so it is fetched again next run.
+  const bad = async (u) => (u.endsWith('.CHECKSUM') ? new Response('00ff  x') : new Response('zip'));
+  const r2 = await runArchive({ sources: [binanceResearchSource], env: { ...e, ARCHIVE_BINANCE_FROM: '2026-11-30' }, fetchFn: bad, now });
+  assert.match(r2[0].error, /checksum mismatch/);
+  assert.ok(!research.objects.has('v1/_index/source=binance-research/market=BTCUSDT/date=2026-11-30/day.json'));
 });
 
 await t('gzip round trip', async () => {
