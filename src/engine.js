@@ -28,6 +28,10 @@ import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
 import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo } from './common.js';
 import { binanceFromHere, probeFromHere, whereAmI } from './probes.js';
 import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
+import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
+import { LOGS, LOG_PREFIX, captureConsole, describeLogs } from './logbook.js';
+import { VERSION } from './version.js';
+import { compareAccount } from './reconcile.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
 // in the alarm handler (alarms never overlap). Latest signal wins: older queued signals are
@@ -64,6 +68,14 @@ export function missingSettings(env) {
 export class Engine extends DurableObject {
   // When this copy of the engine started: it restarts on each deploy (up to 5 min later) or eviction.
   bornAt = Date.now();
+
+  // PR #122: every console line of the engine is also kept for the technical log (logbook.js), and each start
+  // (a deploy, up to 5 min later, or an eviction) is one line of it.
+  constructor(ctx, env) {
+    super(ctx, env);
+    captureConsole('engine');
+    console.log(JSON.stringify({ event: 'engine.start', level: 'warning', version: VERSION, cfVersion: env?.CF_VERSION_METADATA?.id ?? null, cfAt: env?.CF_VERSION_METADATA?.timestamp ?? null }));
+  }
 
   // One Paradex client per Engine instance, so its login token is reused (review D8).
   // How long reading the pause flag takes from here, and where both objects live. Read-only: the
@@ -124,6 +136,11 @@ export class Engine extends DurableObject {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
+        // PR #122: the exchange-style records (one prefix per account) and the technical log, kept like the rows.
+        for (const prefix of [...LEDGER_NAMES.map(ledgerPrefix), LOG_PREFIX]) {
+          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
+          if (old.length) await st.delete(old);
+        }
         // PR #116: Binance trades are kept a shorter time (H1_BINANCE_TRADES_KEEP_HOURS); the archive has them by then.
         for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX]) {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
@@ -131,6 +148,8 @@ export class Engine extends DurableObject {
         }
       },
     }).start();
+    // PR #122: our real account's exchange-style records (orders and fills from Paradex's private channels).
+    if (loggedIn) this._h1.ledger('paradex');
     // PR #119: the 1-hour depth size test (depth-size.js), read-only: counts Paradex book changes and their
     // size in memory, saves nothing; stops by itself after 3 h. Shown by /depthsize.
     this._depth ||= new DepthSizer();
@@ -148,6 +167,7 @@ export class Engine extends DurableObject {
           log: b.id === 'pro' ? (e) => console.log(JSON.stringify(e)) : (e) => console.log(JSON.stringify({ ...e, book: b.id })) });
         // The main book records into the Observer itself; the others into their own book (obs.addBook, PR #94).
         if (b.id === 'pro') attachMaker(this._h1, maker); else attachMaker(this._h1, maker, this._h1.addBook(b.id));
+        maker.oms.records = paperLedgerHooks(this._h1.ledger(b.id));   // PR #122: its exchange-style records
         this._makers[b.id] = maker;
       }
     }
@@ -272,6 +292,44 @@ export class Engine extends DurableObject {
         .finally(() => { this._latencyTest = null; });
       this.ctx.waitUntil(this._latencyTest);
       return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+    }
+    // PR #122: the Worker hands over its own log lines (commands, alerts, app) at the end of each request.
+    if (url.pathname === '/log' && request.method === 'POST') {
+      const body = await request.json().catch(() => null);
+      LOGS.addRows(Array.isArray(body?.rows) ? body.rows.slice(0, 2000) : []);
+      return Response.json({ ok: true });
+    }
+    // PR #122, read-only: the /logs answer (last hour of the technical log: counts, latest warnings and errors).
+    if (url.pathname === '/logs') {
+      const hours = Math.min(24, Math.max(1, Number(url.searchParams.get('hours')) || 1));
+      const from = Date.now() - hours * 3_600_000;
+      const saved = [...(await st.list({ prefix: LOG_PREFIX, start: h1Key(LOG_PREFIX, from - (from % 60_000)) })).values()].flatMap((v) => v?.rows || []);
+      const rows = [...saved, ...LOGS.lines].filter((r) => r[0] >= from);
+      return new Response(describeLogs(rows, { hours }));
+    }
+    // PR #122, read-only: Paradex's own history of our account (fills, orders) for one window of at most one hour,
+    // for the archive (archive/source-paradex-account.js). GET calls only, with the login token.
+    if (url.pathname === '/archive/account') {
+      const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
+      if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
+      if (!looksSet(this.env.PARADEX_ACCOUNT) || !looksSet(this.env.PARADEX_PRIVATE_KEY)) return Response.json({ error: 'no Paradex keys' }, { status: 400 });
+      const px = this.px(), m = encodeURIComponent(this.env.MARKET);
+      const pages = async (path) => {
+        const out = [];
+        let cursor = null;
+        for (let i = 0; i < 50; i++) {
+          const j = await px.priv('GET', `${path}?market=${m}&start_at=${from}&end_at=${to - 1}&page_size=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+          for (const x of j?.results || []) out.push(x);
+          cursor = j?.next || null;
+          if (!cursor || !(j?.results || []).length) break;
+        }
+        return out;
+      };
+      try {
+        return Response.json({ fills: await pages('/fills'), orders: await pages('/orders-history') });
+      } catch (e) {
+        return Response.json({ error: String(e?.message || e).slice(0, 200) }, { status: 502 });
+      }
     }
     if (url.pathname === '/depthsize') {
       // PR #119, read-only: the depth size test (counts in memory only).
@@ -807,6 +865,22 @@ export class Engine extends DurableObject {
       if (Number(env.MAX_DAILY_LOSS) > 0) await this.dailyLoss();
     } catch (e) {
       console.log(JSON.stringify({ event: 'engine.reconcile_failed', error: String(e.message || e) }));
+    }
+    // PR #122: the real account's position and open orders as Paradex shows them, once a minute (2 GET calls).
+    const real = this._h1?.ledgers?.get('paradex');
+    if (real) {
+      try {
+        const [pos, open] = await Promise.all([this.px().positions(), this.px().openOrders(env.MARKET)]);
+        const snap = { position: paradexPosition(pos, env.MARKET), open: paradexOpenOrders(open, env.MARKET), t: Date.now() };
+        // Live reconciliation (reconcile.js): our records vs Paradex; a difference seen 2 minutes in a row is
+        // reported with its numbers and our records adopt Paradex's. Nothing is sent to Paradex.
+        const r = compareAccount(real, snap, (this._recon ||= {}));
+        if (r.diffs.length) console.log(JSON.stringify({ event: r.alert ? 'reconcile.mismatch' : 'reconcile.pending', level: r.alert ? r.alert.level : 'info', diffs: r.diffs.slice(0, 10) }));
+        if (r.alert) await alert(env, r.alert.level, r.alert.text);
+        real.setSnapshot(snap);
+      } catch (e) {
+        console.log(JSON.stringify({ event: 'ledger.account_read_failed', error: String(e.message || e) }));
+      }
     }
     // Every minute: a position without its disaster stop gets one; a stop without a position goes.
     // PR #61: not while Paradex is not ok (it would refuse, and may itself cancel orders far from its price);

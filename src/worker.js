@@ -34,6 +34,7 @@ import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
+import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
@@ -48,7 +49,18 @@ export { APP_COMMANDS } from './commands.js';
 
 // ---------- routes ----------
 export default {
-  async fetch(request, env) {
+  // PR #122: every console line of a request is also kept for the technical log (logbook.js) and handed to the
+  // engine once the answer is out (never awaited by it). The engine's own lines are kept by the engine.
+  async fetch(request, env, ctx) {
+    captureConsole('worker');
+    try {
+      return await this.handle(request, env);
+    } finally {
+      ctx?.waitUntil?.(shipLogs((rows) => engine(env).fetch('https://engine/log', { method: 'POST', body: JSON.stringify({ rows }) })));
+    }
+  },
+
+  async handle(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') {
@@ -323,17 +335,29 @@ export default {
       if (!r.ok) throw new Error(`engine read ${prefix} -> HTTP ${r.status}`);
       return r.json();
     };
-    ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, now: event?.scheduledTime || Date.now(), version: VERSION })
+    // PR #122: Paradex's own history of our account (fills, orders), read by the engine (GET calls only).
+    const readAccount = async (from, to) => {
+      const r = await engine(env).fetch(`https://engine/archive/account?from=${from}&to=${to}`);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`engine account read -> ${j.error || `HTTP ${r.status}`}`);
+      return j;
+    };
+    captureConsole('worker');
+    ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION })
       .then(async (report) => {
         console.log(JSON.stringify({ event: 'archive.run', report }));
         // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us).
         if (env.ARCHIVE) await env.ARCHIVE.put(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), report }), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
+        // PR #122: the hourly reconciliation of our records vs Paradex's: any difference is one app warning.
+        const diffs = report.flatMap((r) => r.saved.map((x) => x.alert).filter(Boolean));
+        if (diffs.length) await alert(env, 'warning', diffs.join('\n\n').slice(0, 3500));
         // Only our own recording warns: it is the one that can be lost (7 days). History sources just retry.
         const failed = report.filter((r) => r.error && SOURCES.find((x) => x.id === r.source)?.kind === 'recorder');
         // At most one warning an hour (the first run of the hour), so a lasting problem doesn't flood the phone.
         if (failed.length && new Date().getUTCMinutes() < 10) {
           await alert(env, 'warning', `Archive: could not save to R2 (${failed.map((r) => `${r.source}: ${r.error}`).join('; ')}). It retries every 10 min; hours stay in the engine for 7 days.`);
         }
-      }));
+      })
+      .finally(() => shipLogs((rows) => engine(env).fetch('https://engine/log', { method: 'POST', body: JSON.stringify({ rows }) }))));
   },
 };

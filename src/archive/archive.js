@@ -99,9 +99,9 @@ export async function hoursDue({ bucket, source, market, env, now }) {
 // A dataset is { venue, dataset, cols, lines, minutes } (written as gzip CSV) or { venue, dataset, raw, ext,
 // name?, contentType?, market?, sha256? } (a file kept as the venue published it, e.g. Binance's zip), or the same
 // with load() instead of raw: downloaded only when written, so one file at a time sits in memory (null = not published).
-export async function archiveHour({ bucket, source, market, hour, env, readRange, fetchFn, now, version }) {
+export async function archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version }) {
   const step = stepOf(source);
-  const out = await source.collect(hour, { readRange, market, env, fetch: fetchFn, now });
+  const out = await source.collect(hour, { readRange, readAccount, market, env, fetch: fetchFn, now });
   const files = {}, missing = [];
   for (const [name, d0] of Object.entries(out)) {
     let d = d0;
@@ -125,7 +125,7 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
   const rec = {
     layout: LAYOUT, source: source.id, kind: source.kind, market, hour, hourUtc: new Date(hour).toISOString(), periodHours: step / HOUR, savedAt: now,
     version: fresh ? version : null, settings: fresh ? settingsSnapshot(env) : null,
-    ...(source.quality ? source.quality(out, env) : {}),
+    ...(source.quality ? source.quality(out, env, hour) : {}),
     ...(missing.length ? { missing } : {}),
     files,
   };
@@ -141,7 +141,7 @@ export const bucketOf = (source, env) => env[source.bucket || 'ARCHIVE'] || null
 
 // The cron job: for each source whose bucket is bound, up to its per-run count of periods not saved yet. Errors stop
 // that source for this run; the next run retries the same period. Sources whose `enabled(env)` is false are skipped.
-export async function runArchive({ sources, env, readRange, fetchFn = (u, i) => fetch(u, i), now = Date.now(), version = '', maxHours }) {
+export async function runArchive({ sources, env, readRange, readAccount, fetchFn = (u, i) => fetch(u, i), now = Date.now(), version = '', maxHours }) {
   const report = [];
   for (const source of sources) {
     const bucket = bucketOf(source, env);
@@ -152,8 +152,8 @@ export async function runArchive({ sources, env, readRange, fetchFn = (u, i) => 
       const due = await hoursDue({ bucket, source, market, env, now });
       r.due = due.length;
       for (const hour of due.slice(0, maxHours ?? source.perRun ?? MAX_HOURS_PER_RUN)) {
-        const rec = await archiveHour({ bucket, source, market, hour, env, readRange, fetchFn, now, version });
-        r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null });
+        const rec = await archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version });
+        r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null, ...(rec.alert ? { alert: rec.alert } : {}) });
       }
     } catch (e) { r.error = String(e?.message || e).slice(0, 200); }
     report.push(r);
