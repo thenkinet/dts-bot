@@ -72,7 +72,7 @@ await t('Engine /log and /logs (PR #122): the Worker hands over its lines; /logs
   await e.fetch(new Request('https://engine/log', { method: 'POST', body: JSON.stringify({ rows: [[now, 'warning', 'worker', 'command', '{"cmd":"/killall"}']] }) }));
   const text = await (await e.fetch(new Request('https://engine/logs'))).text();
   assert.match(text, /Technical log, last 1 h/);
-  assert.match(text, /command \{"cmd":"\/killall"\}/);
+  assert.match(text, /command: cmd: \/killall/);
   assert.match(text, /engine\.start/, 'each start of the engine is a log line');
   assert.equal((await e.fetch(new Request('https://engine/archive/account?from=0&to=7200000'))).status, 400, 'one hour at most');
 });
@@ -380,7 +380,9 @@ await t('Engine (PR #125): /export, /replay and the Download file run in the des
     await e._dataJob;
     const files = sent.filter((x) => x.kind === 'file');
     assert.equal(files.length, 2);
-    assert.equal(gunzipSync(files[0].bytes).toString().trim().split('\n').length, 1 + 30 * 600, 'every row, read in the desk');
+    // 30 minutes, or 29 when the clock passed a whole minute since the test started (the window moves with it)
+    const minutesNow = () => (Date.now() - (Date.now() % 60_000) === m0 ? 30 : 29);
+    assert.ok([1 + 29 * 600, 1 + 30 * 600].includes(gunzipSync(files[0].bytes).toString().trim().split('\n').length), 'every row, read in the desk');
     // A window older than the desk's copy: the engine again.
     const old = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '2' }) }))).json();
     assert.equal(old.where, 'engine');
@@ -392,7 +394,7 @@ await t('Engine (PR #125): /export, /replay and the Download file run in the des
     assert.match(sent.map((x) => x.text).join('\n'), /Computed in \d+ s/);
     const dl = await e.fetch(new Request('https://engine/exportfile?kind=trades&hours=0.5'));
     assert.equal(dl.status, 200);
-    assert.equal(gunzipSync(new Uint8Array(await dl.arrayBuffer())).toString().trim().split('\n').length, 1 + 30);
+    assert.equal(gunzipSync(new Uint8Array(await dl.arrayBuffer())).toString().trim().split('\n').length, 1 + minutesNow());
     assert.deepEqual(calls, ['export', 'replay', 'file']);
     // /feed text says since when the desk holds everything.
     const { describeDesk } = await import('../src/desk-link.js');
