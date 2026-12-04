@@ -62,7 +62,7 @@ export const paradexHistorySource = {
 
     const trades = await pages(fetchFn, `${base}/trades?market=${m}&start_at=${from}&end_at=${to}&page_size=1000`);
     trades.sort((a, b) => Number(a.created_at) - Number(b.created_at));
-    if (trades.length) out.trades = { venue: 'paradex', dataset: 'trades-history', cols: TRADES, minutes: null,
+    if (trades.length) out['trades-history'] = { venue: 'paradex', dataset: 'trades-history', cols: TRADES, minutes: null,
       lines: trades.map((x) => ['paradex', market, cell(Number(x.created_at)), '', cell(x.price), cell(x.size), sideOf(x.side), x.trade_type === 'RPI' ? 1 : '', cell(x.id)].join(',')) };
 
     const candles = [];
@@ -78,7 +78,7 @@ export const paradexHistorySource = {
     if (candles.length) {
       const seen = new Set();
       const lines = candles.sort((a, b) => (a[2] === b[2] ? a[3] - b[3] : a[2] < b[2] ? -1 : 1)).map((r) => r.join(',')).filter((l) => !seen.has(l) && seen.add(l));
-      out.candles = { venue: 'paradex', dataset: 'candles-1m', cols: CANDLES, minutes: null, lines };
+      out['candles-1m'] = { venue: 'paradex', dataset: 'candles-1m', cols: CANDLES, minutes: null, lines };
     }
 
     const funding = await pages(fetchFn, `${base}/funding/data?market=${m}&start_at=${from}&end_at=${to}&page_size=5000`);
@@ -88,6 +88,6 @@ export const paradexHistorySource = {
     return out;
   },
   quality(out) {
-    return { trades: out.trades?.lines.length || 0, candles: out.candles?.lines.length || 0, funding: out.funding?.lines.length || 0 };
+    return { trades: out['trades-history']?.lines.length || 0, candles: out['candles-1m']?.lines.length || 0, funding: out.funding?.lines.length || 0 };
   },
 };

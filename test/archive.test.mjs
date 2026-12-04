@@ -7,6 +7,10 @@ import { TRADES, CANDLES, FUNDING } from '../src/archive/schemas.js';
 import { paradexHistorySource, klineRow } from '../src/archive/source-paradex-history.js';
 import { binanceResearchSource, BINANCE_DAILY } from '../src/archive/source-binance-research.js';
 import { createHash } from 'node:crypto';
+import { binanceLiveSource, BINANCE_LIVE_PREFIXES } from '../src/archive/source-binance-live.js';
+import { Feed, BIN_TRADE_COLS } from '../src/feed.js';
+import { binanceTradeEntries, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, BIN_TRADES_PER_KEY } from '../src/strategy.js';
+import { binancePerpSocket } from '../src/binance-ws.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
 import { TRADE_COLS } from '../src/trades.js';
 import { H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from '../src/strategy.js';
@@ -286,6 +290,73 @@ await t('Binance research (PR #115): own bucket, off unless on; zips kept as pub
 
 await t('gzip round trip', async () => {
   assert.equal(await gunzip(await gzip('a,b\n1,2\n')), 'a,b\n1,2\n');
+});
+
+await t('Binance live trades (PR #116): feed keeps spot + perp of the symbol only, off unless asked; busy minutes split over keys', () => {
+  const f = new Feed({ market: 'BTC-USD-PERP', binanceSymbol: 'BTCUSDT' });
+  f.onBinance({ kind: 'trade', symbol: 'BTCUSDT', price: 100, size: 1, side: 'BUY', exchTs: 5, tradeTs: 4, id: 7, at: 9 });
+  assert.equal(f.drainBinanceTrades(), null, 'off by default: nothing kept');
+  f.recordBinanceTrades();
+  f.onBinance({ kind: 'trade', symbol: 'BTCUSDT', price: 100, size: 1, side: 'BUY', exchTs: 5, tradeTs: 4, id: 7, at: 9 });
+  f.onBinance({ kind: 'trade', symbol: 'ETHUSDT', price: 3, size: 1, side: 'BUY', exchTs: 5, tradeTs: 4, id: 8, at: 9 });
+  f.onBinance({ kind: 'perpTrade', symbol: 'BTCUSDT', price: 101, size: 0.5, side: 'SELL', exchTs: 6, tradeTs: 5, id: 70, at: 10 });
+  const d = f.drainBinanceTrades();
+  assert.deepEqual(d.spot, [[4, 9, 100, 1, 1, 7]]);
+  assert.deepEqual(d.perp, [[5, 10, 101, 0.5, -1, 70]]);
+  assert.deepEqual(f.drainBinanceTrades().spot, [], 'drained');
+  const rows = Array.from({ length: BIN_TRADES_PER_KEY * 2 + 1 }, (_, i) => [i, i, 1, 1, 1, i]);
+  const m = 60_000 * 1000;
+  const e = binanceTradeEntries(H1_BIN_PERP_PREFIX, m, rows);
+  const keys = Object.keys(e).sort();
+  assert.deepEqual(keys, [h1Key(H1_BIN_PERP_PREFIX, m), `${h1Key(H1_BIN_PERP_PREFIX, m)}:1`, `${h1Key(H1_BIN_PERP_PREFIX, m)}:2`]);
+  assert.ok(keys.every((k) => k >= h1Key(H1_BIN_PERP_PREFIX, m) && k < h1Key(H1_BIN_PERP_PREFIX, m + 60_000)), 'all inside the minute range');
+  assert.equal(Object.values(e).reduce((n, v) => n + v.rows.length, 0), rows.length);
+  assert.deepEqual(binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, []), {});
+});
+
+await t('Binance live trades: the perp relay parse carries the trade time and aggregate id', () => {
+  const got = [];
+  const s = binancePerpSocket({ relayFetch: async () => ({}), slot: 'auto', onEvent: (e) => got.push(e), now: () => 0, setTimer: () => 0 });
+  s.onText(JSON.stringify({ e: 'aggTrade', E: 1001, T: 1000, s: 'BTCUSDT', a: 555, p: '92000.1', q: '0.003', m: true }), 1010);
+  assert.equal(got[0].kind, 'perpTrade');
+  assert.equal(got[0].tradeTs, 1000);
+  assert.equal(got[0].id, 555);
+  assert.equal(got[0].side, 'SELL');
+});
+
+await t('Binance live trades: archived hourly as venue=binance trades, spot BTCUSDT and perp BTCUSDT-PERP, on its own progress', async () => {
+  const hour = Date.parse('2026-12-04T10:00:00Z');
+  const store = new Map();
+  for (let i = 0; i < 60; i++) {
+    const m = hour + i * 60_000;
+    Object.assign(store, {});
+    for (const [k, v] of Object.entries(binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, [[m + 1, m + 30, 92000, 0.01, 1, 1000 + i]]))) store.set(k, v);
+    for (const [k, v] of Object.entries(binanceTradeEntries(H1_BIN_PERP_PREFIX, m, i === 5 ? Array.from({ length: BIN_TRADES_PER_KEY + 3 }, (_, j) => [m + j, m + j + 20, 91990, 0.002, -1, j]) : [[m + 2, m + 25, 91990, 0.002, -1, i]]))) store.set(k, v);
+  }
+  const reads = [];
+  const readRange = async (prefix, from, to) => {
+    assert.ok(BINANCE_LIVE_PREFIXES.includes(prefix));
+    reads.push(to - from);
+    return [...store.entries()].filter(([k]) => k.startsWith(prefix) && k >= h1Key(prefix, from) && k < h1Key(prefix, to)).sort(([a], [b]) => (a < b ? -1 : 1));
+  };
+  const bucket = new FakeBucket();
+  const env = { H1_BINANCE_TRADES: 'on', MARKET: 'BTC-USD-PERP', ARCHIVE: bucket };
+  assert.ok(SOURCES.includes(binanceLiveSource));
+  assert.equal(binanceLiveSource.enabled({}), false, 'off unless H1_BINANCE_TRADES = "on"');
+  assert.equal(binanceLiveSource.market(env), 'BTCUSDT');
+  assert.equal(binanceLiveSource.keepHours(env), 48);
+  const rec = await archiveHour({ bucket, source: binanceLiveSource, market: 'BTCUSDT', hour, env, readRange, now: hour + 2 * 3_600_000, version: 'x' });
+  assert.ok(reads.every((ms) => ms <= 10 * 60_000), 'read 10 minutes at a time');
+  assert.equal(rec.files['spot-trades'].key, 'v1/venue=binance/market=BTCUSDT/dataset=trades/date=2026-12-04/binance_BTCUSDT_trades_2026-12-04_10h.csv.gz');
+  assert.equal(rec.files['perp-trades'].key, 'v1/venue=binance/market=BTCUSDT-PERP/dataset=trades/date=2026-12-04/binance_BTCUSDT-PERP_trades_2026-12-04_10h.csv.gz');
+  assert.equal(rec.files['spot-trades'].minutes, 60);
+  assert.equal(rec.files['perp-trades'].minutes, 60, 'the extra key of the busy minute is not counted as a minute');
+  assert.equal(rec.spotTrades, 60);
+  assert.equal(rec.perpTrades, 59 + BIN_TRADES_PER_KEY + 3);
+  const sp = (await gunzip((await bucket.get(rec.files['spot-trades'].key)).bytes)).trim().split('\n');
+  assert.equal(sp[0], TRADES.join(','));
+  assert.equal(sp[1], `binance,BTCUSDT,${hour + 1},${hour + 30},92000,0.01,1,,1000`);
+  assert.ok(await bucket.get('v1/_index/source=binance-live/market=BTCUSDT/date=2026-12-04/10h.json'), 'own progress file');
 });
 
 if (fails) { console.log(`\n${fails} archive test(s) FAILED`); process.exit(1); }

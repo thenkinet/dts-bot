@@ -34,7 +34,7 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
 import { listenAll, describeBinance } from './binance-stream.js';
-import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './strategy.js';
+import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './strategy.js';
 import { egressProbe, describeEgress } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from './maker.js';
@@ -53,6 +53,7 @@ import { randomId } from './app/passkey.js';
 import { runArchive, archiveStatus, LAST_RUN_KEY } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
+import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 
 // ---------- small helpers ----------
@@ -188,6 +189,11 @@ export class Engine extends DurableObject {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
+        // PR #116: Binance trades are kept a shorter time (H1_BINANCE_TRADES_KEEP_HOURS); the archive has them by then.
+        for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX]) {
+          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
+          if (old.length) await st.delete(old);
+        }
       },
     }).start();
     // Step 2 (PR #60), SHADOW ONLY: the quoting loop on paper orders (paper-oms.js has no network and no
@@ -291,7 +297,7 @@ export class Engine extends DurableObject {
     if (url.pathname === '/archive/read') {
       const prefix = url.searchParams.get('prefix');
       const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
-      if (!DTS_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
+      if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
       if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
       const got = await st.list({ prefix, start: h1Key(prefix, from), end: h1Key(prefix, to) });
       return Response.json([...got.entries()]);
