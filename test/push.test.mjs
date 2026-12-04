@@ -264,5 +264,13 @@ await t('Chrome on iPhone: the page asks for Safari and offers the same one-time
   assert.match(APP_HTML, /Please use Safari for DTS/);
 });
 
+await t('Setup on an iPhone that already has its passkey (InvalidStateError) switches to Sign in', () => {
+  const i = APP_HTML.indexOf("e.name === 'InvalidStateError'");
+  assert.ok(i > 0);
+  const blk = APP_HTML.slice(i, i + 500);
+  assert.match(blk, /show\(\['v-signin'\]\)/);
+  assert.match(blk, /prepare\('login'\)/);
+});
+
 if (fails) { console.log(`${fails} push test(s) failed`); process.exit(1); }
 console.log('push tests passed');

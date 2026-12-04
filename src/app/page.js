@@ -202,6 +202,15 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
       if (kind === 'enrol') return post('/m/api/enrol/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: 'iPhone' });
       return post('/m/api/login/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) });
     }).catch(function (e) {
+      // PR #111: "The object is in an invalid state" = InvalidStateError: this iPhone already holds a DTS passkey
+      // (the bot listed it as "already set up"), e.g. from an earlier try. Nothing to set up: offer sign-in.
+      if (kind === 'enrol' && e && e.name === 'InvalidStateError') {
+        setup = null;
+        show(['v-signin']); $('sub').textContent = 'Already set up on this iPhone.';
+        say('This iPhone already has its DTS passkey, so no new setup is needed. Tap Sign in with Face ID.', true);
+        prepare('login').catch(function () {});
+        throw e;
+      }
       say(why(e));
       prepare(kind, p.cred).catch(function () {});   // ready for the next tap
       throw e;
