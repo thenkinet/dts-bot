@@ -32,7 +32,7 @@ const dur = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : ms < 3_600_000
 
 export class FeedHealth {
   // keys: which feeds this engine runs. lastAt(key): our clock (ms) at that feed's last message, or null.
-  // reference(now): { src, price, basisBps } or null. onAlert(text): sends one Telegram message.
+  // reference(now): { src, price, basisBps } or null. onAlert(text, level): sends one alert (notify.js).
   // PR #61: blockers(now) = more reasons not to quote (Paradex's own state); quiet(now) = true while Paradex
   // says it is in a release (alarms stay silent: paradex-state.js sends its own message); inWindow(now) =
   // true in the usual release window (an alert then waits WINDOW_ALERT_AFTER_MS).
@@ -90,11 +90,14 @@ export class FeedHealth {
     }
     if (!down.length && !back.length) return null;
     const g = this.gate(now), lines = [];
-    for (const k of down) lines.push(`⚠️ FEED STALE: ${this.limits[k].label}, nothing for ${c[k].sinceMs == null ? 'ever (never connected)' : dur(c[k].sinceMs)} (limit ${dur(this.limits[k].staleMs)}).`);
-    for (const [k, ms] of back) lines.push(`✅ FEED BACK: ${this.limits[k].label} is live again (was down about ${dur(Math.max(0, ms))}).`);
+    for (const k of down) lines.push(`FEED STALE: ${this.limits[k].label}, nothing for ${c[k].sinceMs == null ? 'ever (never connected)' : dur(c[k].sinceMs)} (limit ${dur(this.limits[k].staleMs)}).`);
+    for (const [k, ms] of back) lines.push(`FEED BACK: ${this.limits[k].label} is live again (was down about ${dur(Math.max(0, ms))}).`);
     lines.push(describeGate(g));
     const text = lines.join('\n');
-    if (this.onAlert) Promise.resolve().then(() => this.onAlert(text)).catch(() => {});
+    // PR #108 (notify.js): a feed quoting needs (Paradex) going stale is critical, any other stale feed a
+    // warning; only "back" lines = info.
+    const level = down.some((k) => this.limits[k].role === 'quotes') ? 'critical' : down.length ? 'warning' : 'info';
+    if (this.onAlert) Promise.resolve().then(() => this.onAlert(text, level)).catch(() => {});
     return text;
   }
 

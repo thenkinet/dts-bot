@@ -44,7 +44,7 @@ export function h1Config(env) {
 export class Observer {
   // save(entries): writes { key: value } to storage. getJwt: login token for our own orders, or null.
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
-  // onAlert(text): one Telegram message when a feed goes stale or comes back (health.js, PR #59).
+  // onAlert(text, level): one alert when a feed goes stale or comes back (health.js, PR #59; level PR #108).
   // readState(): Paradex's system state ("ok", "cancel_only"...), read every 5 s (paradex-state.js, PR #61).
   constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, readState = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
