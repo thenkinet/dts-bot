@@ -43,6 +43,7 @@ import { PaperOms } from './paper-oms.js';
 import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents, chunkText } from './replay-quotes.js';
 import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
 import { openInterest, describeOi } from './binance-rest.js';
+import { notify } from './notify.js';
 import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush, makeTicket, checkTicket } from './live-push.js';
 import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
@@ -164,7 +165,7 @@ export class Engine extends DurableObject {
       // Binance perp through the dts-probe relay (a private service binding), when it is set up.
       relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
       // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
-      onAlert: (text) => telegram(env, text).catch((e) => console.log(JSON.stringify({ event: 'h1.alert_failed', error: String(e.message || e) }))),
+      onAlert: (text, level) => alert(env, level, text),   // PR #108: level from health.js / paradex-state.js
       // PR #61: Paradex's system state (public, no key): releases every weekday ~04:30 UTC (paradex-state.js).
       readState: async () => {
         const r = await fetch(`${BASES[env.PARADEX_ENV || 'prod'] || BASES.prod}/system/state`, { headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } });
@@ -312,7 +313,7 @@ export class Engine extends DurableObject {
           return null;
         } })
         .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return telegram(env, `<pre>${esc(describeLatencyTest(r))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'); })
-        .catch((e) => telegram(env, `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
+        .catch((e) => alert(env, 'warning', `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
         .finally(() => { this._latencyTest = null; });
       this.ctx.waitUntil(this._latencyTest);
       return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
@@ -380,7 +381,7 @@ export class Engine extends DurableObject {
           if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
         })();
       this._dataJob = job
-        .catch((e) => telegram(env, `${isFlow ? 'Flow study' : isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`))
+        .catch((e) => alert(env, 'warning', `${isFlow ? 'Flow study' : isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`))
         .finally(() => { this._dataJob = null; });
       return Response.json({ started: true, hours });
     }
@@ -538,9 +539,9 @@ export class Engine extends DurableObject {
       const waiting = (await st.get('queue')) || [];
       if (!waiting.length && (inflight.resumes || 0) < 1) {
         await st.put('queue', [{ ...inflight, resumes: (inflight.resumes || 0) + 1 }]);
-        await telegram(env, `Signal ${inflight.id} was interrupted mid-execution: resuming it once from the current position.`);
+        await alert(env, 'warning', `Signal ${inflight.id} was interrupted mid-execution: resuming it once from the current position.`);
       } else {
-        await telegram(env, `Signal ${inflight.id} was interrupted mid-execution and is NOT resumed (${waiting.length ? 'a newer signal is waiting' : 'already resumed once'}). Check the position.`);
+        await alert(env, 'critical', `Signal ${inflight.id} was interrupted mid-execution and is NOT resumed (${waiting.length ? 'a newer signal is waiting' : 'already resumed once'}). Check the position.`);
       }
     }
 
@@ -554,12 +555,12 @@ export class Engine extends DurableObject {
       const q = queue.at(-1), heldAt = q.heldAt || Date.now();
       if (Date.now() - heldAt > SIGNAL_HOLD_MAX_MS) {
         await st.put({ queue: [], last: { signalId: q.id, refused: `${down} for over ${SIGNAL_HOLD_MAX_MS / 60_000} min` } });
-        await telegram(env, `Signal ${q.id} (${q.side}) dropped: Paradex has not been ok for ${SIGNAL_HOLD_MAX_MS / 60_000} min (${down}).`);
+        await alert(env, 'warning', `Signal ${q.id} (${q.side}) dropped: Paradex has not been ok for ${SIGNAL_HOLD_MAX_MS / 60_000} min (${down}).`);
         return this.reconcile();
       }
       if (!q.heldAt) {
         await st.put('queue', [...queue.slice(0, -1), { ...q, heldAt }]);
-        await telegram(env, `Signal ${q.id} (${q.side}) waits: ${down}. It runs when Paradex is ok again (dropped after ${SIGNAL_HOLD_MAX_MS / 60_000} min).`);
+        await alert(env, 'warning', `Signal ${q.id} (${q.side}) waits: ${down}. It runs when Paradex is ok again (dropped after ${SIGNAL_HOLD_MAX_MS / 60_000} min).`);
       }
       await st.setAlarm(Date.now() + 15_000);
       return this.reconcile();
@@ -577,7 +578,7 @@ export class Engine extends DurableObject {
       if (miss.length) {
         await st.delete('inflight');
         await st.put('last', { signalId: sig.id, refused: `missing settings: ${miss.join(', ')}` });
-        await telegram(env, `Signal ${sig.id} refused: missing settings ${miss.join(', ')}.`);
+        await alert(env, 'warning', `Signal ${sig.id} refused: missing settings ${miss.join(', ')}.`);
         return;
       }
       halted = (await controlCall(env, '')).halted;
@@ -589,7 +590,7 @@ export class Engine extends DurableObject {
         await st.put('queue', [{ ...sig, startTries: tries }]);
         await st.setAlarm(Date.now() + RETRY_MS);
       }
-      await telegram(env, `Signal ${sig.id} could not start (try ${tries}/${MAX_START_TRIES}): ${String(e.message || e).slice(0, 200)}.`
+      await alert(env, 'warning', `Signal ${sig.id} could not start (try ${tries}/${MAX_START_TRIES}): ${String(e.message || e).slice(0, 200)}.`
         + (tries < MAX_START_TRIES && !now.length ? ` Retrying in ${RETRY_MS / 1000} s.` : ' Dropped.'));
       return;
     }
@@ -597,7 +598,7 @@ export class Engine extends DurableObject {
     try {
       if (halted) {
         await st.put('last', { signalId: sig.id, refused: 'HALTED' });
-        await telegram(env, `Signal ${sig.id} (${sig.side}) refused: engine HALTED. /resume to re-enable.`);
+        await alert(env, 'warning', `Signal ${sig.id} (${sig.side}) refused: engine HALTED. /resume to re-enable.`);
         return;
       }
       // A resumed signal uses new client ids, so Paradex never sees the same client id twice.
@@ -619,13 +620,13 @@ export class Engine extends DurableObject {
       let stopLine;
       try { stopLine = describeStop(await syncDisasterStop(this.px(), env.MARKET, { bps: stopBps(env) })); }
       catch (e) { stopLine = `DISASTER STOP FAILED: ${String(e.message || e).slice(0, 200)}. Check the position now.`; }
-      await telegram(env, `${report.ok ? 'Done' : 'INCOMPLETE'}: ${sig.id} ${sig.side}. Position ${report.before} -> ${report.after} (target ${report.target}).`
+      await alert(env, report.ok ? 'info' : 'critical', `${report.ok ? 'Done' : 'INCOMPLETE'}: ${sig.id} ${sig.side}. Position ${report.before} -> ${report.after} (target ${report.target}).`
         + (fills.length ? `\n${fills.join('\n')}` : '') + (report.ok ? '' : `\nGap ${report.gap ?? report.target}. ${why}`) + `\n${stopLine}`
         + `\n${timingLine(sig, marks)}` + (prices ? `\n${prices}` : ''));
       console.log(JSON.stringify({ event: 'engine.timing', id: sig.id, tvAt: sig.tvAt, edgeAt: sig.edgeAt, edgeColo: sig.edgeColo, receivedAt: sig.receivedAt, ...marks, tvPrice: sig.price }));
     } catch (e) {
       await st.put('last', { signalId: sig.id, error: String(e.message || e) });
-      await telegram(env, `Signal ${sig.id} FAILED: ${String(e.message || e).slice(0, 300)}`);
+      await alert(env, 'critical', `Signal ${sig.id} FAILED: ${String(e.message || e).slice(0, 300)}`);
     } finally {
       await st.delete('inflight');
     }
@@ -733,10 +734,10 @@ export class Engine extends DurableObject {
     const was = await st.get('markAlerted');
     if (wide && !was) {
       await st.put('markAlerted', Date.now());
-      await telegram(env, `LIQUIDITY: Paradex mid is ${g.mid.toFixed(1)} bp from the mark price (limit ${limit}). Signals are refused until it narrows. Spread ${g.spread.toFixed(1)} bp, last trade ${g.last == null ? '?' : g.last.toFixed(1)} bp from mark.`);
+      await alert(env, 'warning', `LIQUIDITY: Paradex mid is ${g.mid.toFixed(1)} bp from the mark price (limit ${limit}). Signals are refused until it narrows. Spread ${g.spread.toFixed(1)} bp, last trade ${g.last == null ? '?' : g.last.toFixed(1)} bp from mark.`);
     } else if (!wide && was) {
       await st.delete('markAlerted');
-      await telegram(env, `LIQUIDITY: back to normal, Paradex mid ${g.mid.toFixed(1)} bp from the mark price.`);
+      await alert(env, 'info', `LIQUIDITY: back to normal, Paradex mid ${g.mid.toFixed(1)} bp from the mark price.`);
     }
   }
 
@@ -780,7 +781,7 @@ export class Engine extends DurableObject {
     if (breached && !day.breached) {
       await controlCall(env, '/halt?by=max_daily_loss');
       await st.put('day', { ...day, breached: true });
-      await telegram(env, `MAX_DAILY_LOSS: account value ${day.start.toFixed(2)} -> ${value.toFixed(2)} today. Engine HALTED. Positions untouched; /flatten to close.`);
+      await alert(env, 'critical', `MAX_DAILY_LOSS: account value ${day.start.toFixed(2)} -> ${value.toFixed(2)} today. Engine HALTED. Positions untouched; /flatten to close.`);
     }
     return { date, start: day.start, value, loss, breached };
   }
@@ -808,12 +809,12 @@ export class Engine extends DurableObject {
         const alerted = await st.get('gapAlerted');
         if (gapAbs >= toInt8(spec.order_size_increment)) {
           if (alerted !== fromInt8(gap)) {
-            await telegram(env, `RECONCILE: position ${fromInt8(pos)} but target ${target} (gap ${fromInt8(gap)}). Check before the next signal.`);
+            await alert(env, 'critical', `RECONCILE: position ${fromInt8(pos)} but target ${target} (gap ${fromInt8(gap)}). Check before the next signal.`);
             await st.put('gapAlerted', fromInt8(gap));
           }
         } else if (alerted) {
           await st.delete('gapAlerted');
-          await telegram(env, 'RECONCILE: position back on target.');
+          await alert(env, 'info', 'RECONCILE: position back on target.');
         }
       }
       if (Number(env.MAX_DAILY_LOSS) > 0) await this.dailyLoss();
@@ -827,10 +828,10 @@ export class Engine extends DurableObject {
     if (!ps || ps === 'ok') {
       try {
         const s = await syncDisasterStop(this.px(), env.MARKET, { bps: stopBps(env) });
-        if (s.action === 'placed' || s.action === 'cancelled') await telegram(env, `RECONCILE: ${describeStop(s)}`);
+        if (s.action === 'placed' || s.action === 'cancelled') await alert(env, 'info', `RECONCILE: ${describeStop(s)}`);
       } catch (e) {
         const msg = String(e.message || e).slice(0, 200);
-        if ((await st.get('stopAlerted')) !== msg) { await st.put('stopAlerted', msg); await telegram(env, `RECONCILE: DISASTER STOP FAILED: ${msg}`); }
+        if ((await st.get('stopAlerted')) !== msg) { await st.put('stopAlerted', msg); await alert(env, 'critical', `RECONCILE: DISASTER STOP FAILED: ${msg}`); }
       }
     }
     // Every minute: one Paradex sample for /spread (book, response time), kept 24 hours. Never blocks the rest.
@@ -958,6 +959,13 @@ async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
   let ok = true;
   for (let i = 0; i < parts.length; i++) ok = (await telegram(env, `<pre>${esc(parts[i])}</pre>${parts.length > 1 ? `\n(${i + 1}/${parts.length})` : ''}`, chatId, 'HTML')) && ok;
   return ok;
+}
+
+// PR #108: every alert the bot raises on its own goes through here (notify.js adds the level: ● CRITICAL,
+// ▲ WARNING, ■ INFO). Telegram is the only way out today; the home-screen app's Web Push comes later.
+// Answers to commands keep using telegram() directly.
+function alert(env, level, text) {
+  return notify((t) => telegram(env, t), level, text);
 }
 
 async function telegram(env, text, chatId = env.TELEGRAM_CHAT_ID, parseMode) {
@@ -1213,7 +1221,7 @@ export default {
       const age = Date.now() - toMs(body.ts);
       if (!(Math.abs(age) <= MAX_ALERT_AGE_MS)) return new Response('stale or missing ts', { status: 400 });
       const { secret, ...rest } = body;
-      await telegram(env, `Alert received: ${JSON.stringify(rest)}`);
+      await alert(env, 'info', `Alert received: ${JSON.stringify(rest)}`);
       return Response.json({ relayed: true });
     }
 

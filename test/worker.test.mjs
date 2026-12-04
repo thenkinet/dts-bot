@@ -80,6 +80,16 @@ await t('Linked: /start from the owner answers in the allowed chat', async () =>
   assert.match(m.body.text, /Linked/);
 });
 
+await t('PR #108: an alert reaches Telegram with its level in front (shape + word)', async () => {
+  calls.length = 0;
+  const r = await worker.fetch(req('/alert', { method: 'POST', body: JSON.stringify({ secret: base.SIGNAL_SECRET, ts: Date.now(), msg: 'hi' }) }), linked);
+  assert.equal(r.status, 200);
+  const m = calls.find((c) => c.url.endsWith('/sendMessage'));
+  assert.equal(m.body.chat_id, '111');
+  assert.match(m.body.text, /^■ INFO · Alert received: \{"ts":\d+,"msg":"hi"\}\nbot PR #108$/);
+  assert.ok(!m.body.text.includes(base.SIGNAL_SECRET));
+});
+
 await t('/tick refuses a wrong secret, a bad price and a stale time; never reaches the engine then', async () => {
   const post = (b) => worker.fetch(req('/tick', { method: 'POST', body: JSON.stringify(b) }), base);
   assert.equal((await post({ secret: 'nope', ts: new Date().toISOString(), price: 1 })).status, 403);
