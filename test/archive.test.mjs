@@ -1,6 +1,6 @@
 // PR #114: the long-term archive (src/archive). A fake R2 bucket and a fake engine store; nothing touches the network.
 import assert from 'node:assert/strict';
-import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN } from '../src/archive/archive.js';
+import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN, LAST_RUN_KEY } from '../src/archive/archive.js';
 import { SOURCES } from '../src/archive/sources.js';
 import { dtsSource, DTS_PREFIXES, minuteDatasets } from '../src/archive/source-dts.js';
 import { TRADES, CANDLES, FUNDING } from '../src/archive/schemas.js';
@@ -192,6 +192,29 @@ await t('/archive status: hours saved, still to save, incomplete hours, last hou
   assert.match(text, /To save: 0 hours/);
   assert.match(text, /Incomplete hours \(100 ms rows under 95%\): 23, latest 2026-12-04 11h UTC/);   // 22 empty hours + the gappy 11h
   assert.match(text, /100 ms rows 66\.7% complete/);
+});
+
+await t('PR #126: a run stops starting new hours after its time budget, reports before each source, and /archive says where an unfinished run stopped', async () => {
+  const now = Date.parse('2026-12-04T12:05:00Z');
+  const eng = fakeEngine({ end: Date.parse('2026-12-04T12:00:00Z'), hours: 6 });
+  const bucket = new FakeBucket();
+  let clockMs = 0;
+  const progress = [];
+  const slow = async (...a) => { clockMs += 30_000; return eng.readRange(...a); };   // each engine read "takes" 30 s
+  const r = await runArchive({ sources: [dtsSource], env: { ...env, H1_KEEP_DAYS: '1', ARCHIVE: bucket }, readRange: slow, now, version: 'x',
+    clock: () => clockMs, budgetMs: 60_000, onProgress: (rep, current) => { progress.push(current); } });
+  assert.deepEqual(progress, ['dts']);
+  assert.equal(r[0].saved.length, 1, 'one hour, then out of time');
+  assert.equal(r[0].paused, true);
+  assert.equal(r[0].error, null);
+  // Recorder sources come first: they are the ones the engine deletes.
+  assert.deepEqual(SOURCES.slice(0, 3).map((x) => x.kind), ['recorder', 'recorder', 'recorder']);
+  // A run that never finished.
+  await bucket.put(LAST_RUN_KEY, JSON.stringify({ at: now - 50 * 60_000, startedAt: now - 52 * 60_000, done: false, current: 'paradex-history',
+    report: [{ source: 'dts', saved: [], due: 3, error: 'engine read h1s: -> HTTP 500' }] }));
+  const text = await archiveStatus({ sources: [], env: { ...env, ARCHIVE: bucket }, now });
+  assert.match(text, /Last run started 52 min ago and has not finished: it was stopped during paradex-history\./);
+  assert.match(text, /\n  dts failed: engine read h1s: -> HTTP 500/);
 });
 
 await t('sources: each has the shared shape (id, kind, keepHours or range, collect); ids are unique', () => {

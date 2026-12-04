@@ -343,11 +343,17 @@ export default {
       return j;
     };
     captureConsole('worker');
-    ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION })
+    // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us). PR #126:
+    // also written before each source (done: false), so a run Cloudflare stops still shows where it stopped.
+    const startedAt = Date.now();
+    const writeRun = (report, extra) => (env.ARCHIVE
+      ? env.ARCHIVE.put(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), startedAt, report, ...extra }), { httpMetadata: { contentType: 'application/json' } }).catch(() => {})
+      : null);
+    ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION,
+      onProgress: (report, current) => writeRun(report, { done: false, current }) })
       .then(async (report) => {
-        console.log(JSON.stringify({ event: 'archive.run', report }));
-        // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us).
-        if (env.ARCHIVE) await env.ARCHIVE.put(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), report }), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
+        console.log(JSON.stringify({ event: 'archive.run', ms: Date.now() - startedAt, report }));
+        await writeRun(report, { done: true });
         // PR #122: the hourly reconciliation of our records vs Paradex's: any difference is one app warning.
         const diffs = report.flatMap((r) => r.saved.map((x) => x.alert).filter(Boolean));
         if (diffs.length) await alert(env, 'warning', diffs.join('\n\n').slice(0, 3500));
