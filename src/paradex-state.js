@@ -31,7 +31,7 @@ const dur = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(
 
 export class ParadexState {
   // read(): resolves to Paradex's status string ("ok", "maintenance", "cancel_only", "post_only").
-  // onAlert(text): one Telegram message.
+  // onAlert(text, level): one alert (notify.js, PR #108).
   constructor({ read, now = () => Date.now(), onAlert = null, settleMs = SETTLE_MS, timeoutMs = 2_000 }) {
     Object.assign(this, { read, now, onAlert, settleMs, timeoutMs });
     this.status = null;          // last status read (lower case), null = never read
@@ -66,8 +66,8 @@ export class ParadexState {
       this.okSince = null;
       if (!this.episode) {
         this.episode = { from: t, steps: [[s, t]] };
-        this.say(`🛠 PARADEX ${s.toUpperCase()} (since ${hhmm(t)} UTC). Quoting stopped and resting quotes pulled; no new orders, signals wait. `
-          + `Usual sequence: cancel_only 2-3 min, post_only 1-2 min, then ok. Feed alarms are quiet meanwhile.`);
+        this.say(`PARADEX ${s.toUpperCase()} (since ${hhmm(t)} UTC). Quoting stopped and resting quotes pulled; no new orders, signals wait. `
+          + `Usual sequence: cancel_only 2-3 min, post_only 1-2 min, then ok. Feed alarms are quiet meanwhile.`, 'warning');
       } else if (s !== was) this.episode.steps.push([s, t]);
     } else if (this.episode && this.okSince == null) {
       this.okSince = t;
@@ -79,13 +79,14 @@ export class ParadexState {
       this.history.push({ from: e.from, to: this.okSince, steps });
       if (this.history.length > 10) this.history.shift();
       this.episode = null; this.okSince = null;
-      this.say(`✅ PARADEX OK again since ${hhmm(steps.at(-1)[1])} UTC (${parts.join(', ')}; ${dur(steps.at(-1)[1] - e.from)} in all). `
-        + `Settled ${Math.round(this.settleMs / 1000)} s: quoting resumes.`);
+      this.say(`PARADEX OK again since ${hhmm(steps.at(-1)[1])} UTC (${parts.join(', ')}; ${dur(steps.at(-1)[1] - e.from)} in all). `
+        + `Settled ${Math.round(this.settleMs / 1000)} s: quoting resumes.`, 'info');
     }
     return this.status;
   }
 
-  say(text) { if (this.onAlert) Promise.resolve().then(() => this.onAlert(text)).catch(() => {}); }
+  // PR #108: level for notify.js (a release = warning: planned, the bot steps aside; settled = info).
+  say(text, level) { if (this.onAlert) Promise.resolve().then(() => this.onAlert(text, level)).catch(() => {}); }
 
   // Why the engine must not quote or place an order now, or null. Never read = no opinion (null).
   blocking(t = this.now()) {
