@@ -15,7 +15,9 @@ import { TRADE_COLS } from '../trades.js';
 import { H1_SNAP_PREFIX, H1_TRADE_PREFIX } from '../recorder.js';
 import { BOOKS, bookPrefixes, QUOTE_COLS, FILL_COLS, ORDER_COLS, MARK_COLS, ACT_COLS, MIN_COLS, H1_ACCT_PREFIX, ACCT_COLS } from '../dashboard.js';
 import { SAMPLE_PREFIX } from '../market-watch.js';
-import { TRADES } from './schemas.js';
+import { TRADES, ORDER_HISTORY, TRADE_HISTORY, POSITIONS, OPEN_ORDERS, LOGS, csvCell } from './schemas.js';
+import { LEDGER_NAMES, ledgerPrefix } from '../ledger.js';
+import { LOG_PREFIX } from '../logbook.js';
 
 const HOUR = 3_600_000;
 const SLICE = 10 * 60_000;   // the 100 ms rows are read 10 minutes at a time (~6,000 rows per call)
@@ -23,7 +25,8 @@ export const SAMPLE_COLS = ['t', 'bid', 'ask', 'ms', 'mark', 'last', 'index'];
 
 // The engine prefixes this adapter may read. The engine's /archive/read accepts these only.
 export const DTS_PREFIXES = [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_ACCT_PREFIX, SAMPLE_PREFIX,
-  ...BOOKS.flatMap((b) => [bookPrefixes(b).q, bookPrefixes(b).m])];
+  ...BOOKS.flatMap((b) => [bookPrefixes(b).q, bookPrefixes(b).m]),
+  ...LEDGER_NAMES.map(ledgerPrefix), LOG_PREFIX];   // PR #122: trading records per account, technical log
 
 const cell = (v) => (v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v));
 // One row onto `cols` columns: a shorter (older) row gets blanks at the end.
@@ -60,6 +63,16 @@ export function minuteDatasets(kind, items, { market, book } = {}) {
       add(`${p}-marks`, 'dts', MARK_COLS, (v?.marks || []).map((r) => line(r, MARK_COLS)));
       if (Array.isArray(v?.act)) add(`${p}-activity`, 'dts', ['t', ...ACT_COLS], [line([m, ...v.act], ['t', ...ACT_COLS])]);
     } else if (kind === 'minutes') add(`paper-${book}-minutes`, 'dts', MIN_COLS, v?.row ? [line(v.row, MIN_COLS)] : []);
+    else if (kind === 'ledger') {
+      // PR #122: the exchange-style records of one account (ledger.js): real account under venue paradex, paper
+      // books under venue dts. The engine's rows start with t; venue, market and account go in front.
+      const real = book === 'paradex', venue = real ? 'paradex' : 'dts', p = real ? 'account' : `paper-${book}`;
+      const rows = (r) => [venue, market, book, ...r].map(csvCell).join(',');
+      add(`${p}-order-history`, venue, ORDER_HISTORY, (v?.orders || []).map(rows));
+      add(`${p}-trade-history`, venue, TRADE_HISTORY, (v?.fills || []).map(rows));
+      add(`${p}-positions`, venue, POSITIONS, (v?.positions || []).map(rows));
+      add(`${p}-open-orders`, venue, OPEN_ORDERS, (v?.open || []).map(rows));
+    } else if (kind === 'logs') add('logs', 'dts', LOGS, (v?.rows || []).map((r) => r.map(csvCell).join(',')));
   }
   return out;
 }
@@ -86,6 +99,8 @@ export const dtsSource = {
       merge(out, minuteDatasets('quotes', await readRange(bookPrefixes(book).q, hour, hour + HOUR), { market, book }));
       merge(out, minuteDatasets('minutes', await readRange(bookPrefixes(book).m, hour, hour + HOUR), { market, book }));
     }
+    for (const name of LEDGER_NAMES) merge(out, minuteDatasets('ledger', await readRange(ledgerPrefix(name), hour, hour + HOUR), { market, book: name }));
+    for (let a = hour; a < hour + HOUR; a += SLICE) merge(out, minuteDatasets('logs', await readRange(LOG_PREFIX, a, a + SLICE), { market }));
     for (const k of Object.keys(out)) if (!out[k].lines.length) delete out[k];
     return out;
   },

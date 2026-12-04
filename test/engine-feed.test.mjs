@@ -66,6 +66,17 @@ await t('Engine /archive/read (PR #114): one archived prefix, at most 1 h, saved
   assert.equal((await e.fetch(new Request(`https://engine/archive/read?prefix=h1t:&from=${m0}&to=${m0 + 2 * 3_600_000}`))).status, 400, 'one hour at most');
 });
 
+await t('Engine /log and /logs (PR #122): the Worker hands over its lines; /logs counts them, newest warnings first', async () => {
+  const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env());
+  const now = Date.now();
+  await e.fetch(new Request('https://engine/log', { method: 'POST', body: JSON.stringify({ rows: [[now, 'warning', 'worker', 'command', '{"cmd":"/killall"}']] }) }));
+  const text = await (await e.fetch(new Request('https://engine/logs'))).text();
+  assert.match(text, /Technical log, last 1 h/);
+  assert.match(text, /command \{"cmd":"\/killall"\}/);
+  assert.match(text, /engine\.start/, 'each start of the engine is a log line');
+  assert.equal((await e.fetch(new Request('https://engine/archive/account?from=0&to=7200000'))).status, 400, 'one hour at most');
+});
+
 await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours go to R2 via the engine read call', async () => {
   const waits = [];
   const ctx = { waitUntil: (p) => waits.push(p) };
@@ -75,7 +86,7 @@ await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours 
   const bucket = { list: async () => ({ objects: [], truncated: false }), put: async (k) => { puts.push(k); }, get: async () => null };
   const reads = [];
   const engines = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { reads.push(String(u)); return Response.json([]); } }) };
-  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off' }), ctx);
+  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off', ARCHIVE_ACCOUNT_HISTORY: 'off' }), ctx);
   await Promise.all(waits);
   assert.ok(reads.length > 0 && reads.every((u) => u.startsWith('https://engine/archive/read?prefix=')));
   assert.equal(puts.filter((k) => k.includes('/_index/source=dts/')).length, 4, 'four hours a run (empty hours are marked done too)');

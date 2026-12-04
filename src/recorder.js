@@ -16,6 +16,8 @@ import { FeedHealth } from './health.js';
 import { ParadexState, inReleaseWindow } from './paradex-state.js';
 import { dashboardEntries, bookPrefixes } from './dashboard.js';
 import { TRADE_COLS, tradeLine } from './trades.js';
+import { Ledger, ledgerPrefix, paradexOrderEvent, paradexFillEvent } from './ledger.js';
+import { LOGS, LOG_PREFIX, LOG_COLS } from './logbook.js';
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
 // PR #116 (Thierry): every Binance trade of binanceSymbol, spot and perp, saved per minute (H1_BINANCE_TRADES = "on").
@@ -23,6 +25,7 @@ export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minut
 export const H1_BIN_SPOT_PREFIX = 'h1bs:';
 export const H1_BIN_PERP_PREFIX = 'h1bp:';
 export const BIN_TRADES_PER_KEY = 2000;   // ~110 kB a key
+export const LOG_ROWS_PER_KEY = 500;      // PR #122: technical log lines a key (at most ~1 MB)
 export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
 export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 
@@ -75,6 +78,9 @@ export class Observer {
     this.actRow = null; // PR #66: the minute's activity counts (ACT_COLS), set by attachMaker
     this.quoteRow = null;
     this.lastQuoteSec = null;
+    // PR #122: exchange-style records per account (ledger.js): 'paradex' (our real account, from its private
+    // channels) and one per paper book (plugged in by the engine). Saved with the minute under h1r:<name>:.
+    this.ledgers = new Map();
     this.books = new Map();   // PR #94: extra paper books (name -> BookRecorder), saved under their own keys
     this.startedAt = now();
     this.sockets = [
@@ -148,6 +154,19 @@ export class Observer {
   }
 
   // PR #94: one more paper book (e.g. 'rpi' = Pro + RPI), recorded beside the main one under its own keys.
+  // PR #122: the ledger of one account (created on first use).
+  ledger(name) {
+    let l = this.ledgers.get(name);
+    if (!l) {
+      this.ledgers.set(name, (l = new Ledger(name)));
+      if (name === 'paradex') {
+        this.feed.orderListeners.add((d, at) => { const e = paradexOrderEvent(d, at); if (e) l.order(e); });
+        this.feed.fillListeners.add((d, at) => { const e = paradexFillEvent(d, at); if (e) l.fill(e); });
+      }
+    }
+    return l;
+  }
+
   addBook(name) {
     let b = this.books.get(name);
     if (!b) this.books.set(name, (b = new BookRecorder(this, name)));
@@ -176,8 +195,18 @@ export class Observer {
     try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
     this.rows = []; this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
     const extra = [...this.books.values()].map((b) => b.drain());
+    // PR #122: the exchange-style records and the technical log of the minute.
+    const ledgerOut = {};
+    const mark = this.feed.summary?.mark;
+    for (const [name, l] of this.ledgers) { try { ledgerOut[name] = l.drain(m == null ? null : m + 60_000 - 1, mark); } catch (e) { console.log(JSON.stringify({ event: 'h1.ledger_failed', book: name, error: String(e.message || e) })); } }
+    const logs = LOGS.engineHere ? LOGS.drain() : { rows: [], dropped: 0 };
     if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length)) return null;
     const out = {};
+    for (const [name, x] of Object.entries(ledgerOut)) out[h1Key(ledgerPrefix(name), m)] = x;
+    // At most LOG_ROWS_PER_KEY lines a key (h1e:<minute>, then :1, :2 ... like the Binance trades), so a key stays small.
+    for (let i = 0, n = 0; i < logs.rows.length; i += LOG_ROWS_PER_KEY, n++) {
+      out[n ? `${h1Key(LOG_PREFIX, m)}:${n}` : h1Key(LOG_PREFIX, m)] = { cols: LOG_COLS, rows: logs.rows.slice(i, i + LOG_ROWS_PER_KEY), ...(n === 0 && logs.dropped ? { dropped: logs.dropped } : {}) };
+    }
     for (const x of extra) {
       try { Object.assign(out, dashboardEntries(m, rows, x.qrows, x.fills, this.cfg.snapshotMs, { orders: x.orders, marks: x.marks, act: x.act, prefixes: bookPrefixes(x.name) })); } catch (e) { console.log(JSON.stringify({ event: 'h1.book_save_failed', book: x.name, error: String(e.message || e) })); }
     }

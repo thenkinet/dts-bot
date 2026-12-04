@@ -17,4 +17,22 @@ export const CANDLES = ['venue', 'market', 'price', 't', 'open', 'high', 'low', 
 // Funding (PR #115 backfill). rate = per funding period; rate8h = scaled to 8 h.
 export const FUNDING = ['venue', 'market', 't', 'rate', 'rate8h', 'premium', 'index'];
 
-export const SCHEMAS = { trades: TRADES, candles: CANDLES, funding: FUNDING };
+// PR #122 (Thierry): trading records as an exchange account shows them, the same for our real account and each
+// paper book (ledger.js), so they stack and compare. account = paradex (real) or the paper book's name.
+// Statuses and reasons in Paradex's words: NEW / OPEN / CLOSED; FILLED, USER_CANCELED ...
+export const ORDER_HISTORY = ['venue', 'market', 'account', 't', 'order_id', 'status', 'side', 'type', 'price', 'size', 'remaining', 'flags', 'reason'];
+export const TRADE_HISTORY = ['venue', 'market', 'account', 't', 'fill_id', 'order_id', 'side', 'price', 'size', 'fee', 'liquidity', 'rpi'];
+export const POSITIONS = ['venue', 'market', 'account', 't', 'size', 'avg_entry', 'mark', 'upnl', 'realised', 'fees'];
+export const OPEN_ORDERS = ['venue', 'market', 'account', 't', 'order_id', 'side', 'type', 'price', 'size', 'remaining', 'flags', 'placed'];
+
+// PR #122: the technical log (logbook.js). level = critical / error / warning / info; detail = the line's fields (JSON).
+export const LOGS = ['t', 'level', 'where', 'event', 'detail'];
+
+// A CSV cell: quoted when it holds a comma, a quote or a line break (the log's JSON detail does).
+export const csvCell = (v) => {
+  if (v == null || (typeof v === 'number' && !Number.isFinite(v))) return '';
+  const s = String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+export const SCHEMAS = { trades: TRADES, candles: CANDLES, funding: FUNDING, orderHistory: ORDER_HISTORY, tradeHistory: TRADE_HISTORY, positions: POSITIONS, openOrders: OPEN_ORDERS, logs: LOGS };

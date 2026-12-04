@@ -91,6 +91,7 @@ export class Feed {
     this.perpFlow = { buy: 0, sell: 0 };
     this.usdc = null;       // unused since PR #64 (1 USD = 1 USDT = 1 USDC): kept only if a USDC stream is ever re-added
     this.counts = {};       // messages per feed
+    this.fillListeners = new Set();    // PR #122: fn(fill, at) for each of our fills (the real account's ledger)
     this.orderListeners = new Set();   // fn(order, at) for each update on our orders feed (the latency test listens)
     // Step 2 (PR #60): the quoting loop hears each new Paradex trade and each new Binance price at once,
     // instead of waiting for the next 100 ms tick (fast cancels, paper fills).
@@ -145,6 +146,7 @@ export class Feed {
       for (const fn of this.orderListeners) { try { fn(d, at); } catch { /* a listener never breaks the feed */ } }
     } else if (family === 'fills') {
       this.oms.onFill(d, at);
+      for (const fn of this.fillListeners) { try { fn(d, at); } catch { /* a listener never breaks the feed */ } }
     }
   }
 

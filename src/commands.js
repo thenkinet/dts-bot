@@ -23,6 +23,14 @@ import { telegram } from './telegram.js';
 // background job (/replay, /flow) answers ('app' = the app's results list, else the Telegram chat).
 export async function runCommand(env, line, out) {
   const cmd = line.trim().split(/\s+/)[0].replace(/@\w+$/, '');
+  // PR #122: every command run is a line of the technical log (risk actions as warnings).
+  console.log(JSON.stringify({ event: 'command', cmd, args: line.trim().split(/\s+/).slice(1, 4).join(' ').slice(0, 40), via: out.to === 'app' ? 'app' : 'telegram',
+    ...(['/killall', '/flatten', '/resume', '/latencytest', '/check'].includes(cmd) ? { level: 'warning' } : {}) }));
+  if (cmd === '/logs') {
+    // PR #122, read-only: the technical log: counts, the latest warnings and errors. "/logs 6" = last 6 hours.
+    const h = Math.min(24, Math.max(1, Number(line.trim().split(/\s+/)[1]) || 1));
+    await out.pre((await (await engine(env).fetch(`https://engine/logs?hours=${h}`)).text()).slice(0, 3800));
+  }
   if (cmd === '/check') {
     // A post-only bid 10% below the market cannot fill; it is cancelled at once.
     const lines = [];
@@ -140,7 +148,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {},
+  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -211,6 +219,7 @@ export const COMMANDS = [
   { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
   { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
   { command: 'depthsize', description: 'Depth size test: how big saving every order book change would be' },
+  { command: 'logs', description: 'Technical log: errors, warnings, most frequent events, e.g. /logs 6' },
 ];
 export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),

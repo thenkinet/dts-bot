@@ -31,6 +31,8 @@ export async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
 // PR #111: and to the DTS app (inbox + Web Push to the phone). AppDesk stores and pushes on its own, so this
 // waits only for the hand-over, never for Apple. Telegram is unchanged.
 export function alert(env, level, text) {
+  // PR #122: every alert sent is a line of the technical log.
+  console.log(JSON.stringify({ event: 'alert.sent', level: level === 'critical' ? 'critical' : level === 'info' ? 'info' : 'warning', text: String(text).replace(/<[^>]+>/g, '').slice(0, 300) }));
   const app = appStore(env);
   const toApp = app ? app.appAlert(level, text).catch((e) => console.log(JSON.stringify({ event: 'app.alert_handover_failed', error: String(e?.message || e) }))) : null;
   return Promise.all([notify((t) => telegram(env, t), level, text), toApp]).then(([sent]) => sent);
