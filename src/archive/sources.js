@@ -18,10 +18,12 @@ import { paradexHistorySource } from './source-paradex-history.js';
 import { binanceResearchSource } from './source-binance-research.js';
 import { binanceLiveSource } from './source-binance-live.js';
 import { paradexAccountSource } from './source-paradex-account.js';
+import { paradexBookSource } from './source-paradex-book.js';
 
 export const SOURCES = [
   dtsSource,               // our engine's recording: Paradex trades, account, REST sample; 100 ms rows; the 4 paper books
   paradexHistorySource,    // Paradex's public history: trades, 1 min candles (last, mark, index), funding (PR #115)
+  paradexBookSource,       // Paradex's order book, top 15 levels at each change, both books (PR #124)
   paradexAccountSource,    // Paradex's own history of our real account (fills, orders), hourly, read-only (PR #122)
   binanceLiveSource,       // every Binance BTCUSDT trade our engine heard live, spot and perp (PR #116)
   binanceResearchSource,   // Binance's free daily files, RESEARCH ONLY, own bucket, deleted before live (PR #115)
