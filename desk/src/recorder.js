@@ -5,21 +5,40 @@
 // keeps them under the same keys ("h1s:000001796...") for the same time. Readers (the dashboard, /replay, /flow,
 // /export, the archive) then read here instead of inside the engine, so they can never hold up quoting.
 //
+// PR #125: /replay, /flow and /export (and the app's Download buttons) run HERE when this copy holds their whole
+// window (job(), coverage()); the engine only sends the answer on. Paper only, like in the engine.
+//
 // Read-only for the market: no network, no key, no order. Methods are called over Durable Object RPC.
 import { DurableObject } from 'cloudflare:workers';
+import { runDataJob, minuteReader, DESK_FILE_MAX } from '../../src/data-run.js';
 
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
 export const CLEAN_EVERY_MS = 10 * 60_000;
 export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:'];   // Binance trades: kept a shorter time (as the engine, PR #116)
+export const DEPTH_KEEP_PREFIXES = ['h1d:', 'h1dr:'];    // order book rows: kept H1_DEPTH_KEEP_HOURS (as the engine, PR #124)
 const MAX_PUT_KEYS = 128;                           // Durable Object storage writes at most 128 keys at once
 
-export const prefixOf = (key) => (typeof key === 'string' && /^h1[a-z]*:\d{15}$/.test(key) ? key.slice(0, -TS_DIGITS) : null);
+// A recording key: prefix + time (15 digits) + an optional ":n" part (a busy minute split over keys, like the Binance
+// trades and the log). PR #125: also the per-account records "h1r:paradex:<time>", and the ":n" parts, which the
+// first version refused.
+const KEY = /^(h1[a-z]*:(?:[a-z][a-z0-9-]*:)?)(\d{15})(?::\d{1,6})?$/;
+export const prefixOf = (key) => (typeof key === 'string' ? KEY.exec(key)?.[1] ?? null : null);
+export const timeOf = (key) => (typeof key === 'string' && KEY.test(key) ? Number(KEY.exec(key)[2]) : null);
 export const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padStart(TS_DIGITS, '0')}`;
+// How long one prefix is kept (keep: the engine's settings, saved as meta:keep).
+export function keepFor(prefix, keep = {}) {
+  if (SHORT_KEEP_PREFIXES.includes(prefix) && keep.shortKeepMs) return keep.shortKeepMs;
+  if (DEPTH_KEEP_PREFIXES.includes(prefix) && keep.depthKeepMs) return keep.depthKeepMs;
+  return keep.keepMs || DEFAULT_KEEP_MS;
+}
 
 export class Recorder extends DurableObject {
-  // entries: { key: value } exactly as the engine saved them. keep: { keepMs, shortKeepMs } (the engine's settings).
+  // entries: { key: value } exactly as the engine saved them. keep: { keepMs, shortKeepMs, depthKeepMs } (the engine's
+  // settings) and gap: true when the engine had to drop minutes before this one (desk down > 1 h).
   // Returns how many keys were written. Keys without a time at the end are refused (they are not recording).
+  // PR #125: "complete since" (meta:coverFrom): the first minute received, moved forward after a gap. From that
+  // minute on this copy holds everything the engine saved, so readers may use it instead of the engine.
   async put(entries, keep = {}) {
     const st = this.ctx.storage;
     const all = Object.entries(entries || {});
@@ -28,8 +47,16 @@ export class Recorder extends DurableObject {
     const prefixes = new Set((await st.get('meta:prefixes')) || []);
     const before = prefixes.size;
     for (const [k] of good) prefixes.add(prefixOf(k));
-    const meta = { 'meta:lastPutAt': Date.now(), 'meta:keep': { keepMs: Number(keep.keepMs) || DEFAULT_KEEP_MS, shortKeepMs: Number(keep.shortKeepMs) || null } };
+    const meta = { 'meta:lastPutAt': Date.now(), 'meta:keep': { keepMs: Number(keep.keepMs) || DEFAULT_KEEP_MS, shortKeepMs: Number(keep.shortKeepMs) || null, depthKeepMs: Number(keep.depthKeepMs) || null } };
     if (prefixes.size !== before) meta['meta:prefixes'] = [...prefixes].sort();
+    if (good.length) {
+      let hi = 0;
+      for (const [k] of good) hi = Math.max(hi, timeOf(k));
+      // The newest minute in this put: everything before it either came earlier (oldest first) or was dropped (gap).
+      const cover = await st.get('meta:coverFrom');
+      if (cover == null || keep.gap) meta['meta:coverFrom'] = hi;
+      meta['meta:newest'] = Math.max(hi, (await st.get('meta:newest')) || 0);
+    }
     await st.put(meta);
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + CLEAN_EVERY_MS);
     return { written: good.length, refused: all.length - good.length };
@@ -52,9 +79,31 @@ export class Recorder extends DurableObject {
     for (const p of prefixes) {
       const first = [...(await st.list({ prefix: p, limit: 1 })).keys()][0];
       const last = [...(await st.list({ prefix: p, limit: 1, reverse: true })).keys()][0];
-      out.prefixes[p] = { oldest: first ? Number(first.slice(p.length)) : null, newest: last ? Number(last.slice(p.length)) : null };
+      out.prefixes[p] = { oldest: first ? timeOf(first) : null, newest: last ? timeOf(last) : null };
     }
     return out;
+  }
+
+  // PR #125: what this copy holds. prefixes: { prefix: time from which it is complete }; newest: the latest
+  // minute received. Readers check it with deskCovers() (src/data-run.js) before reading here.
+  async coverage(now = Date.now()) {
+    const st = this.ctx.storage;
+    const cover = await st.get('meta:coverFrom');
+    const keep = (await st.get('meta:keep')) || {};
+    const out = { coverFrom: cover ?? null, newest: (await st.get('meta:newest')) ?? null, lastPutAt: (await st.get('meta:lastPutAt')) ?? null, prefixes: {} };
+    if (cover == null) return out;
+    for (const p of (await st.get('meta:prefixes')) || []) out.prefixes[p] = Math.max(cover, now - keepFor(p, keep));
+    return out;
+  }
+
+  // PR #125: /replay, /flow, /export or one Download file over [from, to), read from this copy. One at a time.
+  // kind: 'replay' | 'flow' | 'export' | 'file'; settings: the engine's quoting settings (no secret).
+  async job({ kind, fileKind, from, to, settings } = {}) {
+    if (this._job) throw new Error('a /replay, /flow or /export is already running in dts-desk');
+    if (!['replay', 'flow', 'export', 'file'].includes(kind) || !(to > from)) throw new Error('bad job');
+    const readMinutes = minuteReader((o) => this.ctx.storage.list(o));
+    this._job = runDataJob({ kind, fileKind, from, to, settings, readMinutes, maxBytes: DESK_FILE_MAX });
+    try { return { ...(await this._job), where: 'desk' }; } finally { this._job = null; }
   }
 
   // Every 10 minutes: drop what is older than the engine keeps, 128 keys at a time per prefix and round.
@@ -64,7 +113,7 @@ export class Recorder extends DurableObject {
     const now = Date.now();
     let more = false;
     for (const p of (await st.get('meta:prefixes')) || []) {
-      const ms = SHORT_KEEP_PREFIXES.includes(p) && keep.shortKeepMs ? keep.shortKeepMs : (keep.keepMs || DEFAULT_KEEP_MS);
+      const ms = keepFor(p, keep);
       const old = [...(await st.list({ prefix: p, end: keyAt(p, now - ms), limit: MAX_PUT_KEYS })).keys()];
       if (old.length) await st.delete(old);
       if (old.length === MAX_PUT_KEYS) more = true;

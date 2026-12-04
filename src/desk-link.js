@@ -16,6 +16,7 @@ export class DeskLink {
     this.queue = [];
     this.flushing = null;
     this.sent = 0; this.failed = 0; this.dropped = 0;
+    this.gap = false;   // PR #125: minutes were dropped; the next minute sent tells the desk (it restarts "complete since")
     this.lastOkAt = null; this.lastError = null; this.lastErrorAt = null;
   }
 
@@ -23,7 +24,7 @@ export class DeskLink {
   send(entries) {
     if (!entries || !Object.keys(entries).length) return;
     this.queue.push(entries);
-    while (this.queue.length > this.max) { this.queue.shift(); this.dropped++; }
+    while (this.queue.length > this.max) { this.queue.shift(); this.dropped++; this.gap = true; }
     if (!this.flushing) this.flushing = this.flush().finally(() => { this.flushing = null; });
   }
 
@@ -31,7 +32,9 @@ export class DeskLink {
   async flush() {
     while (this.queue.length) {
       try {
-        await this.call(this.queue[0], this.keep);
+        const gap = this.gap;
+        await this.call(this.queue[0], gap ? { ...this.keep, gap: true } : this.keep);
+        if (gap) this.gap = false;
         this.queue.shift();
         this.sent++; this.lastOkAt = this.now();
       } catch (e) {
@@ -42,16 +45,22 @@ export class DeskLink {
     }
   }
 
+  // PR #125: true when every saved minute has reached the desk (nothing waiting, nothing being sent).
+  idle() { return this.sent > 0 && this.queue.length === 0 && !this.flushing; }
+
   status() {
     return { sent: this.sent, failed: this.failed, dropped: this.dropped, pending: this.queue.length,
       lastOkAt: this.lastOkAt, lastError: this.lastError, lastErrorAt: this.lastErrorAt };
   }
 }
 
-// One /feed line. Times in UTC+1 (Malta), like the dashboard.
-export function describeDesk(s) {
+// One /feed line (two with the desk's coverage, PR #125). Times in UTC+1 (Malta), like the dashboard.
+export function describeDesk(s, cov = null) {
   if (!s) return 'Desk copy: off (DESK_COPY is not "on" or the DESK_RECORDER binding is missing)';
   const hm = (t) => (t ? new Date(t + 3_600_000).toISOString().slice(11, 16) : '-');
   const err = s.lastError && (!s.lastOkAt || s.lastErrorAt > s.lastOkAt) ? `; last error ${hm(s.lastErrorAt)}: ${s.lastError}` : '';
-  return `Desk copy (recording sent to dts-desk): ${s.sent} minutes sent, last ${hm(s.lastOkAt)} UTC+1, ${s.pending} waiting${s.dropped ? `, ${s.dropped} dropped (desk down > 1 h)` : ''}${err}`;
+  const head = `Desk copy (recording sent to dts-desk): ${s.sent} minutes sent, last ${hm(s.lastOkAt)} UTC+1, ${s.pending} waiting${s.dropped ? `, ${s.dropped} dropped (desk down > 1 h)` : ''}${err}`;
+  if (!cov?.coverFrom) return head;
+  const d = new Date(cov.coverFrom + 3_600_000).toISOString();
+  return `${head}\n  complete since ${d.slice(5, 10)} ${d.slice(11, 16)} UTC+1: /replay, /flow, /export and the archive read there for windows after that`;
 }

@@ -34,6 +34,7 @@ import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
+import { deskRangeReader } from './archive/desk-read.js';
 import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
@@ -330,11 +331,14 @@ export default {
   // and uploading happen here, off the trading thread.
   async scheduled(event, env, ctx) {
     if (!env.ARCHIVE && !env.RESEARCH) return;   // no bucket bound yet: nothing to do
-    const readRange = async (prefix, from, to) => {
+    const engineRead = async (prefix, from, to) => {
       const r = await engine(env).fetch(`https://engine/archive/read?prefix=${encodeURIComponent(prefix)}&from=${from}&to=${to}`);
       if (!r.ok) throw new Error(`engine read ${prefix} -> HTTP ${r.status}`);
       return r.json();
     };
+    // PR #125: hours the desk Worker's copy holds are read there, off the engine's thread (archive/desk-read.js).
+    const desk = env.DESK_COPY === 'on' && env.DESK_RECORDER ? env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('recorder'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined) : null;
+    const readRange = deskRangeReader({ desk, engineRead, log: (e) => console.log(JSON.stringify(e)) });
     // PR #122: Paradex's own history of our account (fills, orders), read by the engine (GET calls only).
     const readAccount = async (from, to) => {
       const r = await engine(env).fetch(`https://engine/archive/account?from=${from}&to=${to}`);
@@ -345,7 +349,7 @@ export default {
     captureConsole('worker');
     ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION })
       .then(async (report) => {
-        console.log(JSON.stringify({ event: 'archive.run', report }));
+        console.log(JSON.stringify({ event: 'archive.run', report, reads: readRange.counts }));
         // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us).
         if (env.ARCHIVE) await env.ARCHIVE.put(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), report }), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
         // PR #122: the hourly reconciliation of our records vs Paradex's: any difference is one app warning.

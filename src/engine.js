@@ -18,9 +18,8 @@ import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from
 import { quoteConfig } from './quoter.js';
 import { runningBooks } from './books.js';
 import { PaperOms } from './paper-oms.js';
-import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
-import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
-import { parseHours, window, gzipCsv, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
+import { runDataJob, minuteReader, jobSettings, deskCovers, JOB_PREFIXES } from './data-run.js';
+import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush } from './live-push.js';
 import { readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
@@ -199,11 +198,24 @@ export class Engine extends DurableObject {
     if (env.DESK_COPY !== 'on' || !env.DESK_RECORDER) return null;
     if (!this._desk) {
       const cfg = h1Config(env);
-      const stub = () => env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('recorder'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
-      this._desk = new DeskLink({ call: (entries, keep) => stub().put(entries, keep), keep: { keepMs: cfg.keepMs, shortKeepMs: cfg.binanceKeepMs },
+      this._desk = new DeskLink({ call: (entries, keep) => this.deskStub().put(entries, keep), keep: { keepMs: cfg.keepMs, shortKeepMs: cfg.binanceKeepMs, depthKeepMs: cfg.depthKeepMs },
         log: (e) => console.log(JSON.stringify(e)) });
     }
     return this._desk;
+  }
+  deskStub() {
+    const env = this.env;
+    return env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('recorder'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+  }
+  // PR #125: the desk's Recorder when it holds the whole window [from, now) of rows and trades and every saved
+  // minute has reached it; otherwise null (the job runs here, as before). One short call; never throws.
+  async deskForJob(from) {
+    const link = this.deskLink();
+    if (!link || !link.idle()) return null;
+    try {
+      const stub = this.deskStub();
+      return deskCovers(await stub.coverage(), JOB_PREFIXES, from) ? stub : null;
+    } catch { return null; }
   }
   makerFor(book) { return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null; }
 
@@ -367,7 +379,9 @@ export class Engine extends DurableObject {
       // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
       // (a Worker's clock only moves when a request finishes).
       const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
-      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}\n${describeDesk(this.deskLink()?.status())}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      // PR #125: since when the desk holds everything (/replay, /flow, /export and the archive read there after that).
+      const cov = this.deskLink() ? await this.deskStub().coverage().catch(() => null) : null;
+      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}\n${describeDesk(this.deskLink()?.status(), cov)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
     // in the owner's chat; one at a time.
@@ -387,30 +401,24 @@ export class Engine extends DurableObject {
         if (!ctl.halted) return Response.json({ refused: `the bot is not paused: ${url.pathname} runs only while paused` });
       }
       const { from, to } = window(hours);
-      const readMinutes = async (kind, a, b) => {
-        const prefix = kind === 'trades' ? H1_TRADE_PREFIX : H1_SNAP_PREFIX;
-        return [...(await st.list({ prefix, start: h1Key(prefix, a), end: h1Key(prefix, b) })).values()];
-      };
-      const pause = () => new Promise((r) => setTimeout(r, 0));   // lets the live feed run between slices
-      const started = Date.now();
-      const job = isFlow
-        ? flowStored({ readMinutes, from, to, env, makerVariants: makerFlowVariants(env), QuoteReplay, rowsToEvents, tradesToEvents, pause })
-          .then((out) => sendPre(`${describeFlow(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`))
-        : isReplay
-        ? replayStored({ readMinutes, from, to, variants: replayVariants(env), pause })
-          .then((out) => sendPre(`${describeReplay(out)}\nComputed in ${Math.round((Date.now() - started) / 1000)} s.`))
-        : (async () => {
-          const sent = [];
-          for (const kind of ['rows', 'trades']) {
-            const f = await gzipCsv({ kind, readMinutes, from, to, pause });
-            if (!f.lines) { sent.push(`${kind}: none saved in that window`); continue; }
-            if (f.bytes.length > TELEGRAM_FILE_MAX) { sent.push(`${kind}: ${mb(f.bytes.length)}, too big for Telegram: ask for fewer hours`); continue; }
-            const ok = await telegramFile(env, fileName(kind, from, to), f.bytes,
-              `${kind === 'rows' ? '100 ms rows' : 'Paradex trades'}: ${f.lines.toLocaleString('en-US')} lines, ${f.minutes} min, ${mb(f.bytes.length)} (gzip CSV)`);
-            sent.push(`${kind}: ${ok ? 'sent' : 'Telegram refused the file'}`);
-          }
-          if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
-        })();
+      // PR #125: computed in the desk Worker when it holds the whole window, else here as before (data-run.js).
+      const kind = isFlow ? 'flow' : isReplay ? 'replay' : 'export';
+      const desk = await this.deskForJob(from);
+      const args = { kind, from, to, settings: jobSettings(env) };
+      const run = desk ? desk.job(args)
+        : runDataJob({ ...args, readMinutes: minuteReader((o) => st.list(o)) });
+      const job = run.then(async (out) => {
+        if (out.text != null) return sendPre(out.text);
+        const sent = [];
+        for (const f of out.files || []) {
+          if (!f.lines) { sent.push(`${f.kind}: none saved in that window`); continue; }
+          if (f.tooBig || f.size > TELEGRAM_FILE_MAX) { sent.push(`${f.kind}: ${mb(f.size)}, too big for Telegram: ask for fewer hours`); continue; }
+          const ok = await telegramFile(env, fileName(f.kind, from, to), f.bytes,
+            `${f.kind === 'rows' ? '100 ms rows' : 'Paradex trades'}: ${f.lines.toLocaleString('en-US')} lines, ${f.minutes} min, ${mb(f.size)} (gzip CSV)`);
+          sent.push(`${f.kind}: ${ok ? 'sent' : 'Telegram refused the file'}`);
+        }
+        if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
+      });
       this._dataJob = job
         .catch((e) => {
           const what = `${isFlow ? 'Flow study' : isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`;
@@ -418,7 +426,7 @@ export class Engine extends DurableObject {
           return alert(env, 'warning', what);
         })
         .finally(() => { this._dataJob = null; });
-      return Response.json({ started: true, hours });
+      return Response.json({ started: true, hours, where: desk ? 'desk' : 'engine' });
     }
     // PR #113: the DTS app's Download buttons: one gzip CSV (rows or trades) straight back, no Telegram.
     // One data job at a time, like /export.
@@ -427,13 +435,13 @@ export class Engine extends DurableObject {
       const kind = url.searchParams.get('kind') === 'trades' ? 'trades' : 'rows';
       const hours = parseHours(url.searchParams.get('hours'), 2, EXPORT_MAX_HOURS);
       const { from, to } = window(hours);
-      const readMinutes = async (k, a, b) => {
-        const prefix = k === 'trades' ? H1_TRADE_PREFIX : H1_SNAP_PREFIX;
-        return [...(await st.list({ prefix, start: h1Key(prefix, a), end: h1Key(prefix, b) })).values()];
-      };
-      const job = gzipCsv({ kind, readMinutes, from, to, pause: () => new Promise((r) => setTimeout(r, 0)) });
+      // PR #125: read and compressed in the desk Worker when it holds the whole window, else here as before.
+      const desk = await this.deskForJob(from);
+      const args = { kind: 'file', fileKind: kind, from, to };
+      const job = (desk ? desk.job(args) : runDataJob({ ...args, readMinutes: minuteReader((o) => st.list(o)) })).then((o) => o.files[0]);
       this._dataJob = job.catch(() => null).finally(() => { this._dataJob = null; });
       const f = await job;
+      if (f.tooBig) return Response.json({ refused: `${mb(f.size)}: too big, ask for fewer hours` }, { status: 413 });
       if (!f.lines) return Response.json({ refused: `no ${kind} saved in the last ${hours} h` }, { status: 404 });
       return new Response(f.bytes, { headers: { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${fileName(kind, from, to)}"`, 'x-lines': String(f.lines) } });
     }

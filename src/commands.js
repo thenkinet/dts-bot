@@ -85,10 +85,12 @@ export async function runCommand(env, line, out) {
     // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
     const arg = line.trim().split(/\s+/)[1] || '';
     const r = await (await engine(env).fetch(`https://engine${cmd}`, { method: 'POST', body: JSON.stringify({ hours: arg, to: out.to, id: out.id }) })).json();
-    await out.text(r.refused ? `${cmd} refused: ${r.refused}.`
+    await out.text((r.refused ? `${cmd} refused: ${r.refused}.`
       : cmd === '/flow' ? `Running the order-flow study over the last ${r.hours} h (paper only). The tables come in about a minute.`
       : cmd === '/replay' ? `Replaying the last ${r.hours} h through step 2 (paper orders only). The table comes in about a minute.`
-        : `Preparing the last ${r.hours} h as two files (rows and trades). They come in a moment.`);
+        : `Preparing the last ${r.hours} h as two files (rows and trades). They come in a moment.`)
+      // PR #125: computed in the desk Worker when it holds the whole window, so the engine's thread is not used.
+      + (r.refused ? '' : r.where === 'desk' ? ' Computed in dts-desk.' : ''));
   }
   if (cmd === '/quotes') {
     // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).
