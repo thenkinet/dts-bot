@@ -70,6 +70,10 @@ class Age {
   get median() { return median(this.a); }
 }
 
+// Binance trades kept per minute and market at most (a calm minute has ~1,000; beyond this they are counted, not kept).
+export const BIN_TRADES_MAX_PER_MIN = 100_000;
+export const BIN_TRADE_COLS = ['t', 'at', 'price', 'size', 'side', 'id'];   // t = Binance trade time, at = our arrival; side +1 buy / -1 sell (taker)
+
 export class Feed {
   constructor({ market, binanceSymbol = 'BTCUSDT', depthUsd = 25_000, seriesCap = 200_000 }) {
     Object.assign(this, { market, binanceSymbol, depthUsd });
@@ -171,8 +175,12 @@ export class Feed {
       this.usdc = { mid: (e.bid + e.ask) / 2, at: e.at };
     } else if (e.kind === 'trade') {
       this.age.binanceTrades.add(e.at - e.exchTs);
-      if (e.symbol === this.binanceSymbol) this.race.spot.onTrade(e.at, e.side, e.price);
+      if (e.symbol === this.binanceSymbol) {
+        this.race.spot.onTrade(e.at, e.side, e.price);
+        if (this.binTrades) this.keepBinanceTrade(this.binTrades.spot, e);
+      }
     } else if (e.kind === 'perpTrade' && e.symbol === this.binanceSymbol) {
+      if (this.binTrades) this.keepBinanceTrade(this.binTrades.perp, e);
       if (e.size > 0) this.perpFlow[e.side === 'SELL' ? 'sell' : 'buy'] += e.size;   // side = the taker's (m = buyer is maker)
       this.age.binancePerpTrades.add(e.at - e.exchTs);
       this.race.perp.onTrade(e.at, e.side, e.price);
@@ -187,6 +195,21 @@ export class Feed {
       this.trackBasis(e.at);
       this.tellRef(e.at);
     }
+  }
+
+  // PR #115 (Thierry): every Binance trade (spot and perp, binanceSymbol only), kept for the archive.
+  // Only a push here; saved once a minute with the rows (strategy.js flush), never on the trading path.
+  // Off unless recordBinanceTrades() is called (H1_BINANCE_TRADES = "on").
+  recordBinanceTrades() { if (!this.binTrades) this.binTrades = { spot: [], perp: [], dropped: 0 }; }
+  keepBinanceTrade(list, e) {
+    if (list.length >= BIN_TRADES_MAX_PER_MIN) { this.binTrades.dropped++; return; }
+    list.push([e.tradeTs ?? e.exchTs, e.at, e.price, e.size, e.side === 'SELL' ? -1 : 1, e.id]);
+  }
+  drainBinanceTrades() {
+    if (!this.binTrades) return null;
+    const { spot, perp, dropped } = this.binTrades;
+    this.binTrades = { spot: [], perp: [], dropped: 0 };
+    return { spot, perp, dropped };
   }
 
   tellRef(at) { for (const fn of this.refListeners) { try { fn(at); } catch { /* a listener never breaks the feed */ } } }

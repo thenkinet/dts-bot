@@ -103,21 +103,21 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
   const step = stepOf(source);
   const out = await source.collect(hour, { readRange, market, env, fetch: fetchFn, now });
   const files = {}, missing = [];
-  for (const d0 of Object.values(out)) {
+  for (const [name, d0] of Object.entries(out)) {
     let d = d0;
     if (typeof d0.load === 'function') {   // a lazy file (downloaded only now, one at a time)
       const got = await d0.load();
-      if (!got) { missing.push(d0.dataset); continue; }
+      if (!got) { missing.push(name); continue; }
       d = { ...d0, ...got };
     }
     const key = filePath({ venue: d.venue, market: d.market || market, dataset: d.dataset, hour, step, ext: d.raw ? d.ext : 'csv.gz', name: d.name });
     if (d.raw) {
       await bucket.put(key, d.raw, { httpMetadata: { contentType: d.contentType || 'application/octet-stream' }, customMetadata: d.sha256 ? { sha256: d.sha256 } : {} });
-      files[d.dataset] = { key, venue: d.venue, bytes: d.raw.byteLength ?? d.raw.length, ...(d.sha256 ? { sha256: d.sha256 } : {}) };
+      files[name] = { key, venue: d.venue, bytes: d.raw.byteLength ?? d.raw.length, ...(d.sha256 ? { sha256: d.sha256 } : {}) };
     } else {
       const body = await gzip(`${d.cols.join(',')}\n${d.lines.join('\n')}${d.lines.length ? '\n' : ''}`);
       await bucket.put(key, body, { httpMetadata: { contentType: 'application/gzip' }, customMetadata: { lines: String(d.lines.length), minutes: String(d.minutes ?? '') } });
-      files[d.dataset] = { key, venue: d.venue, lines: d.lines.length, minutes: d.minutes ?? null, bytes: body.length };
+      files[name] = { key, venue: d.venue, lines: d.lines.length, minutes: d.minutes ?? null, bytes: body.length };
     }
   }
   // Settings are only known for the hour just ended (recorder sources); older periods say so.

@@ -9,7 +9,7 @@
 //
 // H1 NEVER TRADES. Nothing here can place, change or cancel an order.
 import { SIGN_MS_OFFLINE } from './latency-test.js';
-import { Feed, SNAPSHOT_COLS, bookSummary, lobFromRest } from './feed.js';
+import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { leadLag, describeLag, followThrough, describeFollow } from './leadlag.js';
@@ -21,6 +21,11 @@ import { describeRace } from './race.js';
 
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
+// PR #115 (Thierry): every Binance trade of binanceSymbol, spot and perp, saved per minute (H1_BINANCE_TRADES = "on").
+// A busy minute is split over several keys: h1bs:<minute>, h1bs:<minute>:1, :2 ... (all sort inside the minute).
+export const H1_BIN_SPOT_PREFIX = 'h1bs:';
+export const H1_BIN_PERP_PREFIX = 'h1bp:';
+export const BIN_TRADES_PER_KEY = 2000;   // ~110 kB a key
 export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
 export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 
@@ -34,11 +39,23 @@ export function h1Config(env) {
     depthUsd: Number(env.VAMP_DEPTH_USD || 25_000),
     book: env.PARADEX_BOOK_FEED || 'snapshot@15@50ms',
     keepMs: Math.max(1, Number(env.H1_KEEP_DAYS || 7)) * 24 * 3_600_000,   // how long saved rows and trades are kept
+    // PR #115: Binance trades (spot + perp) recorded for the archive, kept a shorter time (the archive copies them hourly).
+    binanceTrades: env.H1_BINANCE_TRADES === 'on',
+    binanceKeepMs: Math.max(2, Number(env.H1_BINANCE_TRADES_KEEP_HOURS || 48)) * 3_600_000,
     // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
     // Binance perp through the dts-probe relay (PR #52): which container slot; "off" = not read.
     perpSlot: !env.PERP_RELAY_SLOT || env.PERP_RELAY_SLOT === 'off' ? null : env.PERP_RELAY_SLOT,
   };
+}
+
+// One minute of Binance trades as storage entries, BIN_TRADES_PER_KEY rows a key.
+export function binanceTradeEntries(prefix, minute, rows) {
+  const out = {};
+  for (let i = 0, n = 0; i < rows.length; i += BIN_TRADES_PER_KEY, n++) {
+    out[n ? `${h1Key(prefix, minute)}:${n}` : h1Key(prefix, minute)] = { cols: BIN_TRADE_COLS, rows: rows.slice(i, i + BIN_TRADES_PER_KEY) };
+  }
+  return out;
 }
 
 export class Observer {
@@ -49,6 +66,7 @@ export class Observer {
   constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, readState = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
+    if (cfg.binanceTrades) this.feed.recordBinanceTrades();
     this.rows = [];
     this.minute = null;
     // Dashboard (PR #63): the paper quotes once a second and the paper fills of the minute, saved with it.
@@ -155,12 +173,13 @@ export class Observer {
   }
 
   flush() {
+    const bin = this.feed.drainBinanceTrades();
     const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute, qrows = this.qrows, fills = this.fills, orders = this.orders, marks = this.marks;
     let act = null;
     try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
     this.rows = []; this.qrows = []; this.fills = []; this.orders = []; this.marks = [];
     const extra = [...this.books.values()].map((b) => b.drain());
-    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length)) return null;
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length)) return null;
     const out = {};
     for (const x of extra) {
       try { Object.assign(out, dashboardEntries(m, rows, x.qrows, x.fills, this.cfg.snapshotMs, { orders: x.orders, marks: x.marks, act: x.act, prefixes: bookPrefixes(x.name) })); } catch (e) { console.log(JSON.stringify({ event: 'h1.book_save_failed', book: x.name, error: String(e.message || e) })); }
@@ -169,6 +188,10 @@ export class Observer {
     try { Object.assign(out, dashboardEntries(m, rows, qrows, fills, this.cfg.snapshotMs, { orders, marks, act })); } catch (e) { console.log(JSON.stringify({ event: 'h1.dashboard_save_failed', error: String(e.message || e) })); }
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
     if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: TRADE_COLS, rows: trades };
+    if (bin) {
+      Object.assign(out, binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, bin.spot), binanceTradeEntries(H1_BIN_PERP_PREFIX, m, bin.perp));
+      if (bin.dropped) console.log(JSON.stringify({ event: 'h1.binance_trades_dropped', minute: m, dropped: bin.dropped }));
+    }
     return Promise.resolve()
       .then(() => this.save(out))
       .catch((e) => console.log(JSON.stringify({ event: 'h1.save_failed', error: String(e.message || e) })));
