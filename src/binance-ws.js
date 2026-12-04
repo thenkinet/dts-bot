@@ -22,7 +22,7 @@ export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setT
     : null);
   // aggTrade: T = trade time, E = event time (ms), m = buyer is the maker (so the aggressor sold).
   const trade = (m, at) => (Number(m.p) > 0
-    ? { kind: 'trade', symbol: String(m.s || '').toUpperCase(), price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: Number(m.E ?? m.T) || null, at }
+    ? { kind: 'trade', symbol: String(m.s || '').toUpperCase(), price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: Number(m.E ?? m.T) || null, tradeTs: Number(m.T) || null, id: m.a ?? null, at }
     : null);
   return [make(`${s}@bookTicker`, book, 15_000), make(`${s}@aggTrade`, trade, 30_000)];
 }
@@ -49,7 +49,7 @@ export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEven
       } else if (m.e === 'bookTicker' && Number(m.b) > 0 && Number(m.a) > 0) {
         onEvent({ kind: 'perpBbo', symbol: sym, bid: Number(m.b), ask: Number(m.a), bidSize: Number(m.B), askSize: Number(m.A), exchTs: ts, at });
       } else if (m.e === 'aggTrade' && Number(m.p) > 0) {
-        onEvent({ kind: 'perpTrade', symbol: sym, price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: ts, at });
+        onEvent({ kind: 'perpTrade', symbol: sym, price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: ts, tradeTs: Number(m.T) || null, id: m.a ?? null, at });
       }
     },
   });
