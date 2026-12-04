@@ -25,12 +25,14 @@ import { LivePush } from './live-push.js';
 import { readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
 import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
+import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
 import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo } from './common.js';
 import { binanceFromHere, probeFromHere, whereAmI } from './probes.js';
 import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
 import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
 import { LOGS, LOG_PREFIX, captureConsole, describeLogs } from './logbook.js';
 import { VERSION } from './version.js';
+import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
@@ -146,6 +148,11 @@ export class Engine extends DurableObject {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
         }
+        // PR #124: the order book rows are kept H1_DEPTH_KEEP_HOURS (48 h); the archive has them by then.
+        for (const prefix of [H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX]) {
+          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.depthKeepMs), limit: 128 })).keys()];
+          if (old.length) await st.delete(old);
+        }
       },
     }).start();
     // PR #122: our real account's exchange-style records (orders and fills from Paradex's private channels).
@@ -250,7 +257,7 @@ export class Engine extends DurableObject {
     if (url.pathname === '/archive/read') {
       const prefix = url.searchParams.get('prefix');
       const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
-      if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
+      if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix) && !PARADEX_BOOK_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
       if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
       const got = await st.list({ prefix, start: h1Key(prefix, from), end: h1Key(prefix, to) });
       return Response.json([...got.entries()]);

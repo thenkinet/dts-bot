@@ -153,6 +153,8 @@ export class Feed {
   // PR #119: the 1-hour depth size test (depth-size.js), read-only, after the book and fair price are done.
   // Off unless the engine plugs a DepthSizer in (this.depthSize); it never breaks the feed.
   sizeDepth(book, lob, at) {
+    // PR #124: the top 15 levels at each change, recorded for the archive (depth-rec.js), when plugged in.
+    if (this.depthRec) { try { this.depthRec.onBook(book, lob, at); } catch { /* a record never breaks the feed */ } }
     if (!this.depthSize) return;
     try { this.depthSize.onBook(book, lob, at); } catch { /* a measurement never breaks the feed */ }
   }

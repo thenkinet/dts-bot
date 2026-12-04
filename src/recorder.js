@@ -18,6 +18,7 @@ import { dashboardEntries, bookPrefixes } from './dashboard.js';
 import { TRADE_COLS, tradeLine } from './trades.js';
 import { Ledger, ledgerPrefix, paradexOrderEvent, paradexFillEvent } from './ledger.js';
 import { LOGS, LOG_PREFIX, LOG_COLS } from './logbook.js';
+import { DepthRecorder } from './depth-rec.js';
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
 // PR #116 (Thierry): every Binance trade of binanceSymbol, spot and perp, saved per minute (H1_BINANCE_TRADES = "on").
@@ -42,6 +43,9 @@ export function h1Config(env) {
     // PR #116: Binance trades (spot + perp) recorded for the archive, kept a shorter time (the archive copies them hourly).
     binanceTrades: env.H1_BINANCE_TRADES === 'on',
     binanceKeepMs: Math.max(2, Number(env.H1_BINANCE_TRADES_KEEP_HOURS || 48)) * 3_600_000,
+    // PR #124: Paradex's top 15 levels (Pro and Retail books) at each change, kept a shorter time (the archive copies them hourly).
+    depth: env.H1_DEPTH === 'on',
+    depthKeepMs: Math.max(2, Number(env.H1_DEPTH_KEEP_HOURS || 48)) * 3_600_000,
     // Paradex's Retail book (the app's, with RPI orders), on its own connection. "off" to drop it.
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
     // Binance perp through the dts-probe relay (PR #52): which container slot; "off" = not read.
@@ -67,6 +71,7 @@ export class Observer {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     if (cfg.binanceTrades) this.feed.recordBinanceTrades();
+    if (cfg.depth) this.feed.depthRec = new DepthRecorder();   // PR #124
     this.rows = [];
     this.minute = null;
     // Dashboard (PR #63): the paper quotes once a second and the paper fills of the minute, saved with it.
@@ -200,9 +205,11 @@ export class Observer {
     const mark = this.feed.summary?.mark;
     for (const [name, l] of this.ledgers) { try { ledgerOut[name] = l.drain(m == null ? null : m + 60_000 - 1, mark); } catch (e) { console.log(JSON.stringify({ event: 'h1.ledger_failed', book: name, error: String(e.message || e) })); } }
     const logs = LOGS.engineHere ? LOGS.drain() : { rows: [], dropped: 0 };
+    const depth = m != null && this.feed.depthRec ? this.feed.depthRec.entries(m, h1Key) : {};   // PR #124
     if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length)) return null;
     const out = {};
     for (const [name, x] of Object.entries(ledgerOut)) out[h1Key(ledgerPrefix(name), m)] = x;
+    Object.assign(out, depth);
     // At most LOG_ROWS_PER_KEY lines a key (h1e:<minute>, then :1, :2 ... like the Binance trades), so a key stays small.
     for (let i = 0, n = 0; i < logs.rows.length; i += LOG_ROWS_PER_KEY, n++) {
       out[n ? `${h1Key(LOG_PREFIX, m)}:${n}` : h1Key(LOG_PREFIX, m)] = { cols: LOG_COLS, rows: logs.rows.slice(i, i + LOG_ROWS_PER_KEY), ...(n === 0 && logs.dropped ? { dropped: logs.dropped } : {}) };
