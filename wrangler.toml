@@ -140,9 +140,17 @@ class_name = "Control"
 name = "ENGINE"
 class_name = "Engine"
 
+[[durable_objects.bindings]]
+name = "APP"                     # PR #109: the DTS app's store (passkeys' public keys, setup links). Never trades.
+class_name = "AppDesk"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Control", "Engine"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AppDesk"]
 
 # Cloudflare's own version id and upload time for the running code, shown by /version.
 [version_metadata]
