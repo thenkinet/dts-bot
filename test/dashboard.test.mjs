@@ -548,5 +548,11 @@ await t('PR #103: the page has the Same start switch (on by default), sends same
   assert.ok(DASHBOARD_HTML.includes("localStorage.setItem('dts.same'"));
 });
 
+await t('PR #112: an Alerts tab links to /m, shown only in the DTS app (not inside Telegram)', () => {
+  assert.match(DASHBOARD_HTML, /<a id="toM" href="\/m" style="display:none">Alerts<\/a>/);
+  assert.match(DASHBOARD_HTML, /if \(inApp\) \$\('toM'\)\.style\.display = '';/);
+  assert.ok(!/<button[^>]*id="toM"/.test(DASHBOARD_HTML), 'a link, not a tab button (the tab switcher handles buttons)');
+});
+
 if (fails) { console.log(`\n${fails} FAILED`); process.exit(1); }
 console.log('\ndashboard tests passed');
