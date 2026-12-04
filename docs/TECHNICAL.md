@@ -28,8 +28,17 @@ src/paradex-client.js   REST client: config, login, markets, best prices, orders
 src/check.js            the testnet check, shared by the script and the Worker
 src/latency-test.js     /latencytest: place, rest, cancel with real tiny orders, every leg timed (run only by Thierry)
 src/executor.js         Track A: one signal -> orders (taker or maker method), flips split into reduce-only + open
-src/worker.js           staging Worker: /health, /probe, /hello, /check, /alert, /signal, /engine, /telegram
-src/strategy.js         H1: the read-only live feed, the one file to read (wires the modules below; never trades)
+src/worker.js           the Worker's front door: routes (/health, /setup, /probe, /check, /alert, /signal, /telegram, /app...) (PR #118)
+src/engine.js           the Engine Durable Object: feeds, paper books, Track A executor, risk guard, reconcile (PR #118)
+src/control.js          the Control Durable Object: the pause flag read before every order (PR #118)
+src/commands.js         the bot's commands (Telegram and the DTS app), /killall, /flatten (PR #118)
+src/telegram.js         sending to the owner's Telegram chat (PR #118)
+src/common.js           small shared helpers: secrets, engine and pause-flag names, versions, Paradex clients (PR #118)
+src/probes.js           read-only reachability checks (PR #118)
+src/books.js            the live paper books in one table (PR #118)
+src/busy.js             the "engine busy" gauge in /feed (PR #117)
+src/recorder.js         H1: the read-only recorder, wires the feed modules below and saves rows (was strategy.js; never trades)
+src/reports/feed.js     the /feed and /placeprobe text (PR #118)
 src/paradex-ws.js       Paradex WebSocket (JSON-RPC): best bid/ask, book, trades, market summary; own orders and fills with a login
 src/binance-ws.js       Binance spot WebSocket (public): BTCUSDT best bid/ask and trades (1 USD = 1 USDT = 1 USDC: no conversion, PR #64)
 src/socket.js           one outbound WebSocket that reconnects by itself; every message stamped to the ms on arrival

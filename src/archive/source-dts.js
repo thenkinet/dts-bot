@@ -12,7 +12,7 @@
 // Read-only: nothing here changes the engine's storage.
 import { SNAPSHOT_COLS } from '../feed.js';
 import { TRADE_COLS } from '../trades.js';
-import { H1_SNAP_PREFIX, H1_TRADE_PREFIX } from '../strategy.js';
+import { H1_SNAP_PREFIX, H1_TRADE_PREFIX } from '../recorder.js';
 import { BOOKS, bookPrefixes, QUOTE_COLS, FILL_COLS, ORDER_COLS, MARK_COLS, ACT_COLS, MIN_COLS, H1_ACCT_PREFIX, ACCT_COLS } from '../dashboard.js';
 import { SAMPLE_PREFIX } from '../market-watch.js';
 import { TRADES } from './schemas.js';

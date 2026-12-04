@@ -8,7 +8,8 @@
 //                                     {"at": ms, "src": "binance", "data": {"s": "BTCUSDT", "b": ..., "a": ...}}
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Observer, h1Config, describeFeed } from '../src/strategy.js';
+import { Observer, h1Config } from '../src/recorder.js';
+import { describeFeed } from '../src/reports/feed.js';
 import { family } from '../src/paradex-ws.js';
 
 const cfg = h1Config({ H1_FEED: 'on', MARKET: 'BTC-USD-PERP' });

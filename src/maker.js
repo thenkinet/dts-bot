@@ -428,7 +428,7 @@ export class Maker {
   }
 }
 
-// The live market for the Maker, read from the H1 Observer (strategy.js). Read-only.
+// The live market for the Maker, read from the H1 Observer (recorder.js). Read-only.
 export function marketFromFeed(obs) {
   const f = obs.feed;
   return {

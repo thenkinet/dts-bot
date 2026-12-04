@@ -1,0 +1,263 @@
+// commands.js: the bot's commands, shared by Telegram and the DTS app; /killall, /flatten and the reachability probes.
+// Moved out of worker.js unchanged (PR #118, no behaviour change).
+import { runCheck } from './check.js';
+import { floorToStep, floorToTick, ceilToTick } from './paradex-client.js';
+import { syncDisasterStop, describeStop } from './disaster.js';
+import { binanceSymbol } from './market-watch.js';
+import { describeBinance } from './binance-stream.js';
+import { describePlaceProbe } from './reports/feed.js';
+import { describeEgress } from './egress-probe.js';
+import { LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
+import { openInterest, describeOi } from './binance-rest.js';
+import { appUser, FRESH_MS } from './app/routes.js';
+import { randomId } from './app/passkey.js';
+import { archiveStatus } from './archive/archive.js';
+import { SOURCES } from './archive/sources.js';
+import { controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow } from './common.js';
+import { binanceBoth, egressFromEngine } from './probes.js';
+import { stopBps } from './engine.js';
+import { telegram } from './telegram.js';
+
+// PR #113: one place for the bot's commands, shared by Telegram and the DTS app. line: the command
+// ("/replay 12h"); out: where answers go: out.text(t) plain, out.pre(t) fixed-width; out.to/out.id: where a
+// background job (/replay, /flow) answers ('app' = the app's results list, else the Telegram chat).
+export async function runCommand(env, line, out) {
+  const cmd = line.trim().split(/\s+/)[0].replace(/@\w+$/, '');
+  if (cmd === '/check') {
+    // A post-only bid 10% below the market cannot fill; it is cancelled at once.
+    const lines = [];
+    try { await runCheck(paradex(env), env.MARKET, (...a) => lines.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '))); } catch { /* failing step already logged */ }
+    await out.text(`Check on Paradex ${env.PARADEX_ENV}:\n${lines.join('\n').slice(0, 3500)}`);
+  }
+  if (cmd === '/spread') {
+    // /spread: last 24 h, short. /spread 7d: last 7 days. /spread full: every detail.
+    const arg = (line.trim().split(/\s+/)[1] || '').toLowerCase();
+    const q = arg === 'full' ? '?full=1' : arg === '7d' ? '?range=7d' : '';
+    const text = (await (await engine(env).fetch(`https://engine/market${q}`)).text()).slice(0, 3500);
+    if (arg === 'full') await out.text(text);
+    else await out.pre(text);   // fixed-width, so the table lines up
+  }
+  if (cmd === '/latency') {
+    // /latency: the chain by module, last 24 h. Add 7d for 7 days, full for every detail (both work together).
+    const args = line.trim().toLowerCase().split(/\s+/).slice(1);
+    const q = new URLSearchParams();
+    if (args.includes('7d')) q.set('range', '7d');
+    if (args.includes('full')) q.set('full', '1');
+    const text = (await (await engine(env).fetch(`https://engine/latency${q.toString() ? `?${q}` : ''}`)).text()).slice(0, 3500);
+    await out.pre(text);
+  }
+  if (cmd === '/binance') {
+    // Read-only: listens to Binance's public streams for 8 s from the engine and from here.
+    await out.pre(describeBinance(await binanceBoth(env)));
+  }
+  if (cmd === '/oi') {
+    // PR #70, read-only: Binance perp open interest by REST, through the dts-probe container.
+    if (!env.PERP_RELAY) await out.text('/oi needs the PERP_RELAY link to dts-probe (wrangler.toml).');
+    else await out.pre(describeOi(await openInterest((u, i) => env.PERP_RELAY.fetch(u, i), binanceSymbol(env.MARKET, env.BINANCE_SYMBOL))));
+  }
+  if (cmd === '/egress') {
+    // Read-only: which country the engine is seen from (normal and Gateway paths), Binance perp, other perps.
+    await out.pre(describeEgress(await egressFromEngine(env)).slice(0, 3800));
+  }
+  if (cmd === '/version') await out.text(await versionsNow(env));
+  if (cmd === '/archive') {
+    // PR #114, read-only: what the long-term archive (R2) holds, what is still to save.
+    await out.pre(await archiveStatus({ sources: SOURCES, env }).catch((e) => `Archive: could not read it (${String(e?.message || e).slice(0, 150)}).`));
+  }
+  if (cmd === '/feed') {
+    // H1, read-only: what the live feed sees now, and who leads.
+    const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
+    await out.pre(text);
+  }
+  if (cmd === '/replay' || cmd === '/export' || cmd === '/flow') {
+    // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
+    const arg = line.trim().split(/\s+/)[1] || '';
+    const r = await (await engine(env).fetch(`https://engine${cmd}`, { method: 'POST', body: JSON.stringify({ hours: arg, to: out.to, id: out.id }) })).json();
+    await out.text(r.refused ? `${cmd} refused: ${r.refused}.`
+      : cmd === '/flow' ? `Running the order-flow study over the last ${r.hours} h (paper only). The tables come in about a minute.`
+      : cmd === '/replay' ? `Replaying the last ${r.hours} h through step 2 (paper orders only). The table comes in about a minute.`
+        : `Preparing the last ${r.hours} h as two files (rows and trades). They come in a moment.`);
+  }
+  if (cmd === '/quotes') {
+    // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).
+    // PR #94: /quotes rpi = the Pro + RPI book; PR #100: /quotes nohang (or "no hang", "exit") = No hanging exit
+    const t = line;
+    // PR #107: both ("/quotes rpi nohang") = Pro + RPI, no hanging exit
+    const rpi = /\brpi\b/i.test(t), nh = /no\s*-?\s*hang|\bexit\b/i.test(t);
+    const book = rpi && nh ? 'rpinohang' : rpi ? 'rpi' : nh ? 'nohang' : 'pro';
+    const text = (await (await engine(env).fetch(`https://engine/quotes?book=${book}`)).text()).slice(0, 3500);
+    await out.pre(text);
+  }
+  if (cmd === '/status') {
+    const s = await controlCall(env, '');
+    const e = await (await engine(env).fetch('https://engine/state')).json();
+    const last = e.last ? `${e.last.signalId} ${e.last.ok === false ? 'INCOMPLETE' : e.last.error ? 'FAILED' : e.last.refused || 'ok'}` : 'none';
+    await out.text(`Alive. Paradex ${env.PARADEX_ENV}, ${env.MARKET}, mode ${env.EXEC_MODE || 'taker'}. Halted: ${s.halted ? 'YES' : 'no'}. Target ${e.target ?? 'none'}. Last signal: ${last}.`);
+  }
+  if (cmd === '/killall') {
+    const r = await killAll(env);
+    await out.text((r.openOrdersLeft === 0
+      ? 'Kill switch: HALTED, all orders cancelled and verified. Positions untouched; /flatten to close them.'
+      : `Kill switch: HALTED, but ${r.openOrdersLeft} order(s) still open after 3 checks. Act manually now.`) + `\n${r.protection}`);
+  }
+  if (cmd === '/flatten') {
+    const r = await flatten(env);
+    await out.text(r.refused ? `Flatten refused: ${r.refused}`
+      : `Flatten: ${r.orders.length} order(s) sent. Positions left: ${r.positionsLeft.length ? r.positionsLeft.join('; ') + ' -> /flatten again or act manually' : 'none'}.`
+        + (r.orders.some((o) => o.skipped) ? `\n${r.orders.filter((o) => o.skipped).map((o) => `${o.market}: ${o.skipped}`).join('\n')}` : ''));
+  }
+  if (cmd === '/resume') { await controlCall(env, '/resume'); await out.text('Resumed: halt flag cleared.'); }
+  if (cmd === '/placeprobe') {
+    const rows = await placeProbeAll(env);
+    await out.pre(describePlaceProbe(rows, { region: env.ENGINE_REGION, engineSlot: env.ENGINE_SLOT, controlSlot: env.CONTROL_SLOT }));
+  }
+  if (cmd === '/latencytest') {
+    // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
+    let args = line.trim().toLowerCase().split(/\s+/).slice(1);
+    // PR #68: "/latencytest retail" explains, "/latencytest retail go [cycles]" runs the Retail version.
+    const retail = args[0] === 'retail';
+    if (retail) args = args.slice(1);
+    if (retail && args[0] !== 'go') {
+      await out.text(`RETAIL latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}, sent with a Retail (interactive) login token: Paradex adds a 300 ms speed bump to each order and cancel, charges 0 fees, and allows 3 orders a second, 30 a minute, 300 an hour, 1,000 a day (more switches the account to Pro behaviour). `
+        + `Account: ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount (PARADEX_RETAIL_ACCOUNT)' : 'the main account (no Retail subaccount keys set)'}.\n`
+        + `Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill, timed until it rests, then cancelled; then one IOC BUY at the same price, which cannot fill and expires. 3 orders a cycle, 3 s apart, at most ${RETAIL_TEST_MAX_CYCLES} cycles. It runs even while the bot is paused; /killall stops it.\n`
+        + 'Send "/latencytest retail go" for 3 cycles, or "/latencytest retail go 5".');
+    } else if (args[0] !== 'go') {
+      await out.text(`Latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill; timed from sending to Paradex's answer, to our feed seeing it rest, then cancelled and timed until our feed sees it gone. One order at a time; anything left open is cancelled at the end. It runs even while the bot is paused (the pause still blocks everything else); /killall stops it.\n`
+        + `Send "/latencytest go" for 5 cycles, or "/latencytest go 10" (at most ${LATENCY_TEST_MAX_CYCLES}). Results in about 3 s per cycle.`);
+    } else {
+      const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cycles: Number(args[1]) || (retail ? 3 : 5), retail }) })).json();
+      await out.text(r.refused ? `Latency test refused: ${r.refused}`
+        : `${r.retail ? 'RETAIL latency test' : 'Latency test'} started: ${r.cycles} cycles${r.retail ? ` on the ${r.sub ? 'Retail subaccount' : 'main account'}` : ''}${r.paused ? ' (bot paused: only these test orders go out)' : ''}${r.feed || r.retail ? '' : ' (our orders feed is off: REST legs only)'}. Results in about ${r.cycles * (r.retail ? 6 : 3)} s.`);
+    }
+  }
+}
+
+// PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
+// /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
+export const APP_COMMANDS = {
+  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {},
+  replay: { face: true, job: true }, flow: { face: true, job: true },
+  check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
+};
+export const appJson = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+
+export async function appCommand(request, env, store, url) {
+  const u = await appUser(request, env, store);
+  if (!u.ok) return appJson({ error: 'Not signed in.', signin: true }, 401);
+  const p = url.pathname;
+  if (request.method === 'GET') {
+    if (p === '/m/api/cmd/results') return appJson({ items: await store.cmdResults(10) });
+    if (p === '/m/api/cmd/result') {
+      const id = url.searchParams.get('id') || '';
+      const r = /^[A-Za-z0-9_-]{8,40}$/.test(id) ? await store.cmdResult(id) : null;
+      return r ? appJson(r) : appJson({ error: 'No such result (kept 7 days).' }, 404);
+    }
+    if (p === '/m/api/export') {
+      // A gzip CSV straight to the phone (rows = 100 ms rows, trades = Paradex trades).
+      const q = new URLSearchParams({ kind: url.searchParams.get('kind') === 'trades' ? 'trades' : 'rows', hours: String(url.searchParams.get('hours') || '2').slice(0, 6) });
+      const r = await engine(env).fetch(`https://engine/exportfile?${q}`);
+      if (!r.ok) return appJson({ error: (await r.json().catch(() => ({}))).refused || `HTTP ${r.status}` }, r.status);
+      return new Response(r.body, { headers: { 'content-type': 'application/gzip', 'content-disposition': r.headers.get('content-disposition') || 'attachment', 'cache-control': 'no-store' } });
+    }
+    return appJson({ error: 'not found' }, 404);
+  }
+  if (request.method !== 'POST' || p !== '/m/api/cmd') return appJson({ error: 'not found' }, 404);
+  if (request.headers.get('origin') !== url.origin) return appJson({ error: 'wrong origin' }, 403);
+  const body = await request.json().catch(() => null);
+  const name = typeof body?.cmd === 'string' ? body.cmd.replace(/^\//, '') : '';
+  const spec = Object.hasOwn(APP_COMMANDS, name) ? APP_COMMANDS[name] : null;
+  if (!spec) return appJson({ error: 'Unknown command.' }, 400);
+  const args = String(body.args ?? '').toLowerCase().trim();
+  if (!/^[a-z0-9 .-]{0,40}$/.test(args)) return appJson({ error: 'Those options are not allowed.' }, 400);
+  const line = `/${name}${args ? ` ${args}` : ''}`;
+  const face = spec.face === true || (spec.face === 'go' && /(^|\s)go(\s|$)/.test(args));
+  if (face && Date.now() - u.authAt >= FRESH_MS) return appJson({ error: 'Confirm with Face ID first.', fresh: false }, 403);
+  const id = spec.job ? randomId(12) : null;
+  if (id) await store.cmdStart(id, line);
+  const outs = [];
+  const out = { text: async (t) => { outs.push({ kind: 'text', text: String(t) }); return true; }, pre: async (t) => { outs.push({ kind: 'pre', text: String(t) }); return true; }, to: 'app', id };
+  // A risk command run from the app is also said in Telegram, so nothing happens unseen.
+  if (face) await telegram(env, `From the DTS app (${u.passkey.name}, Face ID): ${line}`).catch(() => {});
+  try { await runCommand(env, line, out); } catch (e) { outs.push({ kind: 'text', text: `${line} FAILED: ${String(e.message || e).slice(0, 300)}` }); }
+  if (id && !outs.some((o) => /^Replaying|^Running/.test(o.text))) await store.cmdDone(id, outs.map((o) => o.text).join('\n'), false);
+  return appJson({ line, out: outs, job: id && outs.some((o) => /^Replaying|^Running/.test(o.text)) ? id : null });
+}
+
+export const COMMANDS = [
+  { command: 'status', description: 'Position, limits, last signal' },
+  { command: 'check', description: 'Check: tiny order far from the price, cancelled' },
+  { command: 'spread', description: 'Paradex health: price vs mark, spread, speed (7d, full)' },
+  { command: 'latency', description: 'Bar close to order, by module (7d, full)' },
+  { command: 'binance', description: 'Can Cloudflare receive Binance live? (read-only, ~10 s)' },
+  { command: 'feed', description: 'Live prices: Paradex fair price, Binance spot, who leads' },
+  { command: 'version', description: 'Which code is live (front end and engine)' },
+  { command: 'killall', description: 'Halt and cancel every order' },
+  { command: 'flatten', description: 'While halted: close positions' },
+  { command: 'resume', description: 'Lift the halt' },
+  { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
+  { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
+  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode' },
+  { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
+  { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
+  { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
+  { command: 'flow', description: 'Binance order-flow study: Retail trend follower + maker alarm (paper), e.g. /flow 12h' },
+  { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
+  { command: 'app', description: 'Set up the DTS app on your iPhone: one-time link (10 min)' },
+  { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
+  { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
+];
+export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
+}).catch(() => {});
+export async function killAll(env) {
+  const halt = await controlCall(env, '/halt');                 // 1. persistent halt first
+  const px = paradex(env, { kill: true });
+  await px.cancelAll();                                           // 2. cancel everything
+  let open = [];
+  for (let i = 0; i < 3; i++) {                                   // 3. verify, up to 3 reads
+    await new Promise((r) => setTimeout(r, 1000));
+    open = list(await px.openOrders());
+    if (open.length === 0) break;
+  }
+  // Cancelling everything also removed the disaster stops: put them back on any open position.
+  let protection;
+  try { protection = open.length === 0 ? describeStop(await syncDisasterStop(px, env.MARKET, { bps: stopBps(env) })) : 'not re-placed: orders still open'; }
+  catch (e) { protection = `DISASTER STOP FAILED: ${String(e.message || e).slice(0, 200)}`; }
+  return { halted: Boolean(halt.halted), openOrdersLeft: open.length, protection };
+}
+
+// Closes each open position with a reduce-only IOC LIMIT order capped FLATTEN_CAP_BPS (default
+// 100 = 1%) beyond the touch, never a market order (review D6). Then re-reads the positions.
+export async function flatten(env) {
+  const state = await controlCall(env, '');
+  if (!state.halted) return { refused: 'send /killall first: flatten only runs while halted' };
+  const px = paradex(env, { kill: true });
+  const capBps = Number(env.FLATTEN_CAP_BPS || 100);
+  const sent = [];
+  for (const p of list(await px.positions())) {
+    const raw = String(p.size ?? '0');
+    if (Number(raw) === 0 || (p.status && p.status !== 'OPEN')) continue;
+    const isLong = p.side ? p.side === 'LONG' : !raw.startsWith('-');
+    const side = isLong ? 'SELL' : 'BUY';
+    const spec = await px.market(p.market);
+    const size = floorToStep(raw.replace('-', ''), spec.order_size_increment);
+    const top = await px.bestPrices(p.market);
+    const touch = side === 'SELL' ? top.bid : top.ask;
+    if (!touch) { sent.push({ market: p.market, side, size, skipped: `no ${side === 'SELL' ? 'buyers' : 'sellers'} in the book` }); continue; }
+    const price = side === 'SELL'
+      ? ceilToTick(Number(touch) * (1 - capBps / 10_000), spec.price_tick_size)
+      : floorToTick(Number(touch) * (1 + capBps / 10_000), spec.price_tick_size);
+    const r = await px.placeOrder({
+      market: p.market, side, type: 'LIMIT', size, price,
+      instruction: 'IOC', flags: ['REDUCE_ONLY'], clientId: `dts-flatten-${p.market}-${Date.now()}`,
+    });
+    sent.push({ market: p.market, side, size, price, id: r.id });
+  }
+  await new Promise((r) => setTimeout(r, 1500));                  // Retail processing delay, with margin
+  try { await syncDisasterStop(px, env.MARKET, { bps: stopBps(env) }); } catch { /* the minute check retries */ }
+  const left = list(await px.positions())
+    .filter((p) => Number(p.size ?? 0) !== 0 && (!p.status || p.status === 'OPEN'))
+    .map((p) => `${p.market} ${p.side || ''} ${p.size}`);
+  return { orders: sent, positionsLeft: left };
+}

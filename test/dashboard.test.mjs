@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 const { readBars, barStart, checkInitData, readChart, readOrders, readPerf, markRow, orderRow, minuteSummary, dashboardEntries, backfillSummaries, chartStep, quoteRow, fillRow, acctRow, livePanel, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX } = await import('../src/dashboard.js');
-const { Observer, h1Config } = await import('../src/strategy.js');
+const { Observer, h1Config } = await import('../src/recorder.js');
 const { SNAPSHOT_COLS } = await import('../src/feed.js');
 const { DASHBOARD_HTML } = await import('../src/dashboard-page.js');
 const { default: worker } = await import('../src/worker.js');

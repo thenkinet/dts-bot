@@ -10,7 +10,7 @@
 // What each address answered (status and the first words of its reply) is kept in stats.tried,
 // so /feed can show why a connection is refused.
 //
-// PR #59 (robustness): watch(now), called often (every 100 ms by strategy.js), drops a connection
+// PR #59 (robustness): watch(now), called often (every 100 ms by recorder.js), drops a connection
 // that has gone silent for silentMs (open, but no message: a half-dead link the server never closes),
 // and gives up on a handshake still unanswered after connectTimeoutMs. Both then reconnect as after
 // any drop. Events from an old connection are ignored once it has been replaced.

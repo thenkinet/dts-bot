@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { fakeFetch, FakeWs } from './fake-ws.mjs';
 import { Socket } from '../src/socket.js';
-import { Observer, h1Config, describeFeed } from '../src/strategy.js';
+import { Observer, h1Config } from '../src/recorder.js';
+import { describeFeed } from '../src/reports/feed.js';
 import { FeedHealth, FEEDS, ALERT_AFTER_MS, RECOVER_AFTER_MS, REALERT_AFTER_MS, START_GRACE_MS } from '../src/health.js';
 
 let fails = 0;
