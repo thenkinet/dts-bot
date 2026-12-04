@@ -33,6 +33,7 @@ export class PaperOms {
     this.cash = 0;             // USD
     this.fees = 0;
     this.fills = [];           // newest last, capped
+    this.records = null;       // PR #122: exchange-style records (ledger.js), plugged in by the engine
     this.counts = { placed: 0, cancelled: 0, fills: 0, volume: 0, filledOrders: 0,
       // PR #75: cancels by reason: cycle = re-quote or exit tidied (normal), toxic = fast cancel or flow alarm, pull = gate closed
       cancelBy: { cycle: 0, toxic: 0, pull: 0 } };
@@ -42,6 +43,7 @@ export class PaperOms {
     const id = `p${++seq}`;
     this.orders.set(id, { id, side, price, size, remaining: size, role, meta, sentAt: t, liveAt: t + this.ackMs, cancelAt: null });
     this.counts.placed++;
+    this.rec('placed', this.orders.get(id));
     return id;
   }
 
@@ -69,7 +71,9 @@ export class PaperOms {
     }
   }
 
-  done(o, t, how) { try { this.onDone?.(o, t, how); } catch { /* the record never breaks the book */ } }
+  done(o, t, how) { this.rec('done', o, t, how); try { this.onDone?.(o, t, how); } catch { /* the record never breaks the book */ } }
+  // PR #122: the exchange-style records (ledger.js paperLedgerHooks), when the engine plugs them in. Never breaks the book.
+  rec(kind, ...a) { if (this.records) { try { this.records[kind](...a); } catch { /* a record never breaks the book */ } } }
 
   // One Paradex trade: { at, px, sz, side } with side = the taker's side (BUY = someone bought).
   onTrade(tr) {
@@ -127,6 +131,7 @@ export class PaperOms {
     this.fees += fee;
     const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee, how };
     this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
+    this.rec('filled', o, f);
     this.counts.fills++; this.counts.volume += q * o.price;
     if (o.role === 'rpi') { this.counts.rpiFills = (this.counts.rpiFills || 0) + 1; this.counts.rpiVolume = (this.counts.rpiVolume || 0) + q * o.price; }
     if (o.remaining <= 1e-12) { this.orders.delete(o.id); this.counts.filledOrders++; this.done(o, t, 1); }

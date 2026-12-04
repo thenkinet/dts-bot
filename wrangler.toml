@@ -43,6 +43,7 @@ ARCHIVE_PARADEX_HISTORY = "on"   # PR #115: Paradex's public history (trades, 1 
 ARCHIVE_PARADEX_FROM = "2023-09-01"   # ...back to this day (days before the market existed come back empty)
 ARCHIVE_BINANCE_RESEARCH = "on"  # PR #115 (Thierry): Binance daily files, research only, bucket dts-research-binance; DELETE before live trading
 ARCHIVE_BINANCE_FROM = "2025-01-01"   # ...back to this day (~25 GB, ~$0.25/month)
+ARCHIVE_ACCOUNT_HISTORY = "on"   # PR #122: Paradex's own history of our real account (fills, orders) hourly, read-only, checked against our records
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
 PERP_RELAY_SLOT = "auto"          # Binance perp through the dts-probe container (PR #52). "auto" (PR #58) = dts-probe picks the slot in
                                  # Tokyo by itself after every restart; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
