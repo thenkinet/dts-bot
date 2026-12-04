@@ -37,6 +37,10 @@ SNAPSHOT_MS = "100"              # one saved row (best bid/ask, fair price, mark
 VAMP_DEPTH_USD = "25000"         # fair price = depth-weighted mid over the first $25,000 of each side, our own orders left out
 PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, every 50 ms (its fastest)
 H1_KEEP_DAYS = "7"               # saved 100 ms rows and trades are kept this many days (about 100 MB a day, 0.7 GB for 7 days)
+ARCHIVE_PARADEX_HISTORY = "on"   # PR #115: Paradex's public history (trades, 1 min candles last/mark/index, funding) into the archive, newest day first
+ARCHIVE_PARADEX_FROM = "2023-09-01"   # ...back to this day (days before the market existed come back empty)
+ARCHIVE_BINANCE_RESEARCH = "on"  # PR #115 (Thierry): Binance daily files, research only, bucket dts-research-binance; DELETE before live trading
+ARCHIVE_BINANCE_FROM = "2025-01-01"   # ...back to this day (~25 GB, ~$0.25/month)
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
 PERP_RELAY_SLOT = "auto"          # Binance perp through the dts-probe container (PR #52). "auto" (PR #58) = dts-probe picks the slot in
                                  # Tokyo by itself after every restart; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
@@ -169,6 +173,13 @@ enabled = true
 [[r2_buckets]]
 binding = "ARCHIVE"
 bucket_name = "dts-archive"
+
+# PR #115: Binance's free daily files for RESEARCH ONLY (licence: no live trading use), in their own private bucket so
+# they can be deleted in one go before live trading. Create "dts-research-binance" the same way. Only the archive job
+# and research replays read it.
+[[r2_buckets]]
+binding = "RESEARCH"
+bucket_name = "dts-research-binance"
 
 [triggers]
 crons = ["*/10 * * * *"]

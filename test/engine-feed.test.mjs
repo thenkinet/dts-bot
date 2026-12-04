@@ -75,10 +75,10 @@ await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours 
   const bucket = { list: async () => ({ objects: [], truncated: false }), put: async (k) => { puts.push(k); }, get: async () => null };
   const reads = [];
   const engines = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { reads.push(String(u)); return Response.json([]); } }) };
-  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1' }), ctx);
+  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off' }), ctx);
   await Promise.all(waits);
   assert.ok(reads.length > 0 && reads.every((u) => u.startsWith('https://engine/archive/read?prefix=')));
-  assert.equal(puts.filter((k) => k.includes('/_index/')).length, 4, 'four hours a run (empty hours are marked done too)');
+  assert.equal(puts.filter((k) => k.includes('/_index/source=dts/')).length, 4, 'four hours a run (empty hours are marked done too)');
 });
 
 await t('Engine /feed: off unless H1_FEED = "on"', async () => {
