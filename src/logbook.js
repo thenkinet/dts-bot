@@ -86,7 +86,7 @@ export async function shipLogs(send) {
   try { await send(rows); } catch { /* lost lines stay in Workers Logs (7 days) */ }
 }
 
-// One line's detail in words (PR #125): an alert shows its own text; other lines drop the "level" already shown.
+// One line's detail in words (PR #126): an alert shows its own text; other lines drop the "level" already shown.
 export function readable(detail, max = 220) {
   let d = null;
   try { d = JSON.parse(detail); } catch { /* plain text */ }

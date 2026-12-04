@@ -158,7 +158,7 @@ await t('archive: Paradex account history source, hourly, with the reconciliatio
   const q = paradexAccountSource.quality(out, {}, hour);
   assert.equal(q.differences, 1);
   assert.match(q.alert, /1 difference/);
-  // PR #125: an hour our records do not cover (before they began) is copied but not compared: no warning.
+  // PR #126: an hour our records do not cover (before they began) is copied but not compared: no warning.
   const early = await paradexAccountSource.collect(hour, { market: 'BTC-USD-PERP',
     readAccount: async () => ({ fills: [], orders: [{ id: 'o9', status: 'CLOSED', side: 'BUY', size: '1', remaining_size: '1', cancel_reason: 'USER_CANCELED', last_updated_at: hour + 9 }] }),
     readRange: async (prefix) => [[h1Key(prefix, hour + 59 * 60_000), { fills: [], orders: [] }]] });
@@ -167,9 +167,9 @@ await t('archive: Paradex account history source, hourly, with the reconciliatio
   assert.equal(paradexAccountSource.quality(early, {}, hour).alert, undefined);
 });
 
-await t('/logs: an alert shows its own text, other lines their fields without the level (PR #125)', () => {
+await t('/logs: an alert shows its own text, other lines their fields without the level (PR #126)', () => {
   assert.equal(readable(JSON.stringify({ level: 'warning', text: 'LIQUIDITY: Paradex mid is 61.2 bp\nfrom the mark' })), 'LIQUIDITY: Paradex mid is 61.2 bp from the mark');
-  assert.equal(readable(JSON.stringify({ level: 'warning', version: 'PR #125' })), 'version: PR #125');
+  assert.equal(readable(JSON.stringify({ level: 'warning', version: 'PR #126' })), 'version: PR #126');
   assert.equal(readable('plain'), 'plain');
   const text = describeLogs([[Date.parse('2026-12-04T21:33:47Z'), 'warning', 'engine', 'alert.sent', JSON.stringify({ level: 'warning', text: 'Hello there' })]]);
   assert.match(text, /22:33:47 ▲ alert\.sent: Hello there/);

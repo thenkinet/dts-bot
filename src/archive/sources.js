@@ -20,7 +20,7 @@ import { binanceLiveSource } from './source-binance-live.js';
 import { paradexAccountSource } from './source-paradex-account.js';
 import { paradexBookSource } from './source-paradex-book.js';
 
-// Order matters (PR #125): our own recordings first (the engine deletes them after 7 days or 48 h, so they are the
+// Order matters (PR #126): our own recordings first (the engine deletes them after 7 days or 48 h, so they are the
 // ones that can be lost), then the histories a venue keeps anyway and can be fetched again any time.
 export const SOURCES = [
   dtsSource,               // our engine's recording: Paradex trades, account, REST sample; 100 ms rows; the 4 paper books

@@ -141,7 +141,7 @@ export const bucketOf = (source, env) => env[source.bucket || 'ARCHIVE'] || null
 
 // The cron job: for each source whose bucket is bound, up to its per-run count of periods not saved yet. Errors stop
 // that source for this run; the next run retries the same period. Sources whose `enabled(env)` is false are skipped.
-// PR #125: a run stops starting new periods once it has used RUN_BUDGET_MS of wall time (the next run, 10 min later,
+// PR #126: a run stops starting new periods once it has used RUN_BUDGET_MS of wall time (the next run, 10 min later,
 // carries on), and reports after each source (onProgress), so a run that Cloudflare stops still says where it was.
 export const RUN_BUDGET_MS = 6 * 60_000;
 export async function runArchive({ sources, env, readRange, readAccount, fetchFn = (u, i) => fetch(u, i), now = Date.now(), version = '', maxHours,
@@ -209,7 +209,7 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
   if (last) {
     const ago = (t) => Math.max(0, Math.round((now - t) / 60_000));
     const errs = (last.report || []).filter((r) => r.error);
-    // PR #125: a run writes its progress before each source; one that never finished says where it stopped.
+    // PR #126: a run writes its progress before each source; one that never finished says where it stopped.
     if (last.done === false) {
       lines.push(`Last run started ${ago(last.startedAt ?? last.at)} min ago and has not finished: ${ago(last.at) > 15 ? 'it was stopped' : 'still running'} during ${last.current || '?'}.`);
     } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);

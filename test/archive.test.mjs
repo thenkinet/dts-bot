@@ -194,7 +194,7 @@ await t('/archive status: hours saved, still to save, incomplete hours, last hou
   assert.match(text, /100 ms rows 66\.7% complete/);
 });
 
-await t('PR #125: a run stops starting new hours after its time budget, reports before each source, and /archive says where an unfinished run stopped', async () => {
+await t('PR #126: a run stops starting new hours after its time budget, reports before each source, and /archive says where an unfinished run stopped', async () => {
   const now = Date.parse('2026-12-04T12:05:00Z');
   const eng = fakeEngine({ end: Date.parse('2026-12-04T12:00:00Z'), hours: 6 });
   const bucket = new FakeBucket();

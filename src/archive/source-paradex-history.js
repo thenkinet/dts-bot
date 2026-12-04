@@ -4,7 +4,7 @@
 // mark and underlying (index) price (GET /markets/klines), and funding (GET /funding/data). Its order books, best
 // prices, Retail/RPI quotes and VAMP have no history anywhere: only our own recording (source-dts.js) has those.
 //
-// One day per period, newest first, 2 days per run (PR #125, was 10: a busy day is hundreds of pages, and 10 of them
+// One day per period, newest first, 2 days per run (PR #126, was 10: a busy day is hundreds of pages, and 10 of them
 // can make one run too long for Cloudflare's limits). It goes back to
 // ARCHIVE_PARADEX_FROM (default 2023-09-01); days before the market existed come back empty and are marked done.
 // The response shapes below follow Paradex's docs (read 4 Dec 2026); not yet checked against live answers.

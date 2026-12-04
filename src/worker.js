@@ -343,7 +343,7 @@ export default {
       return j;
     };
     captureConsole('worker');
-    // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us). PR #125:
+    // The last run's report, so /archive can show a source that keeps failing (e.g. a venue refusing us). PR #126:
     // also written before each source (done: false), so a run Cloudflare stops still shows where it stopped.
     const startedAt = Date.now();
     const writeRun = (report, extra) => (env.ARCHIVE
