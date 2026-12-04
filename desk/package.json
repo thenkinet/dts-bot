@@ -1,0 +1,14 @@
+{
+  "name": "dts-desk",
+  "private": true,
+  "type": "module",
+  "description": "The DTS bot's desk Worker: everything off the trading path (recording copy, later dashboard and jobs). Never trades.",
+  "scripts": {
+    "test": "cd .. && node --import ./test/stubs/register.mjs desk/test/recorder.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "license": "Apache-2.0"
+}
