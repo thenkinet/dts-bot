@@ -15,6 +15,7 @@ import { paradexOrderEvent, paradexFillEvent, ledgerPrefix } from '../ledger.js'
 import { compareHour, RECONCILE_COLS, describeHourDiffs } from '../reconcile.js';
 
 const HOUR = 3_600_000;
+export const MIN_COVER = 55;   // minutes of our own records an hour needs before it is compared (PR #125)
 
 export const paradexAccountSource = {
   id: 'paradex-account',
@@ -37,9 +38,16 @@ export const paradexAccountSource = {
     if (orders.length) out['account-order-history-paradex'] = { venue: 'paradex', dataset: 'account-order-history-paradex', cols: ORDER_HISTORY, minutes: null,
       lines: orders.map((e) => ['paradex', market, 'paradex', e.t, e.id, e.status, e.side, e.type, e.price, e.size, e.remaining, e.flags, e.reason].map(csvCell).join(',')) };
     // PR #122: reconcile the hour: our own records (the engine's ledger of the real account) vs Paradex's.
+    // PR #125: only hours our records fully cover (a saved minute for at least MIN_COVER of the 60): an hour before
+    // the records began (or with the engine restarting) would only list Paradex's orders as "missing" from ours.
     if (readRange) {
       const ours = { fills: [], orders: [] };
-      for (const [, v] of await readRange(ledgerPrefix('paradex'), hour, hour + HOUR)) { ours.fills.push(...(v?.fills || [])); ours.orders.push(...(v?.orders || [])); }
+      const minutes = new Set();
+      for (const [k, v] of await readRange(ledgerPrefix('paradex'), hour, hour + HOUR)) {
+        minutes.add(String(k).split(':').find((x) => /^\d{15}$/.test(x)) ?? k);
+        ours.fills.push(...(v?.fills || [])); ours.orders.push(...(v?.orders || []));
+      }
+      if (minutes.size < MIN_COVER) return out;
       const diffs = compareHour(ours, { fills, orders }, hour + HOUR);
       out['account-reconcile'] = { venue: 'paradex', dataset: 'account-reconcile', cols: RECONCILE_COLS, minutes: null,
         lines: diffs.map((d) => ['paradex', market, 'paradex', hour, ...d].map(csvCell).join(',')), diffs, compared: true };

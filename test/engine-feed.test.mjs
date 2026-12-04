@@ -72,7 +72,7 @@ await t('Engine /log and /logs (PR #122): the Worker hands over its lines; /logs
   await e.fetch(new Request('https://engine/log', { method: 'POST', body: JSON.stringify({ rows: [[now, 'warning', 'worker', 'command', '{"cmd":"/killall"}']] }) }));
   const text = await (await e.fetch(new Request('https://engine/logs'))).text();
   assert.match(text, /Technical log, last 1 h/);
-  assert.match(text, /command \{"cmd":"\/killall"\}/);
+  assert.match(text, /command: cmd: \/killall/);
   assert.match(text, /engine\.start/, 'each start of the engine is a log line');
   assert.equal((await e.fetch(new Request('https://engine/archive/account?from=0&to=7200000'))).status, 400, 'one hour at most');
 });

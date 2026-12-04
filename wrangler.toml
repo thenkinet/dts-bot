@@ -196,3 +196,9 @@ bucket_name = "dts-research-binance"
 
 [triggers]
 crons = ["*/10 * * * *"]
+
+# PR #125: CPU time allowed per call. Cloudflare's default is 30 s, and a cron run every 10 min is stopped when it
+# passes that (no warning, nothing written): the archive job compresses and uploads several hours at a time. 5 min
+# is the most allowed for a 10-minute cron. Only a ceiling: nothing is billed unless used, nothing gets slower.
+[limits]
+cpu_ms = 300000

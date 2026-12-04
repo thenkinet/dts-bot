@@ -141,21 +141,28 @@ export const bucketOf = (source, env) => env[source.bucket || 'ARCHIVE'] || null
 
 // The cron job: for each source whose bucket is bound, up to its per-run count of periods not saved yet. Errors stop
 // that source for this run; the next run retries the same period. Sources whose `enabled(env)` is false are skipped.
-export async function runArchive({ sources, env, readRange, readAccount, fetchFn = (u, i) => fetch(u, i), now = Date.now(), version = '', maxHours }) {
+// PR #125: a run stops starting new periods once it has used RUN_BUDGET_MS of wall time (the next run, 10 min later,
+// carries on), and reports after each source (onProgress), so a run that Cloudflare stops still says where it was.
+export const RUN_BUDGET_MS = 6 * 60_000;
+export async function runArchive({ sources, env, readRange, readAccount, fetchFn = (u, i) => fetch(u, i), now = Date.now(), version = '', maxHours,
+  onProgress = null, clock = () => Date.now(), budgetMs = RUN_BUDGET_MS }) {
   const report = [];
+  const started = clock();
   for (const source of sources) {
     const bucket = bucketOf(source, env);
     if (!bucket || (source.enabled && !source.enabled(env))) continue;
     const market = marketOf(source, env);
     const r = { source: source.id, saved: [], due: 0, error: null };
+    if (onProgress) await onProgress(report, source.id);
     try {
       const due = await hoursDue({ bucket, source, market, env, now });
       r.due = due.length;
       for (const hour of due.slice(0, maxHours ?? source.perRun ?? MAX_HOURS_PER_RUN)) {
+        if (clock() - started > budgetMs) { r.paused = true; break; }   // out of time: the next run goes on
         const rec = await archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version });
         r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null, ...(rec.alert ? { alert: rec.alert } : {}) });
       }
-    } catch (e) { r.error = String(e?.message || e).slice(0, 200); }
+    } catch (e) { r.error = String(e?.message || e).slice(0, 300); }
     report.push(r);
   }
   return report;
@@ -200,8 +207,13 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
   const lastObj = env.ARCHIVE ? await env.ARCHIVE.get(LAST_RUN_KEY).catch(() => null) : null;
   const last = lastObj ? await lastObj.json().catch(() => null) : null;
   if (last) {
+    const ago = (t) => Math.max(0, Math.round((now - t) / 60_000));
     const errs = (last.report || []).filter((r) => r.error);
-    lines.push(`Last run ${Math.max(0, Math.round((now - last.at) / 60_000))} min ago${errs.length ? `: ${errs.map((r) => `${r.source} failed (${r.error})`).join('; ')}` : ', no errors'}.`);
+    // PR #125: a run writes its progress before each source; one that never finished says where it stopped.
+    if (last.done === false) {
+      lines.push(`Last run started ${ago(last.startedAt ?? last.at)} min ago and has not finished: ${ago(last.at) > 15 ? 'it was stopped' : 'still running'} during ${last.current || '?'}.`);
+    } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);
+    for (const r of errs) lines.push(`  ${r.source} failed: ${r.error}`);
   }
   return `Archive (Cloudflare R2, private)\n${lines.join('\n')}`;
 }

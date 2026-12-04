@@ -86,6 +86,16 @@ export async function shipLogs(send) {
   try { await send(rows); } catch { /* lost lines stay in Workers Logs (7 days) */ }
 }
 
+// One line's detail in words (PR #125): an alert shows its own text; other lines drop the "level" already shown.
+export function readable(detail, max = 220) {
+  let d = null;
+  try { d = JSON.parse(detail); } catch { /* plain text */ }
+  if (!d || typeof d !== 'object') return String(detail ?? '').slice(0, max);
+  if (typeof d.text === 'string') return d.text.replace(/\s+/g, ' ').slice(0, max);
+  const { level, ...rest } = d;
+  return Object.entries(rest).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : safeJson(v)}`).join(', ').slice(0, max);
+}
+
 // The /logs answer: counts by level over the window, then the latest warnings and errors (newest first).
 export function describeLogs(rows, { hours = 1, show = 25 } = {}) {
   const count = { critical: 0, error: 0, warning: 0, info: 0 };
@@ -97,7 +107,7 @@ export function describeLogs(rows, { hours = 1, show = 25 } = {}) {
   if (!bad.length) lines.push('No warning or error.');
   else {
     lines.push('', `Latest ${bad.length} warnings and errors:`);
-    for (const r of bad) lines.push(`${hhmm(r[0])} ${r[1] === 'warning' ? '▲' : '●'} ${r[3]} ${String(r[4]).slice(0, 140)}`);
+    for (const r of bad) lines.push(`${hhmm(r[0])} ${r[1] === 'warning' ? '▲' : '●'} ${r[3]}: ${readable(r[4])}`);
   }
   const ev = new Map();
   for (const r of rows) ev.set(r[3], (ev.get(r[3]) || 0) + 1);
