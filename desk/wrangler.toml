@@ -1,0 +1,22 @@
+# dts-desk: the "desk" Worker (PR #121). Everything OFF the trading path lives here, step by step:
+# the recording's 7-day copy (Recorder, this PR), then the dashboard, /replay, /flow, /export and the archive
+# (design: architecture/dts-worker-split-and-module-review.pdf). It never trades: no Paradex key, no order code.
+# Deployed on its own Workers Builds project (root directory "desk"), like dts-probe, so a failed deploy here
+# never blocks the bot.
+name = "dts-desk"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# The Recorder: a copy of the engine's saved minutes (100 ms rows, trades, paper quotes and fills), same keys,
+# same retention. The engine sends each minute once it is saved (PR #122); readers move here later (PR #123+).
+[[durable_objects.bindings]]
+name = "RECORDER"
+class_name = "Recorder"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Recorder"]
+
+[observability]
+enabled = true
