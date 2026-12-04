@@ -133,7 +133,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
           <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
           <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button>
-          <button data-cmd="archive">Archive</button>
+          <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button>
         </div>
       </div>
       <div class="card" id="answer-card"><b id="ans-title">Answer</b> <span class="muted" id="ans-when"></span><div id="ans"><p class="muted">Tap a command: its answer shows here.</p></div></div>
