@@ -10,6 +10,8 @@ import { memoryStore } from './store.js';
 import { AppAlerts } from './alerts.js';
 import { VERSION } from '../version.js';
 
+export const RESULT_KEEP_MS = 7 * 24 * 3600_000;
+
 export class AppDesk extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -37,6 +39,21 @@ export class AppDesk extends DurableObject {
   pushInbox(limit) { return this.alerts.inbox(limit); }
   pushStatus() { return this.alerts.status(); }
   pushTest() { return this.alerts.test(); }
+
+  // ---- command results (PR #113) ----
+  // /replay and /flow asked from the app run for a minute in the engine; their tables land here, kept 7 days.
+  cmdStart(id, cmd) { return this.s.put(`res:${id}`, { id, cmd, at: Date.now(), state: 'running' }, RESULT_KEEP_MS); }
+  async cmdDone(id, text, ok) {
+    const r = await this.s.get(`res:${id}`);
+    if (!r) return false;
+    await this.s.put(`res:${id}`, { ...r, state: ok ? 'done' : 'failed', doneAt: Date.now(), text: String(text).slice(0, 200_000) }, RESULT_KEEP_MS);
+    return true;
+  }
+  cmdResult(id) { return this.s.get(`res:${id}`); }
+  async cmdResults(n = 10) {
+    return (await this.s.list('res:')).map(([, v]) => ({ id: v.id, cmd: v.cmd, at: v.at, state: v.state, doneAt: v.doneAt }))
+      .sort((a, b) => b.at - a.at).slice(0, n);
+  }
 
   async alarm() { await this.alerts.onAlarm(); await this.rearm(); }
   async rearm() {
