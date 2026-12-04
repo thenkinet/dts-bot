@@ -142,6 +142,14 @@ await t('Dashboard page: the home-screen app links; Telegram script only outside
   assert.match(DASHBOARD_HTML, /location\.replace\('\/m\?from=app'\)/);
 });
 
+await t('PR #110: Face ID starts straight from the tap (iOS refuses it after a network call)', () => {
+  const body = APP_HTML.slice(APP_HTML.indexOf('function faceId'), APP_HTML.indexOf('navigator.credentials.create', APP_HTML.indexOf('function faceId')));
+  assert.ok(body.length > 0 && body.length < 1500);
+  assert.ok(!/post\(|fetch\(|\.then\(/.test(body), 'nothing asynchronous between the tap and the passkey request');
+  for (const b of ['b-enrol', 'b-login', 'b-confirm']) assert.match(APP_HTML, new RegExp(`\\$\\('${b}'\\)\\.onclick = function \\(\\) \\{\\n    var r = faceId\\(`));
+  assert.match(APP_HTML, /4 \* 60000/, 'a prepared request is renewed before the bot forgets it (5 min)');
+});
+
 // ---------- the whole path ----------
 await t('Telegram /app sends a one-time link; Face ID set-up stores only the public key and signs in', async () => {
   const env = newEnv(), p = await phone();

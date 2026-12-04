@@ -80,6 +80,7 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
     </div>
     <div class="card"><b>Passkeys allowed to sign in</b><div id="keys"></div>
       <p class="muted">Removing one asks for Face ID. Lost phone: remove it here from another device, or change ADMIN_TOKEN in Cloudflare to sign every device out.</p></div>
+    <button id="b-confirm" class="hide">Confirm with Face ID</button>
     <button class="plain" id="b-out">Sign out on this phone</button>
   </div>
 
@@ -101,7 +102,11 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
     return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), credentials: 'same-origin' })
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.j = j; throw e; } return j; }); });
   };
-  var why = function (e) { return e && e.name === 'NotAllowedError' ? 'Face ID was cancelled or timed out.' : (e && e.message) || String(e); };
+  // Shown in full, so a failure on the phone can be diagnosed from a screenshot.
+  var why = function (e) {
+    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return 'Face ID did not finish (' + e.name + (e.message ? ': ' + e.message : '') + '). Tap the button again.';
+    return (e && e.message) || String(e);
+  };
 
   // A setup link carries its one-time code after "#": read it, then wipe it from the address bar.
   var setup = null, h = /[#&]setup=([A-Za-z0-9_-]{20,64})/.exec(location.hash || '');
@@ -109,41 +114,67 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
   if (!window.PublicKeyCredential) say('This browser cannot use passkeys. Open this page in Safari on your iPhone.');
   if (standalone) $('tg-hint').classList.add('hide');
 
-  function enrol(cred) {
-    say('');
-    return post('/m/api/enrol/start', cred).then(function (s) {
+  // PR #110: Safari on iPhone runs Face ID only when the passkey request starts DIRECTLY from the tap. A network
+  // call between the tap and the request (as in PR #109) makes iOS refuse it ("timed out"). So the request is
+  // fetched from the bot BEFORE the tap, and the tap starts Face ID at once. A prepared request is renewed every
+  // 4 minutes (the bot accepts it for 5).
+  var prep = null, prepTimer = null;
+  function prepare(kind, cred) {
+    clearTimeout(prepTimer);
+    prep = { kind: kind, cred: cred, ready: false };
+    var mine = prep;
+    return post(kind === 'enrol' ? '/m/api/enrol/start' : '/m/api/login/start', cred || {}).then(function (s) {
+      if (prep !== mine) return;
       var o = s.options;
-      o.challenge = u2b(o.challenge); o.user.id = u2b(o.user.id);
-      o.excludeCredentials = (o.excludeCredentials || []).map(function (c) { return { type: c.type, id: u2b(c.id) }; });
-      return navigator.credentials.create({ publicKey: o }).then(function (c) {
-        return post('/m/api/enrol/finish', { challengeId: s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: 'iPhone' });
-      });
-    }).then(function () { setup = null; say('Passkey saved. You are signed in.', true); return load(); })
-      .catch(function (e) { say(why(e)); });
+      o.challenge = u2b(o.challenge);
+      if (kind === 'enrol') {
+        o.user.id = u2b(o.user.id);
+        o.excludeCredentials = (o.excludeCredentials || []).map(function (c) { return { type: c.type, id: u2b(c.id) }; });
+      }
+      mine.s = s; mine.o = o; mine.ready = true;
+      prepTimer = setTimeout(function () { if (prep === mine) prepare(kind, cred); }, 4 * 60000);
+    }).catch(function (e) { if (prep === mine) { prep = null; say(e.message || String(e)); } throw e; });
   }
-  function login() {
+  // Called straight from the tap: no await before navigator.credentials.
+  function faceId(kind) {
+    var p = prep;
+    if (!p || p.kind !== kind || !p.ready) { say('Getting ready, tap again in a second.'); if (!p || p.kind !== kind) prepare(kind, p && p.cred).catch(function () {}); return null; }
     say('');
-    return post('/m/api/login/start').then(function (s) {
-      var o = s.options; o.challenge = u2b(o.challenge);
-      return navigator.credentials.get({ publicKey: o }).then(function (c) {
-        return post('/m/api/login/finish', { challengeId: s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) });
-      });
+    clearTimeout(prepTimer); prep = null;
+    var req = kind === 'enrol' ? navigator.credentials.create({ publicKey: p.o }) : navigator.credentials.get({ publicKey: p.o });
+    return req.then(function (c) {
+      if (kind === 'enrol') return post('/m/api/enrol/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: 'iPhone' });
+      return post('/m/api/login/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) });
+    }).catch(function (e) {
+      say(why(e));
+      prepare(kind, p.cred).catch(function () {});   // ready for the next tap
+      throw e;
     });
   }
+
+  var pendingRemove = null;
   function remove(id) {
-    var go = function () { return post('/m/api/devices/remove', { id: id }); };
-    go().catch(function (e) { if (e.j && e.j.fresh === false) return login().then(go); throw e; })
+    post('/m/api/devices/remove', { id: id })
       .then(function () { say('Passkey removed.', true); return load(); })
-      .catch(function (e) { say(why(e)); });
+      .catch(function (e) {
+        if (e.j && e.j.fresh === false) {
+          pendingRemove = id; $('b-confirm').classList.remove('hide');
+          say('Confirm with Face ID to remove it.', true);
+          prepare('login').catch(function () {});
+          return;
+        }
+        say(why(e));
+      });
   }
   function load() {
     return fetch('/m/api/me', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (me) {
-      if (setup) { show(['v-setup']); $('sub').textContent = 'One-time setup.'; return; }
+      if (setup) { show(['v-setup']); $('sub').textContent = 'One-time setup.'; prepare('enrol', { t: setup }).catch(function () {}); return; }
       if (me.signedIn) {
         // Opened from the home-screen icon and signed in: straight to the dashboard.
         if (standalone && /[?&]from=app/.test(location.search)) { location.replace('/app'); return; }
         $('sub').textContent = 'Signed in (' + me.name + ').';
         $('install').classList.toggle('hide', standalone);
+        $('b-confirm').classList.add('hide'); pendingRemove = null;
         var k = $('keys'); k.innerHTML = '';
         me.passkeys.forEach(function (p) {
           var row = document.createElement('div'); row.className = 'row';
@@ -156,12 +187,29 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
       }
       $('sub').textContent = 'Your trading bot, on your phone.';
       show(me.enrolled ? ['v-signin', 'v-admin'] : ['v-new', 'v-admin']);
+      if (me.enrolled) prepare('login').catch(function () {});
     }).catch(function () { say('No connection to the bot. Try again.'); });
   }
-  $('b-enrol').onclick = function () { enrol({ t: setup }); };
-  $('b-admin').onclick = function () { var v = $('admin').value.trim(); $('admin').value = ''; if (v) enrol({ admin: v }); };
+  $('b-enrol').onclick = function () {
+    var r = faceId('enrol');
+    if (r) r.then(function () { setup = null; say('Passkey saved. You are signed in.', true); return load(); }).catch(function () {});
+  };
+  // Backup: the token is checked first (one tap), then Face ID (second tap), so iOS sees Face ID start from a tap.
+  $('b-admin').onclick = function () {
+    var v = $('admin').value.trim(); $('admin').value = '';
+    if (!v) return;
+    prepare('enrol', { admin: v }).then(function () {
+      show(['v-setup']); $('tg-hint').classList.add('hide');
+      say('Admin token OK. Now tap Set up with Face ID.', true);
+    }).catch(function () {});
+  };
   $('b-login').onclick = function () {
-    login().then(function () { if (standalone) location.replace('/app'); else { say('Signed in.', true); load(); } }).catch(function (e) { say(why(e)); });
+    var r = faceId('login');
+    if (r) r.then(function () { if (standalone) location.replace('/app'); else { say('Signed in.', true); load(); } }).catch(function () {});
+  };
+  $('b-confirm').onclick = function () {
+    var r = faceId('login');
+    if (r) r.then(function () { var id = pendingRemove; pendingRemove = null; if (id) remove(id); }).catch(function () {});
   };
   $('b-out').onclick = function () { post('/m/api/logout').then(function () { say('Signed out on this phone.', true); return load(); }); };
   load();
