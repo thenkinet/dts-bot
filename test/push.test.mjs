@@ -258,5 +258,11 @@ await t('AppDesk alarm: a CRITICAL reminder fires from the Durable Object alarm'
   assert.equal(st._alarm(), due);
 });
 
+await t('Chrome on iPhone: the page asks for Safari and offers the same one-time link to copy', () => {
+  assert.match(APP_HTML, /\/CriOS\|FxiOS\|EdgiOS\/\.test\(navigator\.userAgent/);
+  assert.match(APP_HTML, /'#setup=' \+ setup/);
+  assert.match(APP_HTML, /Please use Safari for DTS/);
+});
+
 if (fails) { console.log(`${fails} push test(s) failed`); process.exit(1); }
 console.log('push tests passed');

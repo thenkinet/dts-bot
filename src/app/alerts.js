@@ -76,7 +76,10 @@ export class AppAlerts {
   }
 
   async addInbox(level, text, extra = {}) {
-    const t = this.now(), id = randomId(12), key = `inbox:${pad(t)}:${id}`;
+    // A running number after the time keeps the order of alerts raised in the same millisecond.
+    const seq = ((await this.s.get('meta:seq')) || 0) + 1;
+    await this.s.put('meta:seq', seq);
+    const t = this.now(), id = randomId(12), key = `inbox:${pad(t)}:${String(seq).padStart(9, '0')}:${id}`;
     const msg = { id, level, text: String(text).slice(0, 4000), at: t, pushed: false, deliveredAt: null, seenAt: null, ...extra };
     await this.s.put(key, msg, INBOX_MS);
     await this.s.put(`msg:${id}`, key, INBOX_MS);

@@ -81,6 +81,13 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
   <p class="sub" id="sub">Your trading bot, on your phone.</p>
   <div id="msg" class="msg"></div>
 
+  <div id="v-chrome" class="card hide">
+    <b>Please use Safari for DTS</b>
+    <p class="muted">You are in Chrome (or another browser). On iPhone, Chrome keeps passkeys in Google Password Manager with a Google PIN, not Face ID, and the home-screen app cannot use them. Safari saves the passkey in Apple Passwords with Face ID. You can keep Chrome for everything else.</p>
+    <ol><li>Tap <b>Copy link</b> below.</li><li>Open <b>Safari</b>, tap the address bar, paste, go.</li><li>Tap <b>Set up with Face ID</b>, then Share → Add to Home Screen.</li></ol>
+    <button id="b-copy">Copy link</button>
+  </div>
+
   <div id="v-setup" class="hide">
     <div class="card">
       <b>Set up DTS on this iPhone</b>
@@ -152,6 +159,16 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
   if (h) { setup = h[1]; try { history.replaceState(null, '', '/m'); } catch (e) {} }
   if (!window.PublicKeyCredential) say('This browser cannot use passkeys. Open this page in Safari on your iPhone.');
   if (standalone) $('tg-hint').classList.add('hide');
+  // PR #111: Chrome / Firefox / Edge on iPhone (CriOS / FxiOS / EdgiOS): passkeys there do not reach Apple Passwords
+  // or the home-screen app. Ask for Safari, with the same one-time link ready to paste.
+  var otherBrowser = !standalone && /CriOS|FxiOS|EdgiOS/.test(navigator.userAgent || '');
+  if (otherBrowser) $('v-chrome').classList.remove('hide');
+  $('b-copy').onclick = function () {
+    var link = location.origin + '/m' + (setup ? '#setup=' + setup : '');
+    var done = function () { say('Link copied. Now open Safari and paste it in the address bar.', true); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, function () { say('Copy failed. In Safari, open: ' + link); });
+    else say('In Safari, open: ' + link);
+  };
 
   // PR #110: Safari on iPhone runs Face ID only when the passkey request starts DIRECTLY from the tap. A network
   // call between the tap and the request (as in PR #109) makes iOS refuse it ("timed out"). So the request is
