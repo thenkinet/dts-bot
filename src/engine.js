@@ -8,6 +8,7 @@ import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { BusyGauge, describeBusy } from './busy.js';
+import { DepthSizer, describeDepthSize } from './depth-size.js';
 import { Observer, h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
 import { describeFeed, placeLabel } from './reports/feed.js';
 import { egressProbe } from './egress-probe.js';
@@ -127,6 +128,10 @@ export class Engine extends DurableObject {
         }
       },
     }).start();
+    // PR #119: the 1-hour depth size test (depth-size.js), read-only: counts Paradex book changes and their
+    // size in memory, saves nothing; stops by itself after 3 h. Shown by /depthsize.
+    this._depth ||= new DepthSizer();
+    this._h1.feed.depthSize = this._depth;
     // Step 2 (PR #60), SHADOW ONLY: the quoting loop on paper orders (paper-oms.js has no network and no
     // keys). It is never given a Paradex client, so it cannot place, change or cancel a real order.
     // PR #118: the paper books come from one table (books.js): Pro only, Pro + RPI, No hanging exit, Pro + RPI no
@@ -251,6 +256,13 @@ export class Engine extends DurableObject {
         .finally(() => { this._latencyTest = null; });
       this.ctx.waitUntil(this._latencyTest);
       return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+    }
+    if (url.pathname === '/depthsize') {
+      // PR #119, read-only: the depth size test (counts in memory only).
+      this.ensureFeed();
+      const m = this._depth ? await this._depth.measure() : null;
+      if (url.searchParams.get('json')) return Response.json(m);
+      return new Response(describeDepthSize(m), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (url.pathname === '/feed') {
       const h = this.ensureFeed();
