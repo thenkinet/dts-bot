@@ -18,5 +18,10 @@ class_name = "Recorder"
 tag = "v1"
 new_sqlite_classes = ["Recorder"]
 
+# PR #125: /replay, /flow and /export run here (seconds of computing, as they did in the engine). Up to 5 min of CPU
+# per call, so a 12 h replay is never cut short (the default is 30 s).
+[limits]
+cpu_ms = 300000
+
 [observability]
 enabled = true

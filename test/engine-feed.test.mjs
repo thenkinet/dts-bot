@@ -246,7 +246,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
   try {
     const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, APP, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
     const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '1h' }) }))).json();
-    assert.deepEqual(ex, { started: true, hours: 1 });
+    assert.deepEqual(ex, { started: true, hours: 1, where: 'engine' });
     assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay, /flow or /export is already running');
     await e._dataJob;
     const files = sent.filter((x) => x.kind === 'file');
@@ -260,7 +260,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     assert.match((await (await e.fetch(new Request('https://engine/replay', { method: 'POST', body: '{}' }))).json()).refused, /not paused/);
     halted = true; sent.length = 0;
     const rp = await (await e.fetch(new Request('https://engine/replay', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();
-    assert.deepEqual(rp, { started: true, hours: 1 });
+    assert.deepEqual(rp, { started: true, hours: 1, where: 'engine' });
     await e._dataJob;
     assert.equal(sent.length, 3, 'PR #99: too long for one Telegram message, sent in pieces (PR #104: three with the cancel check)');
     for (const m of sent) assert.ok(m.text.length < 4096, `under Telegram's limit (${m.text.length})`);
@@ -272,14 +272,14 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     // /flow (PR #67): the order-flow study, the same way (paused only, one job at a time)
     sent.length = 0;
     const fl = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1' }) }))).json();
-    assert.deepEqual(fl, { started: true, hours: 1 });
+    assert.deepEqual(fl, { started: true, hours: 1, where: 'engine' });
     await e._dataJob;
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Order-flow study over the last 1\.0 h[\s\S]*A\. Retail trend follower[\s\S]*1-min bars[\s\S]*volume bars[\s\S]*B\. Pro maker[\s\S]*\+ flow alarm p99/);
     // PR #113: asked from the DTS app: the table goes to the app's results list, nothing to Telegram
     sent.length = 0;
     const ap = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1', to: 'app', id: 'job12345678' }) }))).json();
-    assert.deepEqual(ap, { started: true, hours: 1 });
+    assert.deepEqual(ap, { started: true, hours: 1, where: 'engine' });
     await e._dataJob;
     assert.equal(sent.length, 0, 'not in Telegram');
     assert.equal(appDone.length, 1); assert.equal(appDone[0].id, 'job12345678'); assert.equal(appDone[0].ok, true);
@@ -330,6 +330,76 @@ await t('Engine (PR #123): each saved minute also goes to the desk Recorder, in 
   assert.equal(off.deskLink(), null, 'DESK_COPY not "on" = no copy');
   const noBinding = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_COPY: 'on' }));
   assert.equal(noBinding.deskLink(), null, 'no binding = no copy');
+});
+await t('Engine (PR #125): /export, /replay and the Download file run in the desk when it holds the whole window, else in the engine', async () => {
+  const { Recorder } = await import('../desk/src/recorder.js');
+  const { gunzipSync } = await import('node:zlib');
+  const { SNAPSHOT_COLS } = await import('../src/feed.js');
+  const now = Date.now(), m0 = now - (now % 60_000);
+  const key = (p, t) => `${p}${String(t).padStart(15, '0')}`;
+  const minute = (mt) => {
+    const rows = [];
+    for (let i = 0; i < 600; i++) {
+      const px = 90_000 + Math.sin(i / 300) * 30;
+      const r = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
+      Object.assign(r, { t: mt + i * 100, bid: px * 0.9992, ask: px * 1.0008, fair: px, binanceUsd: px * 0.9997, retailBid: px - 0.6, retailAsk: px + 0.6 });
+      rows.push(SNAPSHOT_COLS.map((c) => r[c]));
+    }
+    return { [key('h1s:', mt)]: { cols: SNAPSHOT_COLS, everyMs: 100, rows }, [key('h1t:', mt)]: { cols: ['t', 'at', 'price', 'size', 'side'], rows: [[mt + 500, mt + 500, 89_900, 0.001, -1]] } };
+  };
+  const deskStore = fakeStorage();
+  deskStore.getAlarm = async () => 1; deskStore.setAlarm = async () => {};
+  const rec = new Recorder({ storage: deskStore }, {});
+  const calls = [];
+  const DESK_RECORDER = { idFromName: (n) => n, get: () => ({
+    put: (e, k) => rec.put(e, k), coverage: () => rec.coverage(), list: (o) => rec.list(o),
+    job: (a) => { calls.push(a.kind); return rec.job(a); } }) };
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/sendDocument')) { const fd = init.body; sent.push({ kind: 'file', bytes: new Uint8Array(await fd.get('document').arrayBuffer()), caption: fd.get('caption') }); }
+    else if (u.endsWith('/sendMessage')) sent.push({ kind: 'text', text: JSON.parse(init.body).text });
+    return new Response('{"ok":true}');
+  };
+  const CONTROL = { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted: { at: 1 } }) }) };
+  try {
+    // The ENGINE has no saved minute at all: whatever comes back must have been read in the desk.
+    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002', DESK_COPY: 'on', DESK_RECORDER }));
+    // Nothing sent to the desk yet: the engine does the job itself (and finds nothing).
+    const before = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '0.5' }) }))).json();
+    assert.equal(before.where, 'engine');
+    await e._dataJob;
+    // The desk receives 30 minutes, oldest first (as the engine sends them).
+    for (let k = 29; k >= 0; k--) e.deskLink().send(minute(m0 - k * 60_000));
+    await e.deskLink().flushing;
+    assert.equal(e.deskLink().idle(), true);
+    sent.length = 0;
+    const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '0.5' }) }))).json();
+    assert.deepEqual(ex, { started: true, hours: 0.5, where: 'desk' });
+    await e._dataJob;
+    const files = sent.filter((x) => x.kind === 'file');
+    assert.equal(files.length, 2);
+    // 30 minutes, or 29 when the clock passed a whole minute since the test started (the window moves with it)
+    const minutesNow = () => (Date.now() - (Date.now() % 60_000) === m0 ? 30 : 29);
+    assert.ok([1 + 29 * 600, 1 + 30 * 600].includes(gunzipSync(files[0].bytes).toString().trim().split('\n').length), 'every row, read in the desk');
+    // A window older than the desk's copy: the engine again.
+    const old = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '2' }) }))).json();
+    assert.equal(old.where, 'engine');
+    await e._dataJob;
+    sent.length = 0;
+    const rp = await (await e.fetch(new Request('https://engine/replay', { method: 'POST', body: JSON.stringify({ hours: '0.5' }) }))).json();
+    assert.equal(rp.where, 'desk');
+    await e._dataJob;
+    assert.match(sent.map((x) => x.text).join('\n'), /Computed in \d+ s/);
+    const dl = await e.fetch(new Request('https://engine/exportfile?kind=trades&hours=0.5'));
+    assert.equal(dl.status, 200);
+    assert.equal(gunzipSync(new Uint8Array(await dl.arrayBuffer())).toString().trim().split('\n').length, 1 + minutesNow());
+    assert.deepEqual(calls, ['export', 'replay', 'file']);
+    // /feed text says since when the desk holds everything.
+    const { describeDesk } = await import('../src/desk-link.js');
+    assert.match(describeDesk(e.deskLink().status(), await rec.coverage()), /complete since .* UTC\+1/);
+  } finally { globalThis.fetch = realFetch; }
 });
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);

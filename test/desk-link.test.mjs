@@ -42,4 +42,15 @@ await t('empty minutes are not sent; off = one plain line', async () => {
   assert.equal(n, 0);
   assert.match(describeDesk(null), /Desk copy: off/);
 });
+await t('PR #125: after dropped minutes the next one sent says "gap", once; idle() once everything reached the desk', async () => {
+  let up = false; const keeps = [];
+  const d = new DeskLink({ call: async (e, k) => { if (!up) throw new Error('down'); keeps.push(k); }, keep: { keepMs: 1 }, max: 2 });
+  assert.equal(d.idle(), false, 'nothing sent yet');
+  for (let i = 0; i < 4; i++) { d.send(minute(i)); await d.flushing; }
+  assert.equal(d.status().dropped, 2);
+  up = true; d.send(minute(9)); await d.flushing;
+  assert.deepEqual(keeps, [{ keepMs: 1, gap: true }, { keepMs: 1 }]);   // the queue holds 2: the 3rd drop happened on this send
+  assert.equal(d.idle(), true);
+  assert.match(describeDesk(d.status(), { coverFrom: Date.UTC(2026, 11, 4, 21, 40) }), /complete since 12-04 22:40 UTC\+1/);
+});
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -1,0 +1,70 @@
+// data-run.js: the heavy part of /replay, /flow and /export (and the app's Download buttons), in one place (PR #125).
+//
+// The same code runs in two places:
+//   - in the desk Worker's Recorder (desk/src/recorder.js), when the desk holds the whole window: the engine's
+//     thread does none of the computing (design: architecture/dts-worker-split-and-module-review.pdf, step 5);
+//   - in the engine, as before, when the desk does not hold the window yet (its copy started on 4 Dec 2026).
+// It only reads saved minutes and returns text or files; who sends them (Telegram, the app) stays in the engine.
+// Read-only, paper only: no network, no key, no order.
+import { gzipCsv } from './data-jobs.js';
+import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
+import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
+
+// Saved-minute prefixes the jobs read (the same as recorder.js H1_SNAP_PREFIX and H1_TRADE_PREFIX; a test checks).
+export const ROWS_PREFIX = 'h1s:';
+export const TRADES_PREFIX = 'h1t:';
+export const JOB_PREFIXES = [ROWS_PREFIX, TRADES_PREFIX];
+export const DESK_FILE_MAX = 30 * 1024 * 1024;   // a file handed back from the desk (Durable Object calls carry at most 32 MB)
+
+// The wrangler.toml settings the replay and the flow study use (never a secret): the desk has none of its own.
+const SETTING = /^(QUOTE_|QUOTING$|FLOW_|MAX_POSITION$|ORDER_SIZE$|MARKET$)/;
+const SECRETISH = /KEY|TOKEN|SECRET|ACCOUNT|PASSWORD|CHAT|USER_ID/;
+export function jobSettings(env) {
+  const out = {};
+  for (const k of Object.keys(env || {}).sort()) if (SETTING.test(k) && !SECRETISH.test(k) && typeof env[k] === 'string') out[k] = env[k];
+  return out;
+}
+
+const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padStart(15, '0')}`;
+// readMinutes(kind, a, b) on a storage-like list() ({ prefix, start, end } -> Map, or [key, value] pairs).
+export function minuteReader(list) {
+  return async (kind, a, b) => {
+    const prefix = kind === 'trades' ? TRADES_PREFIX : ROWS_PREFIX;
+    const got = await list({ prefix, start: keyAt(prefix, a), end: keyAt(prefix, b) });
+    return got instanceof Map ? [...got.values()] : got.map(([, v]) => v);
+  };
+}
+
+// kind: 'replay' | 'flow' -> { text }; 'export' -> { files: [{ kind, bytes, lines, minutes }] } (rows and trades);
+// 'file' -> one file of fileKind. settings: jobSettings(env). maxBytes: a bigger file comes back without its bytes
+// (tooBig: true, its size only), so the caller can say "ask for fewer hours".
+export async function runDataJob({ kind, fileKind = 'rows', from, to, settings = {}, readMinutes, pause = () => new Promise((r) => setTimeout(r, 0)), now = () => Date.now(), maxBytes = Infinity }) {
+  const started = now();
+  const secs = () => `Computed in ${Math.round((now() - started) / 1000)} s.`;
+  if (kind === 'flow') {
+    const out = await flowStored({ readMinutes, from, to, env: settings, makerVariants: makerFlowVariants(settings), QuoteReplay, rowsToEvents, tradesToEvents, pause });
+    return { text: `${describeFlow(out)}\n${secs()}` };
+  }
+  if (kind === 'replay') {
+    const out = await replayStored({ readMinutes, from, to, variants: replayVariants(settings), pause });
+    return { text: `${describeReplay(out)}\n${secs()}` };
+  }
+  const kinds = kind === 'file' ? [fileKind === 'trades' ? 'trades' : 'rows'] : ['rows', 'trades'];
+  const files = [];
+  for (const k of kinds) {
+    const f = await gzipCsv({ kind: k, readMinutes, from, to, pause });
+    files.push(f.bytes.length > maxBytes ? { kind: k, lines: f.lines, minutes: f.minutes, size: f.bytes.length, tooBig: true } : { kind: k, ...f, size: f.bytes.length });
+  }
+  return { files };
+}
+
+// Does the desk's copy hold [from, to) of every prefix? cov: the Recorder's coverage(). to = null: up to the last
+// minute the engine saved (the caller checks that nothing is still waiting to be sent).
+export function deskCovers(cov, prefixes, from, to = null) {
+  if (!cov || !cov.prefixes) return false;
+  for (const p of prefixes) {
+    const since = cov.prefixes[p];
+    if (since == null || since > from) return false;
+  }
+  return to == null || (cov.newest != null && cov.newest >= to);
+}

@@ -1,6 +1,7 @@
 // recorder.test.mjs: the desk Recorder (desk/src/recorder.js) on a fake Durable Object storage.
 import assert from 'node:assert/strict';
-const { Recorder, prefixOf, keyAt, DEFAULT_KEEP_MS } = await import('../src/recorder.js');
+const { Recorder, prefixOf, timeOf, keyAt, keepFor, DEFAULT_KEEP_MS } = await import('../src/recorder.js');
+const { deskCovers, JOB_PREFIXES } = await import('../../src/data-run.js');
 const { default: desk } = await import('../src/index.js');
 
 let fails = 0;
@@ -44,7 +45,7 @@ await t('a big minute is written 128 keys at a time', async () => {
   const { st, r } = make();
   const e = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [keyAt('h1bp:', now + i), i]));
   assert.equal((await r.put(e)).written, 300);
-  assert.equal(st.m.size, 300 + 3);
+  assert.equal(st.m.size, 300 + 5);   // + meta: prefixes, keep, lastPutAt, coverFrom, newest
 });
 await t('list reads like storage.list, only recording prefixes', async () => {
   const { r } = make();
@@ -63,6 +64,58 @@ await t('clean-up drops what the engine no longer keeps; Binance trades on their
   const s = await r.status();
   assert.equal(s.prefixes['h1s:'].oldest, mid);
   assert.equal(s.prefixes['h1bp:'].newest, now);
+});
+await t('PR #125: keys split over a busy minute (":n") and the per-account records are kept too', async () => {
+  const t0 = 1_796_000_000_000;
+  assert.equal(prefixOf(`${keyAt('h1bp:', t0)}:3`), 'h1bp:');
+  assert.equal(timeOf(`${keyAt('h1bp:', t0)}:3`), t0);
+  assert.equal(prefixOf(keyAt('h1r:paradex:', t0)), 'h1r:paradex:');
+  assert.equal(prefixOf(keyAt('h1r:rpinohang:', t0)), 'h1r:rpinohang:');
+  assert.equal(prefixOf(`${keyAt('h1e:', t0)}:1`), 'h1e:');
+  assert.equal(prefixOf('mw:001796000000000'), null);
+  const { r } = make();
+  assert.deepEqual(await r.put({ [keyAt('h1bp:', t0)]: 1, [`${keyAt('h1bp:', t0)}:1`]: 2, [keyAt('h1r:paradex:', t0)]: 3 }), { written: 3, refused: 0 });
+  assert.deepEqual((await r.list({ prefix: 'h1bp:', start: keyAt('h1bp:', t0), end: keyAt('h1bp:', t0 + 60_000) })).map(([, v]) => v), [1, 2]);
+  assert.equal((await r.status()).prefixes['h1bp:'].oldest, t0);
+});
+await t('PR #125: coverage = complete from the first minute received; a gap restarts it; depth rows on their own clock', async () => {
+  const { r } = make();
+  const m = (k) => now - (now % 60_000) - k * 60_000;
+  assert.equal((await r.coverage()).coverFrom, null);
+  assert.equal(deskCovers(await r.coverage(), JOB_PREFIXES, m(30)), false, 'nothing received yet');
+  for (let k = 30; k >= 10; k--) await r.put({ [keyAt('h1s:', m(k))]: k, [keyAt('h1t:', m(k))]: k });
+  let c = await r.coverage();
+  assert.equal(c.coverFrom, m(30));
+  assert.equal(c.newest, m(10));
+  assert.equal(deskCovers(c, JOB_PREFIXES, m(30)), true);
+  assert.equal(deskCovers(c, JOB_PREFIXES, m(31)), false, 'a minute before the copy started');
+  assert.equal(deskCovers(c, ['h1a:'], m(20)), false, 'a prefix the desk never gets: read the engine');
+  assert.equal(deskCovers(c, ['h1s:'], m(20), m(11)), true, 'an archive slice that ended before the newest minute');
+  assert.equal(deskCovers(c, ['h1s:'], m(20), m(9)), false, 'not received yet');
+  await r.put({ [keyAt('h1s:', m(5))]: 5 }, { gap: true });   // minutes 9..6 were dropped by the engine
+  c = await r.coverage();
+  assert.equal(c.coverFrom, m(5));
+  assert.equal(deskCovers(c, ['h1s:'], m(20)), false);
+  assert.equal(keepFor('h1d:', { keepMs: 7, depthKeepMs: 2 }), 2);
+  assert.equal(keepFor('h1bs:', { keepMs: 7, shortKeepMs: 3 }), 3);
+  assert.equal(keepFor('h1s:', { keepMs: 7, shortKeepMs: 3, depthKeepMs: 2 }), 7);
+  // A prefix kept a shorter time is complete only over that time.
+  const { r: r2 } = make();
+  await r2.put({ [keyAt('h1d:', now - 3 * 3_600_000)]: 1 }, { keepMs: DEFAULT_KEEP_MS, depthKeepMs: 3_600_000 });
+  assert.ok((await r2.coverage(now)).prefixes['h1d:'] >= now - 3_600_000);
+});
+await t('PR #125: job() runs /export in the desk over its own copy, one at a time', async () => {
+  const { r } = make();
+  const m0 = now - (now % 60_000);
+  for (let k = 3; k >= 0; k--) await r.put({ [keyAt('h1t:', m0 - k * 60_000)]: { rows: [[m0 - k * 60_000, m0, 90_000, 0.001, 1]] } });
+  const out = await r.job({ kind: 'file', fileKind: 'trades', from: m0 - 3 * 60_000, to: m0 + 60_000 });
+  assert.equal(out.where, 'desk');
+  assert.equal(out.files[0].lines, 4);
+  assert.equal(out.files[0].minutes, 4);
+  await assert.rejects(() => r.job({ kind: 'trade', from: 1, to: 2 }), /bad job/);
+  const a = r.job({ kind: 'file', from: m0 - 60_000, to: m0 + 60_000 });
+  await assert.rejects(() => r.job({ kind: 'file', from: m0 - 60_000, to: m0 + 60_000 }), /already running/);
+  await a;
 });
 await t('desk Worker /health says which code runs; nothing else is served', async () => {
   const h = await (await desk.fetch(new Request('https://desk/health'))).json();

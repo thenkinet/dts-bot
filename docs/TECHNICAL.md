@@ -54,6 +54,9 @@ src/profile.js          the scaled-beta order profile: Beta CDF, lots per level 
 src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
 src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
 src/data-jobs.js        /export and /replay from Telegram: hours, windows, gzip CSV files
+src/data-run.js         PR #125: the heavy part of /replay, /flow, /export and Downloads, shared by the engine and dts-desk
+src/desk-link.js        PR #123: the engine hands each saved minute to dts-desk (PR #125: gap flag, idle)
+src/archive/desk-read.js PR #125: the archive reads hours from dts-desk when it holds them, else from the engine
 src/flow.js             Binance perp order flow: Retail trend follower, maker flow alarm and RPI maker on paper (/flow, PR #67, #69)
 test/quote-replay.mjs   step 2 over a session (synthetic, or /h1/export CSVs): npm run quote-replay [rows.csv trades.csv] [KEY=VALUE]
 test/replay.mjs         a session replayed through the H1 modules, no network (npm run replay [file.jsonl])
