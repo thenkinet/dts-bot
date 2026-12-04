@@ -2,7 +2,8 @@
 // WebSockets (fake-ws.mjs), a fake clock, and a scripted Paradex state. No network, no order.
 import assert from 'node:assert/strict';
 import { fakeFetch } from './fake-ws.mjs';
-import { Observer, h1Config, describeFeed } from '../src/strategy.js';
+import { Observer, h1Config } from '../src/recorder.js';
+import { describeFeed } from '../src/reports/feed.js';
 import { ParadexState, inReleaseWindow, SETTLE_MS } from '../src/paradex-state.js';
 import { WINDOW_ALERT_AFTER_MS } from '../src/health.js';
 

@@ -7,7 +7,7 @@ import { PriceRange, restFor, contractParams, applyVeto, quoteConfig, lean, side
 import { PaperOms } from '../src/paper-oms.js';
 import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from '../src/maker.js';
 import { BOOKS, BOOK_LABEL, parseBook, bookPrefixes } from '../src/dashboard.js';
-import { Observer, h1Config, snapshotsCsv } from '../src/strategy.js';
+import { Observer, h1Config, snapshotsCsv } from '../src/recorder.js';
 import { synthetic, runSession, fromCsv, summaryLine, SUMMARY_HEAD, BASE_ENV as WR } from './quote-replay.mjs';
 const WR_MAX = Number(WR.MAX_POSITION);
 import { SNAPSHOT_COLS } from '../src/feed.js';

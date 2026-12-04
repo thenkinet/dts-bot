@@ -188,15 +188,15 @@ await t('Telegram /version answers with both versions', async () => {
 await t('Engine /quotes (PR #60): off unless QUOTING = "shadow"; in shadow it reports paper quotes and calls no order route', async () => {
   const off = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on' }));
   assert.match(await (await off.fetch(new Request('https://engine/quotes'))).text(), /Quoting is off/);
-  assert.equal(off._maker, null);
+  assert.equal(off.makerFor('pro'), null);
   off._h1.stop();
   calls.length = 0;
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
   const text = await (await e.fetch(new Request('https://engine/quotes'))).text();
   assert.match(text, /SHADOW \(paper orders only, nothing sent to Paradex\)/);
-  assert.ok(e._maker && e._h1.onTick, 'the Maker is hooked to the 100 ms tick');
+  assert.ok(e.makerFor('pro') && e._h1.onTick, 'the Maker is hooked to the 100 ms tick');
   e._h1.tick();   // no market data yet: the gate is closed, nothing quoted
-  assert.equal(e._maker.last.quoting, false);
+  assert.equal(e.makerFor('pro').last.quoting, false);
   const j = await (await e.fetch(new Request('https://engine/quotes?json=1'))).json();
   assert.equal(j.mode, 'shadow'); assert.equal(j.counts.placed, 0);
   assert.equal(calls.filter((c) => /\/v1\/(orders|auth)/.test(c.url)).length, 0, 'no order or login route');

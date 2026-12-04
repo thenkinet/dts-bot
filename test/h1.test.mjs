@@ -8,7 +8,8 @@ import { Socket } from '../src/socket.js';
 import { paradexSocket, channels, family } from '../src/paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from '../src/binance-ws.js';
 import { Feed, SNAPSHOT_COLS } from '../src/feed.js';
-import { Observer, h1Config, describeFeed, describeLatency, placeLabel, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/strategy.js';
+import { Observer, h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX } from '../src/recorder.js';
+import { describeFeed, describeLatency, placeLabel } from '../src/reports/feed.js';
 import { fakeFetch } from './fake-ws.mjs';
 import { TradeBookRace, describeRace } from '../src/race.js';
 

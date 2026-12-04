@@ -8,7 +8,7 @@
 // with the shared TRADES columns (t = Binance trade time, at = our arrival, id = Binance aggregate trade id).
 // This is our own recording of the live feed, kept in the main bucket. (Binance's published daily files are a
 // different thing: source-binance-research.js, research only, own bucket.)
-import { H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX } from '../strategy.js';
+import { H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX } from '../recorder.js';
 import { BIN_TRADE_COLS } from '../feed.js';
 import { TRADES } from './schemas.js';
 

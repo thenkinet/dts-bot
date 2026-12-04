@@ -198,7 +198,7 @@ export class Feed {
   }
 
   // PR #116 (Thierry): every Binance trade (spot and perp, binanceSymbol only), kept for the archive.
-  // Only a push here; saved once a minute with the rows (strategy.js flush), never on the trading path.
+  // Only a push here; saved once a minute with the rows (recorder.js flush), never on the trading path.
   // Off unless recordBinanceTrades() is called (H1_BINANCE_TRADES = "on").
   recordBinanceTrades() { if (!this.binTrades) this.binTrades = { spot: [], perp: [], dropped: 0 }; }
   keepBinanceTrade(list, e) {
