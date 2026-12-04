@@ -309,5 +309,27 @@ await t('Engine /chart (PR #63): the dashboard data and side panel, read-only, w
   e._h1.stop();
 });
 
+await t('Engine (PR #123): each saved minute also goes to the desk Recorder, in the background; off unless DESK_COPY = "on"', async () => {
+  const got = [];
+  const DESK_RECORDER = { idFromName: (n) => `id:${n}`, get: (id, opts) => ({ put: async (entries, keep) => { got.push({ id, opts, entries, keep }); return { written: Object.keys(entries).length }; } }) };
+  const storage = fakeStorage();
+  const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_COPY: 'on', DESK_RECORDER, ENGINE_REGION: 'apac-ne', H1_KEEP_DAYS: '7' }));
+  const h = e.ensureFeed();
+  const key = `h1s:${String(1_796_000_000_000).padStart(15, '0')}`;
+  await h.save({ [key]: { rows: [[1]] } });
+  await e.deskLink().flushing;
+  assert.deepEqual(storage.m.get(key), { rows: [[1]] }, 'the engine still saves its own copy first');
+  assert.equal(got.length, 1);
+  assert.deepEqual(Object.keys(got[0].entries), [key]);
+  assert.equal(got[0].id, 'id:recorder');
+  assert.deepEqual(got[0].opts, { locationHint: 'apac-ne' });
+  assert.equal(got[0].keep.keepMs, 7 * 86_400_000);
+  assert.equal(e.deskLink().status().sent, 1);
+  h.stop();
+  const off = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_RECORDER }));
+  assert.equal(off.deskLink(), null, 'DESK_COPY not "on" = no copy');
+  const noBinding = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_COPY: 'on' }));
+  assert.equal(noBinding.deskLink(), null, 'no binding = no copy');
+});
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);

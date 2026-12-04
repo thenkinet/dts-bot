@@ -8,6 +8,7 @@ import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { BusyGauge, describeBusy } from './busy.js';
+import { DeskLink, describeDesk } from './desk-link.js';
 import { DepthSizer, describeDepthSize } from './depth-size.js';
 import { Observer, h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
 import { describeFeed, placeLabel } from './reports/feed.js';
@@ -131,6 +132,8 @@ export class Engine extends DurableObject {
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
       save: async (entries) => {
         await st.put(entries);
+        // PR #123: the same minute also goes to the desk Worker's Recorder, in the background (desk-link.js).
+        this.deskLink()?.send(entries);
         for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX]) {
           const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
           if (old.length) await st.delete(old);
@@ -189,6 +192,19 @@ export class Engine extends DurableObject {
     return this._same;
   }
   // PR #100: the paper book's quoting loop by name (pro, rpi, nohang); null when it does not run.
+  // PR #123: the link to the desk Worker's Recorder (dts-desk), or null when DESK_COPY is not "on" or the binding
+  // is missing. The Recorder sits near the engine (same location hint). Nothing here waits on it.
+  deskLink() {
+    const env = this.env;
+    if (env.DESK_COPY !== 'on' || !env.DESK_RECORDER) return null;
+    if (!this._desk) {
+      const cfg = h1Config(env);
+      const stub = () => env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('recorder'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+      this._desk = new DeskLink({ call: (entries, keep) => stub().put(entries, keep), keep: { keepMs: cfg.keepMs, shortKeepMs: cfg.binanceKeepMs },
+        log: (e) => console.log(JSON.stringify(e)) });
+    }
+    return this._desk;
+  }
   makerFor(book) { return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null; }
 
   async fetch(request) {
@@ -336,7 +352,7 @@ export class Engine extends DurableObject {
       if (url.searchParams.get('json')) {
         const drop = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'curve').map(([k, x]) => [k, drop(x)])) : v);
         const slim = drop(lags);
-        return Response.json({ ...h.status(), leadLag: slim, busy: this._busy?.status() ?? null });
+        return Response.json({ ...h.status(), leadLag: slim, busy: this._busy?.status() ?? null, desk: this.deskLink()?.status() ?? null });
       }
       // Both books over REST at the same moment, to check the live binary feed against.
       const cfg = h1Config(this.env);
@@ -351,7 +367,7 @@ export class Engine extends DurableObject {
       // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
       // (a Worker's clock only moves when a request finishes).
       const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
-      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}\n${describeDesk(this.deskLink()?.status())}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
     // in the owner's chat; one at a time.
