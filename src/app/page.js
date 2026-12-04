@@ -13,6 +13,32 @@ export const MANIFEST = JSON.stringify({
   icons: [{ src: '/m/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
 });
 
+// PR #111: the service worker. Every push shows a notification (iOS drops a subscription that receives pushes
+// without showing them), then tells the bot "shown" (the daily test relies on it). A tap marks it seen (stops a
+// CRITICAL's reminders) and opens the inbox.
+export const SW_JS = String.raw`
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
+function tell(path, id) {
+  if (!id) return Promise.resolve();
+  return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: id }), credentials: 'same-origin' }).catch(function () {});
+}
+self.addEventListener('push', function (e) {
+  var d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (x) { d = { title: 'DTS', body: e.data ? e.data.text() : '' }; }
+  var shown = self.registration.showNotification(d.title || 'DTS', {
+    body: d.body || '', icon: '/m/icon.png', badge: '/m/icon.png', tag: d.id || undefined, renotify: Boolean(d.id),
+    data: { id: d.id || null, url: d.url || '/m#inbox' },
+  });
+  e.waitUntil(shown.then(function () { return tell('/m/api/push/ack', d.id); }));
+});
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  var d = e.notification.data || {};
+  e.waitUntil(Promise.all([tell('/m/api/push/seen', d.id), self.clients.openWindow(d.url || '/m#inbox')]));
+});
+`;
+
 export const APP_HTML = String.raw`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -44,11 +70,23 @@ ol{padding-left:20px;margin:6px 0}li{margin:4px 0}
 .row:first-child{border-top:0}
 .hide{display:none}
 details summary{cursor:pointer;color:var(--blue);margin-top:14px}
+.item{padding:8px 0;border-top:1px solid var(--line);font-size:14px}.item:first-child{border-top:0}
+.item .lv{font-weight:700}.item.critical .lv{color:var(--red)}.item.warning .lv{color:var(--text)}.item.info .lv{color:var(--blue)}
+.item .tx{white-space:pre-wrap;word-break:break-word}.item button{margin-top:6px}
+.state{font-weight:600}.state.on{color:var(--blue)}.state.off{color:var(--red)}
+.btns{display:flex;gap:8px;margin-top:10px}.btns button{flex:1}
 </style></head><body>
 <div class="wrap">
   <h1>DTS</h1>
   <p class="sub" id="sub">Your trading bot, on your phone.</p>
   <div id="msg" class="msg"></div>
+
+  <div id="v-chrome" class="card hide">
+    <b>Please use Safari for DTS</b>
+    <p class="muted">You are in Chrome (or another browser). On iPhone, Chrome keeps passkeys in Google Password Manager with a Google PIN, not Face ID, and the home-screen app cannot use them. Safari saves the passkey in Apple Passwords with Face ID. You can keep Chrome for everything else.</p>
+    <ol><li>Tap <b>Copy link</b> below.</li><li>Open <b>Safari</b>, tap the address bar, paste, go.</li><li>Tap <b>Set up with Face ID</b>, then Share → Add to Home Screen.</li></ol>
+    <button id="b-copy">Copy link</button>
+  </div>
 
   <div id="v-setup" class="hide">
     <div class="card">
@@ -78,6 +116,14 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
       <b>Put DTS on your home screen</b>
       <ol><li>Tap the <b>Share</b> button in Safari.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open DTS from the new icon and tap <b>Sign in with Face ID</b>.</li></ol>
     </div>
+    <div class="card"><b>Alerts on this phone</b>
+      <p><span id="push-state" class="state">Checking…</span></p>
+      <p class="muted" id="push-hint"></p>
+      <div class="btns"><button id="b-push" class="hide">Turn on alerts</button><button id="b-test" class="plain hide">Send a test alert</button></div>
+      <p class="muted" id="hb-line"></p>
+      <p class="muted">● CRITICAL buzzes and comes back every 5 min (3 times) until you tap it. ▲ WARNING buzzes once. ■ INFO waits in the inbox. To get CRITICAL at night: Settings → Focus → (your Focus) → Apps → add DTS.</p>
+    </div>
+    <div class="card" id="inbox"><b>Inbox</b> <span class="muted">(30 days, times UTC+1)</span><div id="items"><p class="muted">Nothing yet.</p></div></div>
     <div class="card"><b>Passkeys allowed to sign in</b><div id="keys"></div>
       <p class="muted">Removing one asks for Face ID. Lost phone: remove it here from another device, or change ADMIN_TOKEN in Cloudflare to sign every device out.</p></div>
     <button id="b-confirm" class="hide">Confirm with Face ID</button>
@@ -113,6 +159,16 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
   if (h) { setup = h[1]; try { history.replaceState(null, '', '/m'); } catch (e) {} }
   if (!window.PublicKeyCredential) say('This browser cannot use passkeys. Open this page in Safari on your iPhone.');
   if (standalone) $('tg-hint').classList.add('hide');
+  // PR #111: Chrome / Firefox / Edge on iPhone (CriOS / FxiOS / EdgiOS): passkeys there do not reach Apple Passwords
+  // or the home-screen app. Ask for Safari, with the same one-time link ready to paste.
+  var otherBrowser = !standalone && /CriOS|FxiOS|EdgiOS/.test(navigator.userAgent || '');
+  if (otherBrowser) $('v-chrome').classList.remove('hide');
+  $('b-copy').onclick = function () {
+    var link = location.origin + '/m' + (setup ? '#setup=' + setup : '');
+    var done = function () { say('Link copied. Now open Safari and paste it in the address bar.', true); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, function () { say('Copy failed. In Safari, open: ' + link); });
+    else say('In Safari, open: ' + link);
+  };
 
   // PR #110: Safari on iPhone runs Face ID only when the passkey request starts DIRECTLY from the tap. A network
   // call between the tap and the request (as in PR #109) makes iOS refuse it ("timed out"). So the request is
@@ -146,10 +202,78 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
       if (kind === 'enrol') return post('/m/api/enrol/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: 'iPhone' });
       return post('/m/api/login/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) });
     }).catch(function (e) {
+      // PR #111: "The object is in an invalid state" = InvalidStateError: this iPhone already holds a DTS passkey
+      // (the bot listed it as "already set up"), e.g. from an earlier try. Nothing to set up: offer sign-in.
+      if (kind === 'enrol' && e && e.name === 'InvalidStateError') {
+        setup = null;
+        show(['v-signin']); $('sub').textContent = 'Already set up on this iPhone.';
+        say('This iPhone already has its DTS passkey, so no new setup is needed. Tap Sign in with Face ID.', true);
+        prepare('login').catch(function () {});
+        throw e;
+      }
       say(why(e));
       prepare(kind, p.cred).catch(function () {});   // ready for the next tap
       throw e;
     });
+  }
+
+  // ---- PR #111: alerts on this phone ----
+  // Like Face ID, iOS asks "Allow notifications?" only when the request starts straight from a tap: the service
+  // worker and our key are made ready before it.
+  var swReg = null, pushKey = null;
+  var fmt = function (t) { var d = new Date(t + 3600000).toISOString(); return d.slice(8, 10) + '/' + d.slice(5, 7) + ' ' + d.slice(11, 16); };
+  function pushSetup() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      $('push-state').textContent = 'Not available here'; $('push-state').className = 'state off';
+      $('push-hint').textContent = standalone ? 'This iPhone needs iOS 16.4 or later for alerts.' : 'Alerts work only in the DTS app: open it from its home-screen icon.';
+      return;
+    }
+    fetch('/m/api/push/key', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) { pushKey = u2b(j.key); }).catch(function () {});
+    navigator.serviceWorker.register('/m/sw.js', { scope: '/' }).then(function () { return navigator.serviceWorker.ready; }).then(function (reg) {
+      swReg = reg;
+      return reg.pushManager.getSubscription();
+    }).then(function (sub) {
+      var on = sub && (!window.Notification || Notification.permission === 'granted');
+      $('push-state').textContent = on ? 'On' : 'Off'; $('push-state').className = 'state ' + (on ? 'on' : 'off');
+      $('b-push').classList.toggle('hide', !!on); $('b-test').classList.toggle('hide', !on);
+      $('push-hint').textContent = on ? '' : (window.Notification && Notification.permission === 'denied' ? 'Notifications are blocked: Settings → Notifications → DTS → Allow.' : 'Tap Turn on alerts, then Allow.');
+      if (on) post('/m/api/push/subscribe', { subscription: sub.toJSON() }).catch(function () {});   // keeps the bot in step
+    }).catch(function (e) { $('push-state').textContent = 'Error: ' + (e.message || e); $('push-state').className = 'state off'; });
+  }
+  $('b-push').onclick = function () {
+    if (!swReg || !pushKey) { say('Getting ready, tap again in a second.'); return; }
+    swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey }).then(function (sub) {
+      return post('/m/api/push/subscribe', { subscription: sub.toJSON() });
+    }).then(function () { say('Alerts are on. Try Send a test alert.', true); pushSetup(); loadInbox(); })
+      .catch(function (e) { say('Alerts not turned on (' + (e.name || '') + (e.message ? ': ' + e.message : '') + ').'); pushSetup(); });
+  };
+  $('b-test').onclick = function () {
+    post('/m/api/push/test').then(function (r) { say(r.sent ? 'Test sent: it should appear in a few seconds.' : 'Test not delivered (' + r.failed + ' failed, ' + r.gone + ' dropped). Tap Turn on alerts again.', !!r.sent); setTimeout(loadInbox, 4000); })
+      .catch(function (e) { say(why(e)); });
+  };
+  function loadInbox() {
+    return fetch('/m/api/push/inbox', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.items) return;
+      var hb = j.status && j.status.heartbeat;
+      $('hb-line').textContent = 'Daily test alert at 08:00 UTC+1.' + (hb ? ' Last: ' + fmt(hb.at) + ', ' + (hb.ackedAt ? 'received by the phone.' : 'NOT received.') : '');
+      var box = $('items'); box.innerHTML = '';
+      if (!j.items.length) { box.innerHTML = '<p class="muted">Nothing yet.</p>'; return; }
+      j.items.forEach(function (m) {
+        var it = document.createElement('div'); it.className = 'item ' + m.level;
+        var head = document.createElement('div');
+        var lv = document.createElement('span'); lv.className = 'lv'; lv.textContent = (m.mark || '') + ' ' + m.level.toUpperCase();
+        var meta = document.createElement('span'); meta.className = 'muted'; meta.textContent = ' · ' + fmt(m.at) + (m.deliveredAt ? ' · on phone' : '') + (m.seenAt ? ' · seen' : '');
+        head.appendChild(lv); head.appendChild(meta);
+        var tx = document.createElement('div'); tx.className = 'tx'; tx.textContent = m.text.replace(/^[●▲■] (CRITICAL|WARNING|INFO) · /, '');
+        it.appendChild(head); it.appendChild(tx);
+        if (m.level === 'critical' && !m.seenAt) {
+          var b = document.createElement('button'); b.className = 'danger'; b.textContent = 'Seen (stop reminders)';
+          b.onclick = function () { post('/m/api/push/seen', { id: m.id }).then(loadInbox); };
+          it.appendChild(b);
+        }
+        box.appendChild(it);
+      });
+    }).catch(function () {});
   }
 
   var pendingRemove = null;
@@ -183,7 +307,9 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
           b.onclick = function () { remove(p.id); };
           row.appendChild(t); row.appendChild(b); k.appendChild(row);
         });
-        show(['v-home']); return;
+        show(['v-home']); pushSetup(); loadInbox();
+        if (/inbox/.test(location.hash)) setTimeout(function () { $('inbox').scrollIntoView(); }, 300);
+        return;
       }
       $('sub').textContent = 'Your trading bot, on your phone.';
       show(me.enrolled ? ['v-signin', 'v-admin'] : ['v-new', 'v-admin']);
