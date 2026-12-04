@@ -75,6 +75,15 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
 .item .tx{white-space:pre-wrap;word-break:break-word}.item button{margin-top:6px}
 .state{font-weight:600}.state.on{color:var(--blue)}.state.off{color:var(--red)}
 .btns{display:flex;gap:8px;margin-top:10px}.btns button{flex:1}
+.seg{display:flex;gap:6px;margin:12px 0}.seg button{padding:9px;background:var(--card);color:var(--text);border:1px solid var(--line)}.seg button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.grid button{padding:10px 6px;font-size:15px}
+.card.risk{border-color:var(--red)}.card.risk b{color:var(--red)}
+.grid button.r{background:transparent;color:var(--red);border:1px solid var(--red)}.grid button.r.arm{background:var(--red);color:#fff}
+select{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.opts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:14px}
+pre.ans{white-space:pre;overflow-x:auto;font:12px/1.35 ui-monospace,Menlo,monospace;margin:8px 0 0;-webkit-overflow-scrolling:touch}
+.ansText{white-space:pre-wrap;word-break:break-word;font-size:14px;margin-top:8px}
+a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:1px solid var(--blue);color:var(--blue);text-decoration:none;font-weight:600;font-size:15px}
 </style></head><body>
 <div class="wrap">
   <h1>DTS</h1>
@@ -112,6 +121,45 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
 
   <div id="v-home" class="hide">
     <a class="btn" href="/app">Open dashboard</a>
+    <div class="seg"><button id="s-cmd">Commands</button><button id="s-alerts">Alerts &amp; settings</button></div>
+
+    <div id="p-cmd" class="hide">
+      <div class="card"><b>Look</b> <span class="muted">(read-only, one tap)</span>
+        <div class="opts">Period <select id="o-period"><option value="">24 h</option><option value="7d">7 days</option></select>
+          Book <select id="o-book"><option value="">Pro only</option><option value="rpi">Pro + RPI</option><option value="nohang">No hanging exit</option><option value="rpi nohang">Pro + RPI, no hang</option></select></div>
+        <div class="grid">
+          <button data-cmd="status">Status</button><button data-cmd="feed">Live feed</button>
+          <button data-cmd="quotes">Quotes</button><button data-cmd="spread">Spread</button>
+          <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
+          <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
+          <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button>
+        </div>
+      </div>
+      <div class="card" id="answer-card"><b id="ans-title">Answer</b> <span class="muted" id="ans-when"></span><div id="ans"><p class="muted">Tap a command: its answer shows here.</p></div></div>
+      <div class="card"><b>Studies</b> <span class="muted">(paper only, bot paused, Face ID)</span>
+        <div class="opts">Hours <select id="o-hours"><option>2</option><option>6</option><option selected>12</option></select></div>
+        <div class="grid"><button data-cmd="replay">Replay</button><button data-cmd="flow">Flow study</button></div>
+        <p class="muted">About a minute. The table lands below, kept 7 days.</p>
+        <div id="results"></div>
+      </div>
+      <div class="card"><b>Download recorded data</b> <span class="muted">(gzip CSV)</span>
+        <div class="opts">Hours <select id="o-dlh"><option>1</option><option selected>2</option><option>6</option><option>12</option></select></div>
+        <div class="grid"><a class="dl" id="dl-rows" href="#">100 ms rows</a><a class="dl" id="dl-trades" href="#">Paradex trades</a></div>
+      </div>
+      <div class="card risk"><b>Risk actions</b> <span class="muted">(tap twice, then Face ID; Telegram is told)</span>
+        <div class="grid">
+          <button class="r" data-cmd="killall" data-label="Halt + cancel all">Halt + cancel all</button>
+          <button class="r" data-cmd="flatten" data-label="Close positions">Close positions</button>
+          <button class="r" data-cmd="resume" data-label="Resume (lift halt)">Resume (lift halt)</button>
+          <button class="r" data-cmd="check" data-label="Check (tiny order)">Check (tiny order)</button>
+        </div>
+        <div class="opts">Latency test <select id="o-lt"><option value="">Pro</option><option value="retail">Retail</option></select>
+          cycles <select id="o-ltn"><option>3</option><option selected>5</option><option>10</option></select></div>
+        <div class="grid"><button class="plain" data-cmd="latencytest">What it does</button><button class="r" data-cmd="latencytest" data-go="1" data-label="Run (real orders)">Run (real orders)</button></div>
+      </div>
+    </div>
+
+    <div id="p-alerts">
     <div class="card" id="install">
       <b>Put DTS on your home screen</b>
       <ol><li>Tap the <b>Share</b> button in Safari.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open DTS from the new icon and tap <b>Sign in with Face ID</b>.</li></ol>
@@ -126,8 +174,9 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
     <div class="card" id="inbox"><b>Inbox</b> <span class="muted">(30 days, times UTC+1)</span><div id="items"><p class="muted">Nothing yet.</p></div></div>
     <div class="card"><b>Passkeys allowed to sign in</b><div id="keys"></div>
       <p class="muted">Removing one asks for Face ID. Lost phone: remove it here from another device, or change ADMIN_TOKEN in Cloudflare to sign every device out.</p></div>
-    <button id="b-confirm" class="hide">Confirm with Face ID</button>
     <button class="plain" id="b-out">Sign out on this phone</button>
+    </div>
+    <button id="b-confirm" class="hide">Confirm with Face ID</button>
   </div>
 
   <details id="v-admin" class="hide"><summary>Backup: set up with the Admin token</summary>
@@ -276,15 +325,111 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
     }).catch(function () {});
   }
 
-  var pendingRemove = null;
+  // ---- PR #113: the bot's commands (same code as Telegram; answers show here) ----
+  // Risk actions and the studies need Face ID in the last 5 minutes (the bot checks it too). A risk button is
+  // tapped twice (armed, then go) so a stray tap does nothing; Face ID then starts straight from that tap.
+  var freshUntil = 0, pendingAction = null;
+  var gotFace = function () { freshUntil = Date.now() + 4.5 * 60000; prepare('login').catch(function () {}); };
+  function needFace(then, text) {
+    freshUntil = 0; pendingAction = then; $('b-confirm').classList.remove('hide');
+    say(text || 'Confirm with Face ID to go on.', true);
+    prepare('login').catch(function () {});
+  }
+  function faceThen(fn) {          // called straight from a tap
+    if (Date.now() < freshUntil) { fn(); return; }
+    var r = faceId('login');
+    if (r) r.then(function () { gotFace(); fn(); }).catch(function () {});
+  }
+  function panel(which) {
+    $('p-cmd').classList.toggle('hide', which !== 'cmd'); $('p-alerts').classList.toggle('hide', which !== 'alerts');
+    $('s-cmd').classList.toggle('on', which === 'cmd'); $('s-alerts').classList.toggle('on', which === 'alerts');
+  }
+  $('s-cmd').onclick = function () { panel('cmd'); };
+  $('s-alerts').onclick = function () { panel('alerts'); };
+  function render(title, outs, when) {
+    $('ans-title').textContent = title; $('ans-when').textContent = when || '';
+    var box = $('ans'); box.innerHTML = '';
+    (outs || []).forEach(function (o) {
+      var el = document.createElement(o.kind === 'pre' ? 'pre' : 'div');
+      el.className = o.kind === 'pre' ? 'ans' : 'ansText'; el.textContent = o.text; box.appendChild(el);
+    });
+  }
+  function argsFor(b) {
+    var c = b.getAttribute('data-cmd');
+    if (c === 'spread' || c === 'latency') return $('o-period').value;
+    if (c === 'quotes') return $('o-book').value;
+    if (c === 'replay' || c === 'flow') return $('o-hours').value + 'h';
+    if (c === 'latencytest') return ($('o-lt').value ? $('o-lt').value + ' ' : '') + (b.getAttribute('data-go') ? 'go ' + $('o-ltn').value : '');
+    return '';
+  }
+  function runCmd(c, args) {
+    var title = '/' + c + (args ? ' ' + args : '');
+    render(title, [{ kind: 'text', text: 'Asking the bot…' }]);
+    $('answer-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return post('/m/api/cmd', { cmd: c, args: args }).then(function (r) {
+      render(r.line, r.out, fmt(Date.now()) + ' UTC+1');
+      if (r.job) { watchJob(r.job, 0); loadResults(); }
+    }).catch(function (e) {
+      if (e.j && e.j.fresh === false) { needFace(function () { runCmd(c, args); }); return; }
+      if (e.j && e.j.signin) { load(); return; }
+      render(title, [{ kind: 'text', text: why(e) }]);
+    });
+  }
+  var FACE = { replay: 1, flow: 1, killall: 1, flatten: 1, resume: 1, check: 1 };
+  [].forEach.call(document.querySelectorAll('#p-cmd button[data-cmd]'), function (b) {
+    b.onclick = function () {
+      var c = b.getAttribute('data-cmd'), args = argsFor(b), face = FACE[c] || b.getAttribute('data-go');
+      if (!face) { runCmd(c, args); return; }
+      if (b.classList.contains('r') && !b.classList.contains('arm')) {   // first tap: arm for 4 s
+        b.classList.add('arm'); b.textContent = 'Tap again: ' + b.getAttribute('data-label');
+        setTimeout(function () { b.classList.remove('arm'); b.textContent = b.getAttribute('data-label'); }, 4000);
+        return;
+      }
+      if (b.classList.contains('arm')) { b.classList.remove('arm'); b.textContent = b.getAttribute('data-label'); }
+      faceThen(function () { runCmd(c, args); });
+    };
+  });
+  function showResult(id) {
+    return fetch('/m/api/cmd/result?id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.cmd) return j;
+      render(j.cmd, [{ kind: j.state === 'done' ? 'pre' : 'text', text: j.state === 'running' ? 'Still running (about a minute)…' : j.text }], fmt(j.doneAt || j.at) + ' UTC+1');
+      return j;
+    });
+  }
+  function watchJob(id, n) {
+    setTimeout(function () {
+      fetch('/m/api/cmd/result?id=' + encodeURIComponent(id), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.state === 'running' && n < 60) { watchJob(id, n + 1); return; }
+        loadResults();
+        if ($('ans-title').textContent === j.cmd) showResult(id);
+      }).catch(function () { if (n < 60) watchJob(id, n + 1); });
+    }, 5000);
+  }
+  function loadResults() {
+    return fetch('/m/api/cmd/results', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      var box = $('results'); box.innerHTML = '';
+      (j.items || []).forEach(function (it) {
+        var row = document.createElement('div'); row.className = 'row';
+        var t = document.createElement('span'); t.textContent = it.cmd + ' · ' + fmt(it.at) + ' · ' + (it.state === 'running' ? 'running…' : it.state);
+        var b = document.createElement('button'); b.className = 'danger'; b.style.color = 'var(--blue)'; b.style.borderColor = 'var(--blue)'; b.textContent = 'Show';
+        b.onclick = function () { showResult(it.id).then(function () { $('answer-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); }); };
+        row.appendChild(t); row.appendChild(b); box.appendChild(row);
+      });
+    }).catch(function () {});
+  }
+  function dlLinks() {
+    var h = $('o-dlh').value;
+    $('dl-rows').href = '/m/api/export?kind=rows&hours=' + h; $('dl-trades').href = '/m/api/export?kind=trades&hours=' + h;
+    $('dl-rows').setAttribute('download', ''); $('dl-trades').setAttribute('download', '');
+  }
+  $('o-dlh').onchange = dlLinks; dlLinks();
+
   function remove(id) {
     post('/m/api/devices/remove', { id: id })
       .then(function () { say('Passkey removed.', true); return load(); })
       .catch(function (e) {
         if (e.j && e.j.fresh === false) {
-          pendingRemove = id; $('b-confirm').classList.remove('hide');
-          say('Confirm with Face ID to remove it.', true);
-          prepare('login').catch(function () {});
+          needFace(function () { remove(id); }, 'Confirm with Face ID to remove it.');
           return;
         }
         say(why(e));
@@ -298,7 +443,7 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
         if (standalone && /[?&]from=app/.test(location.search)) { location.replace('/app'); return; }
         $('sub').textContent = 'Signed in (' + me.name + ').';
         $('install').classList.toggle('hide', standalone);
-        $('b-confirm').classList.add('hide'); pendingRemove = null;
+        $('b-confirm').classList.add('hide'); pendingAction = null;
         var k = $('keys'); k.innerHTML = '';
         me.passkeys.forEach(function (p) {
           var row = document.createElement('div'); row.className = 'row';
@@ -307,7 +452,9 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
           b.onclick = function () { remove(p.id); };
           row.appendChild(t); row.appendChild(b); k.appendChild(row);
         });
-        show(['v-home']); pushSetup(); loadInbox();
+        show(['v-home']); pushSetup(); loadInbox(); loadResults();
+        panel(/inbox|alerts/.test(location.hash) ? 'alerts' : 'cmd');
+        if (!prep) prepare('login').catch(function () {});   // so a Face ID tap starts at once
         if (/inbox/.test(location.hash)) setTimeout(function () { $('inbox').scrollIntoView(); }, 300);
         return;
       }
@@ -335,7 +482,7 @@ details summary{cursor:pointer;color:var(--blue);margin-top:14px}
   };
   $('b-confirm').onclick = function () {
     var r = faceId('login');
-    if (r) r.then(function () { var id = pendingRemove; pendingRemove = null; if (id) remove(id); }).catch(function () {});
+    if (r) r.then(function () { gotFace(); $('b-confirm').classList.add('hide'); var f = pendingAction; pendingAction = null; if (f) f(); }).catch(function () {});
   };
   $('b-out').onclick = function () { post('/m/api/logout').then(function () { say('Signed out on this phone.', true); return load(); }); };
   load();

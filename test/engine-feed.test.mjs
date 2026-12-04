@@ -202,8 +202,10 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
   };
   let halted = false;
   const CONTROL = { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted: halted ? { at: 1 } : null }) }) };
+  const appDone = [];   // PR #113: the DTS app's results list (AppDesk.cmdDone)
+  const APP = { idFromName: () => 'app', get: () => ({ cmdDone: async (id, text, ok) => { appDone.push({ id, text, ok }); return true; }, appAlert: async () => true }) };
   try {
-    const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
+    const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, APP, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
     const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '1h' }) }))).json();
     assert.deepEqual(ex, { started: true, hours: 1 });
     assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay, /flow or /export is already running');
@@ -235,6 +237,19 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
     await e._dataJob;
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Order-flow study over the last 1\.0 h[\s\S]*A\. Retail trend follower[\s\S]*1-min bars[\s\S]*volume bars[\s\S]*B\. Pro maker[\s\S]*\+ flow alarm p99/);
+    // PR #113: asked from the DTS app: the table goes to the app's results list, nothing to Telegram
+    sent.length = 0;
+    const ap = await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: JSON.stringify({ hours: '1', to: 'app', id: 'job12345678' }) }))).json();
+    assert.deepEqual(ap, { started: true, hours: 1 });
+    await e._dataJob;
+    assert.equal(sent.length, 0, 'not in Telegram');
+    assert.equal(appDone.length, 1); assert.equal(appDone[0].id, 'job12345678'); assert.equal(appDone[0].ok, true);
+    assert.match(appDone[0].text, /Order-flow study over the last 1\.0 h/);
+    assert.match((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ to: 'app', id: 'job12345678' }) }))).json()).refused, /Download buttons/);
+    // PR #113: the app's Download buttons: the gzip CSV straight back
+    const fr = await e.fetch(new Request('https://engine/exportfile?kind=trades&hours=1'));
+    assert.equal(fr.headers.get('content-type'), 'application/gzip');
+    assert.equal(gunzipSync(Buffer.from(await fr.arrayBuffer())).toString().trim().split('\n').length, 1 + 60);
     halted = false;
     assert.match((await (await e.fetch(new Request('https://engine/flow', { method: 'POST', body: '{}' }))).json()).refused, /\/flow runs only while paused/);
   } finally { globalThis.fetch = realFetch; }
