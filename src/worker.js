@@ -33,6 +33,7 @@ import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js'
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS,
   TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, fromToolPayload, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { VERSION } from './version.js';
+import { BusyGauge, describeBusy } from './busy.js';
 import { listenAll, describeBinance } from './binance-stream.js';
 import { Observer, h1Config, describeFeed, placeLabel, describePlaceProbe, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './strategy.js';
 import { egressProbe, describeEgress } from './egress-probe.js';
@@ -164,8 +165,11 @@ export class Engine extends DurableObject {
   // memory. The minute alarm restarts it after a deploy or an eviction. It never trades.
   ensureFeed() {
     const cfg = h1Config(this.env);
-    if (!cfg.on) { this._h1?.stop(); this._h1 = null; this._maker = null; this._makerRpi = null; this._makerNohang = null; this._makerRpiNohang = null; return null; }
+    if (!cfg.on) { this._busy?.stop(); this._busy = null; this._h1?.stop(); this._h1 = null; this._maker = null; this._makerRpi = null; this._makerNohang = null; this._makerRpiNohang = null; return null; }
     if (this._h1) return this._h1;
+    // PR #117: the "engine busy" gauge (busy.js), read-only: how long a message waits while the engine does
+    // something else (dashboard, export, archive). Shown in /feed; one log line a minute.
+    this._busy ||= new BusyGauge({ onMinute: (r) => console.log(JSON.stringify({ event: 'engine.busy', ...r })) }).start();
     const st = this.ctx.storage, env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
     this._h1 = new Observer(cfg, {
@@ -347,7 +351,7 @@ export class Engine extends DurableObject {
       if (url.searchParams.get('json')) {
         const drop = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'curve').map(([k, x]) => [k, drop(x)])) : v);
         const slim = drop(lags);
-        return Response.json({ ...h.status(), leadLag: slim });
+        return Response.json({ ...h.status(), leadLag: slim, busy: this._busy?.status() ?? null });
       }
       // Both books over REST at the same moment, to check the live binary feed against.
       const cfg = h1Config(this.env);
@@ -362,7 +366,7 @@ export class Engine extends DurableObject {
       // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
       // (a Worker's clock only moves when a request finishes).
       const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
-      return new Response(describeFeed(h.status(), lags, rest, ping, ctrl), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
     // in the owner's chat; one at a time.
