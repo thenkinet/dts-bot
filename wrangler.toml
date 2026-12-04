@@ -162,3 +162,13 @@ enabled = true
 # Secrets are never written here. The Deploy to Cloudflare form asks for them (see .dev.vars.example);
 # later changes go through the Cloudflare dashboard: Workers > dts-bot > Settings > Variables and Secrets.
 # Optional (PR #68): PARADEX_RETAIL_ACCOUNT and PARADEX_RETAIL_PRIVATE_KEY, the Retail subaccount and its trade-only subkey.
+
+# PR #114: the long-term archive (archive/archive.js). Every 10 minutes the Worker saves whole hours the engine still
+# keeps (7 days) to this private R2 bucket as gzip CSV files, oldest first. Create the bucket "dts-archive" once in the
+# Cloudflare dashboard (R2 > Create bucket) before this deploys. Never public: no r2.dev link, no custom domain.
+[[r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "dts-archive"
+
+[triggers]
+crons = ["*/10 * * * *"]
