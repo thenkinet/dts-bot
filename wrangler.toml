@@ -33,6 +33,7 @@ MAKER_REPOSTS = "4"
 
 # H1: the read-only live feed (src/strategy.js). It never trades.
 H1_FEED = "on"                   # "on" = the engine listens to Paradex and Binance spot all the time; anything else = off
+DESK_COPY = "on"                 # PR #123: each saved minute also goes to the desk Recorder (dts-desk), in the background. Anything else = off
 SNAPSHOT_MS = "100"              # one saved row (best bid/ask, fair price, mark, Binance) every 100 ms; raw events stay to the ms in memory
 VAMP_DEPTH_USD = "25000"         # fair price = depth-weighted mid over the first $25,000 of each side, our own orders left out
 PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, every 50 ms (its fastest)
@@ -137,6 +138,13 @@ DISASTER_STOP_BPS = "500"        # every position carries a reduce-only stop 5% 
 [[services]]
 binding = "PERP_RELAY"
 service = "dts-probe"
+
+# PR #123: the engine also hands each saved minute of its recording to the desk Worker's Recorder (dts-desk,
+# folder desk/), in the background: quoting never waits for it. "on" = send; anything else = off. Off the trading path.
+[[durable_objects.bindings]]
+name = "DESK_RECORDER"
+class_name = "Recorder"
+script_name = "dts-desk"
 
 [[durable_objects.bindings]]
 name = "CONTROL"
