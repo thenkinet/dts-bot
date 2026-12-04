@@ -50,6 +50,9 @@ import { checkInitData, readChart, readBars, readOrders, readPerf, livePanel, ba
 import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink, FRESH_MS } from './app/routes.js';
 import { randomId } from './app/passkey.js';
+import { runArchive, archiveStatus } from './archive/archive.js';
+import { SOURCES } from './archive/sources.js';
+import { DTS_PREFIXES } from './archive/source-dts.js';
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 
 // ---------- small helpers ----------
@@ -282,6 +285,16 @@ export class Engine extends DurableObject {
       const minutes = [...got.values()];
       const csv = prefix === H1_TRADE_PREFIX ? tradesCsv(minutes) : snapshotsCsv(minutes);
       return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'x-minutes': String(minutes.length) } });
+    }
+    // PR #114: the long-term archive's read call (archive/archive.js, run by the Worker's cron). Read-only: the saved
+    // minutes of one prefix in [from, to), at most one hour per call. No compressing or uploading happens here.
+    if (url.pathname === '/archive/read') {
+      const prefix = url.searchParams.get('prefix');
+      const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
+      if (!DTS_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
+      if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
+      const got = await st.list({ prefix, start: h1Key(prefix, from), end: h1Key(prefix, to) });
+      return Response.json([...got.entries()]);
     }
     // The latency test with real orders (latency-test.js). Started ONLY by Thierry's Telegram command
     // "/latencytest go"; never by Claude. It runs in the background and posts its result to Telegram.
@@ -1080,6 +1093,10 @@ async function runCommand(env, line, out) {
     await out.pre(describeEgress(await egressFromEngine(env)).slice(0, 3800));
   }
   if (cmd === '/version') await out.text(await versionsNow(env));
+  if (cmd === '/archive') {
+    // PR #114, read-only: what the long-term archive (R2) holds, what is still to save.
+    await out.pre(await archiveStatus({ bucket: env.ARCHIVE, sources: SOURCES, env }).catch((e) => `Archive: could not read it (${String(e?.message || e).slice(0, 150)}).`));
+  }
   if (cmd === '/feed') {
     // H1, read-only: what the live feed sees now, and who leads.
     const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
@@ -1152,7 +1169,7 @@ async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {},
+  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -1221,6 +1238,7 @@ const COMMANDS = [
   { command: 'dashboard', description: 'Trade dashboard: chart of prices, paper quotes and fills' },
   { command: 'app', description: 'Set up the DTS app on your iPhone: one-time link (10 min)' },
   { command: 'oi', description: 'Binance perp open interest now, change over 1 h (read-only, via relay)' },
+  { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
 ];
 const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
@@ -1604,5 +1622,26 @@ export default {
     }
 
     return new Response('not found', { status: 404 });
+  },
+
+  // PR #114: the Worker's cron (every 10 min, wrangler.toml [triggers]): the long-term archive. Whole hours the engine
+  // still keeps go to the private R2 bucket, oldest first. The engine only answers short read calls; the compressing
+  // and uploading happen here, off the trading thread.
+  async scheduled(event, env, ctx) {
+    if (!env.ARCHIVE) return;   // no bucket bound yet: nothing to do
+    const readRange = async (prefix, from, to) => {
+      const r = await engine(env).fetch(`https://engine/archive/read?prefix=${encodeURIComponent(prefix)}&from=${from}&to=${to}`);
+      if (!r.ok) throw new Error(`engine read ${prefix} -> HTTP ${r.status}`);
+      return r.json();
+    };
+    ctx.waitUntil(runArchive({ bucket: env.ARCHIVE, sources: SOURCES, env, readRange, now: event?.scheduledTime || Date.now(), version: VERSION })
+      .then(async (report) => {
+        console.log(JSON.stringify({ event: 'archive.run', report }));
+        const failed = report.filter((r) => r.error);
+        // At most one warning an hour (the first run of the hour), so a lasting problem doesn't flood the phone.
+        if (failed.length && new Date().getUTCMinutes() < 10) {
+          await alert(env, 'warning', `Archive: could not save to R2 (${failed.map((r) => `${r.source}: ${r.error}`).join('; ')}). It retries every 10 min; hours stay in the engine for 7 days.`);
+        }
+      }));
   },
 };

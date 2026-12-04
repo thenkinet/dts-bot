@@ -53,6 +53,34 @@ await t('Engine /h1/export: saved 100 ms rows (or trades) of the last hours as C
   assert.equal(r3.headers.get('x-minutes'), '2', 'capped at 2 hours per call');
 });
 
+await t('Engine /archive/read (PR #114): one archived prefix, at most 1 h, saved minutes as [key, value]', async () => {
+  const storage = fakeStorage(), m0 = 1_800_000_000_000 - (1_800_000_000_000 % 3_600_000);
+  const key = (p, t) => `${p}${String(t).padStart(15, '0')}`;
+  storage.m.set(key('h1t:', m0), { rows: [[1]] });
+  storage.m.set(key('h1t:', m0 + 3_600_000), { rows: [[2]] });   // the next hour: not included
+  storage.m.set('halted', true);
+  const e = new Engine({ storage, id: { toString: () => 'x' } }, env());
+  const r = await (await e.fetch(new Request(`https://engine/archive/read?prefix=h1t:&from=${m0}&to=${m0 + 3_600_000}`))).json();
+  assert.deepEqual(r, [[key('h1t:', m0), { rows: [[1]] }]]);
+  assert.equal((await e.fetch(new Request(`https://engine/archive/read?prefix=halt&from=${m0}&to=${m0 + 60_000}`))).status, 400, 'control keys are never read');
+  assert.equal((await e.fetch(new Request(`https://engine/archive/read?prefix=h1t:&from=${m0}&to=${m0 + 2 * 3_600_000}`))).status, 400, 'one hour at most');
+});
+
+await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours go to R2 via the engine read call', async () => {
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  await worker.scheduled({ scheduledTime: Date.now() }, env(), ctx);
+  assert.equal(waits.length, 0, 'no ARCHIVE binding: the cron does nothing');
+  const puts = [];
+  const bucket = { list: async () => ({ objects: [], truncated: false }), put: async (k) => { puts.push(k); }, get: async () => null };
+  const reads = [];
+  const engines = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { reads.push(String(u)); return Response.json([]); } }) };
+  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1' }), ctx);
+  await Promise.all(waits);
+  assert.ok(reads.length > 0 && reads.every((u) => u.startsWith('https://engine/archive/read?prefix=')));
+  assert.equal(puts.filter((k) => k.includes('/_index/')).length, 4, 'four hours a run (empty hours are marked done too)');
+});
+
 await t('Engine /feed: off unless H1_FEED = "on"', async () => {
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env());
   const r = await e.fetch(new Request('https://engine/feed'));
