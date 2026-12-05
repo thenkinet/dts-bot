@@ -363,7 +363,7 @@ await t('Stored replay over hours: read a slice at a time, every setting within 
   const { BASE_ENV } = await import('./quote-replay.mjs');
   let pauses = 0;
   const out = await replayStored({ ...fakeStore(1), variants: replayVariants(BASE_ENV), pause: async () => { pauses++; } });
-  assert.equal(pauses, 6, '10-minute slices'); assert.equal(out.rows, 36_000);
+  assert.equal(pauses, 30, '2-minute slices (PR #150; 10 before)'); assert.equal(out.rows, 36_000);
   for (const r of out.runs) assert.ok(r.st.stats.maxAbsPos <= r.cfg.maxPosition + 1e-12 && r.cfg.maxPosition <= 5 * WR_MAX + 1e-12, `${r.label}: ${r.st.stats.maxAbsPos}`);   // PR #93: each row within its own limit (max pos x2/x5 rows)
   assert.match(describeReplay(out), /Replay of 1\.0 h recorded \(36,000 rows/);
   assert.match(describeReplay({ rows: 0, trades: 0, from: 0, to: 3_600_000, runs: [{ st: { stats: { ticks: 0 } } }] }), /no saved rows/);
