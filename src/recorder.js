@@ -67,7 +67,7 @@ export class Observer {
   // Timers are wrapped, never stored bare: Cloudflare refuses them called as methods (see socket.js).
   // onAlert(text, level): one alert when a feed goes stale or comes back (health.js, PR #59; level PR #108).
   // readState(): Paradex's system state ("ok", "cancel_only"...), read every 5 s (paradex-state.js, PR #61).
-  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, readState = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
+  constructor(cfg, { save, getJwt, fetchFn, relayFetch = null, onAlert = null, readState = null, onIncident = null, now = () => Date.now(), setTimer, every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
     Object.assign(this, { cfg, save, now, every, stopEvery });
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     if (cfg.binanceTrades) this.feed.recordBinanceTrades();
@@ -104,6 +104,9 @@ export class Observer {
       // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
       ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer, onEvent: (e) => this.feed.onBinance(e) })] : []),
     ];
+    // PR #153 (black box, blackbox.js): each connection reports drops, failed connects, reconnects and long silences,
+    // with how old the first message was by the exchange's own clock. Off the trading path (after each message).
+    if (onIncident) for (const s of this.sockets) s.report = (kind, d) => onIncident(kind, { feed: s.name, ...d, ...(kind === 'reconnect' || kind === 'quiet' ? { ageMs: this.feed.lastAgeFor(s.name) } : {}) });
     // PR #59: which feeds run, so health.js watches exactly those.
     const hasPerp = Boolean(relayFetch && cfg.perpSlot);
     // PR #61: Paradex's own state (releases every weekday ~04:30 UTC), when a way to read it is given.

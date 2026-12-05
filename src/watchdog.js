@@ -11,7 +11,8 @@ export const WATCH_WAIT_MS = 15_000;
 export const WATCH_REPEAT_MS = 3_600_000;
 
 // ping(): resolves when the engine answered. load()/save(state): the watch file. alert(level, text). now(): ms.
-export async function engineWatch({ ping, load, save, alert, now = () => Date.now() }) {
+// note(kind, detail) (PR #153): the same events also go to the black box (blackbox.js), outside the engine.
+export async function engineWatch({ ping, load, save, alert, note = null, now = () => Date.now() }) {
   const t = now();
   const prev = (await load().catch(() => null)) || {};
   let error = null;
@@ -19,6 +20,7 @@ export async function engineWatch({ ping, load, save, alert, now = () => Date.no
   if (!error) {
     if (prev.downSince) {
       await save({ downSince: null, okAt: t });
+      await Promise.resolve(note?.('answer_again', { minutes: Math.max(1, Math.round((t - prev.downSince) / 60_000)) })).catch(() => {});
       await alert('info', `Engine answering again (it did not answer for about ${Math.max(1, Math.round((t - prev.downSince) / 60_000))} min).`);
       return { ok: true, recovered: true };
     }
@@ -27,6 +29,7 @@ export async function engineWatch({ ping, load, save, alert, now = () => Date.no
   const downSince = prev.downSince || t;
   const due = !prev.alertedAt || t - prev.alertedAt >= WATCH_REPEAT_MS;
   if (due) {
+    await Promise.resolve(note?.('no_answer', { error: error.slice(0, 120), minutes: Math.max(0, Math.round((t - downSince) / 60_000)) })).catch(() => {});
     await alert('critical', `ENGINE NOT ANSWERING (${error}), since ${Math.max(0, Math.round((t - downSince) / 60_000))} min. Commands (/status, /feed) and the recording wait on it. A redeploy restarts it: in the Cloudflare dashboard, dts-bot > Deployments > roll back to the version before the newest, or merge any PR.`);
   }
   await save({ downSince, alertedAt: due ? t : prev.alertedAt, error });

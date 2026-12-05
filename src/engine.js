@@ -9,6 +9,7 @@ import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport } from './market-watch.js';
 import { BusyGauge } from './busy.js';
+import { BlackBox, BB_BEAT_MS, BB_STALL_MS, BB_FREEZE_MS, BB_SLOW_MS, safePath } from './blackbox.js';
 import { DeskLink } from './desk-link.js';
 import { DepthSizer } from './depth-size.js';
 import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
@@ -75,6 +76,29 @@ export class Engine extends DurableObject {
     super(ctx, env);
     captureConsole('engine');
     console.log(JSON.stringify({ event: 'engine.start', level: 'warning', version: VERSION, cfVersion: env?.CF_VERSION_METADATA?.id ?? null, cfAt: env?.CF_VERSION_METADATA?.timestamp ?? null }));
+    // PR #153: the black box hears each start too (the desk says whether it was a deploy or a Cloudflare restart).
+    this.bb()?.note('start', { version: VERSION, boot: this.bornAt });
+  }
+
+  // PR #153: the black box (blackbox.js): incidents written OUTSIDE the engine, to the desk's "blackbox" object, so they
+  // survive a freeze. Null when BLACKBOX is not "on" or the desk binding is missing. Nothing here waits on it.
+  bb() {
+    const env = this.env;
+    if (env?.BLACKBOX !== 'on' || !env.DESK_RECORDER) return null;
+    if (!this._bb) {
+      const stub = () => env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('blackbox'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+      this._bb = new BlackBox({ send: (rows) => stub().incidents(rows), beat: (b) => stub().beat(b) });
+    }
+    return this._bb;
+  }
+
+  // PR #153: the heartbeat's short state: busy, each feed connection, requests running now.
+  bbState() {
+    const now = Date.now(), b = this._busy?.status?.()?.lastMinute;
+    const feeds = {};
+    for (const s of this._h1?.sockets || []) feeds[s.name] = { state: s.state, ago: s.stats?.lastAt != null ? now - s.stats.lastAt : null };
+    const running = [...(this._running?.values() || [])].map((r) => ({ path: r.path, ms: now - r.at })).sort((x, y) => y.ms - x.ms).slice(0, 5);
+    return { boot: this.bornAt, version: VERSION, busy: b ? { p99: b.p99, max: b.max } : null, feeds, running, desk: this._desk?.status?.().pending ?? null };
   }
 
   // One Paradex client per Engine instance, so its login token is reused (review D8).
@@ -110,14 +134,19 @@ export class Engine extends DurableObject {
     if (this._h1) return this._h1;
     // PR #117: the "engine busy" gauge (busy.js), read-only: how long a message waits while the engine does
     // something else (dashboard, export, archive). Shown in /feed; one log line a minute.
-    this._busy ||= new BusyGauge({ onMinute: (r) => console.log(JSON.stringify({ event: 'engine.busy', ...r })) }).start();
+    // PR #153: a timer 250 ms+ late is a black-box line ("stuck"); a minute or more = "frozen".
+    this._busy ||= new BusyGauge({ onMinute: (r) => console.log(JSON.stringify({ event: 'engine.busy', ...r })), stallMs: BB_STALL_MS,
+      onStall: (late, from) => this.bb()?.note(late >= BB_FREEZE_MS ? 'freeze' : 'stall', { lateMs: late, from }) }).start();
+    // PR #153: the heartbeat to the desk, every 30 s (the desk writes "engine silent" when it stops).
+    if (this.bb() && !this._beat) { this._beat = setInterval(() => { this.bb()?.beat(this.bbState()); }, BB_BEAT_MS); this.bb().beat(this.bbState()); }
     const env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
     this._h1 = new Observer(cfg, {
       // Binance perp through the dts-probe relay (a private service binding), when it is set up.
       relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
       // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
-      onAlert: (text, level) => alert(env, level, text),   // PR #108: level from health.js / paradex-state.js
+      onAlert: (text, level) => { this.bb()?.note('feed_alert', { text: String(text).slice(0, 200), feed: String(text).slice(0, 30) }, level === 'critical' ? 'critical' : 'warning'); return alert(env, level, text); },   // PR #108: level from health.js / paradex-state.js; PR #153 black box
+      onIncident: (kind, d) => this.bb()?.note(kind, d),   // PR #153: drops, reconnects, silences per connection
       // PR #61: Paradex's system state (public, no key): releases every weekday ~04:30 UTC (paradex-state.js).
       readState: async () => {
         const r = await fetch(`${BASES[env.PARADEX_ENV || 'prod'] || BASES.prod}/system/state`, { headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } });
@@ -310,8 +339,17 @@ export class Engine extends DurableObject {
     // a new engine starts it at its first /status or /spread, not only at its first signal.
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + 1000);
     const route = routeFor(ROUTES, url.pathname, request.method);
-    if (route) return route(this, url, request);
-    return new Response('not found', { status: 404 });
+    if (!route) return new Response('not found', { status: 404 });
+    // PR #153 (black box): which requests are running (sent with the heartbeat) and the slow ones (1 s+).
+    const id = (this._reqN = (this._reqN || 0) + 1), at = Date.now(), path = safePath(request.url);
+    (this._running ||= new Map()).set(id, { path, at });
+    let status = null;
+    try { const r = await route(this, url, request); status = r?.status ?? null; return r; }
+    finally {
+      this._running.delete(id);
+      const ms = Date.now() - at;
+      if (ms >= BB_SLOW_MS) this.bb()?.note('slow', { path, ms, status });
+    }
   }
 
   async alarm() {

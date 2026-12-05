@@ -40,6 +40,8 @@ export function timed(p, ms, what) {
   return Promise.race([p, limit]).finally(() => clearTimeout(id));
 }
 export const ENGINE_WAIT_MS = 10_000;   // /status, /feed: the engine answers in well under a second when it is fine
+// PR #153: the black box's desk object (dts-desk Recorder named "blackbox"), or null when BLACKBOX is off or unbound.
+export const blackbox = (env) => (env.BLACKBOX === 'on' && env.DESK_RECORDER ? env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('blackbox'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined) : null);
 export const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 
 // The pause flag sits in the engine's region: one per account and region, created there by the hint.

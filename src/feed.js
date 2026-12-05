@@ -68,6 +68,7 @@ class Age {
   constructor(n = 500) { this.a = []; this.n = n; }
   add(ms) { if (Number.isFinite(ms)) { this.a.push(ms); if (this.a.length > this.n) this.a.shift(); } }
   get median() { return median(this.a); }
+  get last() { return this.a.length ? this.a[this.a.length - 1] : null; }
 }
 
 // Binance trades kept per minute and market at most (a calm minute has ~1,000; beyond this they are counted, not kept).
@@ -109,6 +110,17 @@ export class Feed {
 
   // Listen to our own order updates; returns the function that stops listening.
   listenOrders(fn) { this.orderListeners.add(fn); return () => this.orderListeners.delete(fn); }
+
+  // PR #153 (black box): how old the newest message of one connection was on arrival (ms, by the exchange's clock), or
+  // null when that feed carries no exchange time. name: the Socket's name (paradex-ws.js, binance-ws.js).
+  lastAgeFor(name) {
+    const n = String(name || ''), a = this.age;
+    if (n === 'paradex') return a.bbo.last ?? a.book.last;
+    if (n.startsWith('paradex')) return a.trades.last;
+    if (n.startsWith('binance perp')) return a.binancePerp.last ?? a.binancePerpTrades.last;
+    if (/trade/i.test(n)) return a.binanceTrades.last;
+    return null;
+  }
 
   // One Paradex message (family = bbo, order_book, trades, markets_summary, orders, fills).
   onParadex(family, d, at) {
