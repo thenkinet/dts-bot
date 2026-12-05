@@ -40,7 +40,7 @@ import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
-import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
+import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, blackbox, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
 import { alert, dashboardButton, telegram, telegramButton, telegramPre, webhookSecret } from './telegram.js';
@@ -358,6 +358,7 @@ export default {
         load: () => env.ARCHIVE.get(WATCH_KEY).then((o) => (o ? o.json() : null)),
         save: (st) => env.ARCHIVE.put(WATCH_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
         alert: (level, text) => alert(env, level, text),
+        note: (kind, d) => blackbox(env)?.incidents([[Date.now(), kind === 'no_answer' ? 'critical' : 'info', kind, 'front door', d]]),   // PR #153
       }).then((r) => console.log(JSON.stringify({ event: 'engine.watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'engine.watch_failed', error: String(e?.message || e) })));
     }
     // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.

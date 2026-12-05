@@ -28,8 +28,8 @@ export function summariseMinute(minute, delays) {
 }
 
 export class BusyGauge {
-  constructor({ tickMs = BUSY_TICK_MS, now = () => Date.now(), every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id), onMinute = null } = {}) {
-    Object.assign(this, { tickMs, now, every, stopEvery, onMinute });
+  constructor({ tickMs = BUSY_TICK_MS, now = () => Date.now(), every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id), onMinute = null, onStall = null, stallMs = 250 } = {}) {
+    Object.assign(this, { tickMs, now, every, stopEvery, onMinute, onStall, stallMs });
     this.timer = null;
     this.last = null;
     this.minute = null;
@@ -56,6 +56,8 @@ export class BusyGauge {
     if (this.minute != null && m !== this.minute) this.close();
     this.minute = m;
     this.delays.push(delay);
+    // PR #153 (black box): one very late timer = the engine was stuck (or frozen) that long. From when, and how long.
+    if (this.onStall && delay >= this.stallMs) { try { this.onStall(delay, t - delay - this.tickMs, t); } catch { /* the gauge never breaks the engine */ } }
   }
 
   close() {

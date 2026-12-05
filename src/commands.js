@@ -13,7 +13,8 @@ import { appUser, FRESH_MS } from './app/routes.js';
 import { randomId } from './app/passkey.js';
 import { archiveStatus } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
-import { controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
+import { describeIncidents } from './blackbox.js';
+import { blackbox, controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
 import { telegram } from './telegram.js';
@@ -30,6 +31,19 @@ export async function runCommand(env, line, out) {
     // PR #122, read-only: the technical log: counts, the latest warnings and errors. "/logs 6" = last 6 hours.
     const h = Math.min(24, Math.max(1, Number(line.trim().split(/\s+/)[1]) || 1));
     await out.pre((await (await engine(env).fetch(`https://engine/logs?hours=${h}`)).text()).slice(0, 3800));
+  }
+  if (cmd === '/incidents') {
+    // PR #153, read-only: the black box (blackbox.js), read from the desk, so it answers even while the engine is stuck.
+    // "/incidents" = 24 h, "/incidents 6" = 6 h, "/incidents 7d" = 7 days (30 at most).
+    const a = (line.trim().split(/\s+/)[1] || '').toLowerCase();
+    const hours = /^\d+d$/.test(a) ? Math.min(30, Number(a.slice(0, -1))) * 24 : Math.min(720, Math.max(1, Number(a) || 24));
+    const bb = blackbox(env);
+    if (!bb) await out.text('Black box: off (BLACKBOX is not "on" or the dts-desk link is missing).');
+    else {
+      let r = null, err = null;
+      try { r = await timed(bb.readIncidents({ since: Date.now() - hours * 3_600_000 }), 10_000, 'black box'); } catch (e) { err = String(e?.message || e).slice(0, 200); }
+      await out.pre(err ? `Black box: could not read it (${err}). dts-desk may be deploying: try again in a minute.` : describeIncidents(r, { hours }));
+    }
   }
   if (cmd === '/check') {
     // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -161,7 +175,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {},
+  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -234,6 +248,7 @@ export const COMMANDS = [
   { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
   { command: 'depthsize', description: 'Depth size test: how big saving every order book change would be' },
   { command: 'logs', description: 'Technical log: errors, warnings, most frequent events, e.g. /logs 6' },
+  { command: 'incidents', description: 'Black box: freezes, feed drops, restarts, slow requests (24 h; /incidents 7d)' },
 ];
 export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commands: COMMANDS }),
