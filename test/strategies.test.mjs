@@ -6,6 +6,9 @@ import { fixedSpread, onTick } from '../src/strategies/fixed-spread.js';
 import { STRATEGY_SLOTS, runningSlots, STRATEGIES } from '../src/slots.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { Ledger, LEDGER_NAMES, paperLedgerHooks } from '../src/ledger.js';
+import { SlotReplay, replayStored, describeReplay, rowsToEvents, tradesToEvents } from '../src/replay-quotes.js';
+import { SNAPSHOT_COLS } from '../src/feed.js';
+import { jobSettings } from '../src/data-run.js';
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -206,4 +209,52 @@ t('/strategies text: the table and the plain-words detail', () => {
   assert.match(describeStrategies([]), /No strategy slot runs/);
 });
 
+// PR #133: replays of the strategy slots, on recorded minutes, beside the market-making rows.
+function recorded(minutes = 20, t0 = 1_796_000_000_000) {
+  const rows = [], trades = [];
+  for (let k = 0; k < minutes; k++) {
+    const m = t0 + k * 60_000, r = [];
+    for (let i = 0; i < 600; i++) {
+      const t = m + i * 100, px = 60_000 + 40 * Math.sin((k * 600 + i) / 900);
+      const row = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
+      Object.assign(row, { t, bid: px - 20, ask: px + 20, fair: px, binanceUsd: px, perpUsd: px });
+      r.push(SNAPSHOT_COLS.map((c) => row[c]));
+    }
+    rows.push({ cols: SNAPSHOT_COLS, rows: r });
+    const tr = [];
+    for (let j = 0; j < 6; j++) { const at = m + j * 10_000 + 50, px = 60_000 + 40 * Math.sin((k * 600 + j * 100) / 900); tr.push([at, at, px + (j % 2 ? 40 : -40), 0.0005, j % 2 ? 1 : -1, 0]); }
+    trades.push({ rows: tr });
+  }
+  return { rows, trades, from: t0, to: t0 + minutes * 60_000 };
+}
+const events = (d) => [...d.rows.flatMap(rowsToEvents), ...d.trades.flatMap(tradesToEvents)].sort((a, b) => a.at - b.at);
+
+t('slot replay: the fixed-spread quoter on recorded minutes gets fills, the same each time', () => {
+  const d = recorded();
+  const a = new SlotReplay(STRATEGY_SLOTS[0]).feed(events(d)).result();
+  const b = new SlotReplay(STRATEGY_SLOTS[0]).feed(events(d)).result();
+  assert.ok(a.st.counts.fills > 0, 'fills');
+  assert.ok(a.st.stats.steps > 10_000);
+  assert.deepEqual(a.fills.map((f) => `${f.at} ${f.side} ${f.price}`), b.fills.map((f) => `${f.at} ${f.side} ${f.price}`));
+  assert.ok(Math.abs(a.st.position) <= 0.002 + 1e-12, 'never past its budget');
+  assert.equal(a.label, 'fsq');
+});
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
+
+// The async checks (replayStored reads minutes like the desk does).
+const d = recorded(12);
+const readMinutes = async (kind, a, b) => (kind === 'trades' ? d.trades : d.rows).filter((m) => { const t = kind === 'trades' ? m.rows[0][1] : m.rows[0][0]; return t >= a && t < b; });
+try {
+  const out = await replayStored({ readMinutes, from: d.from, to: d.to, variants: [{ label: 'today', env: { QUOTING: 'shadow', MAX_POSITION: '0.002' } }], slots: runningSlots({ SLOT_FSQ: 'on' }), env: {} });
+  assert.equal(out.slots.length, 1);
+  assert.ok(out.slots[0].st.counts.placed > 0);
+  const txt = describeReplay(out);
+  assert.match(txt, /Strategy slots \(portfolio design/);
+  assert.match(txt, /fsq fixed-spread/);
+  const none = await replayStored({ readMinutes, from: d.from, to: d.to, variants: [{ label: 'today', env: { QUOTING: 'shadow' } }] });
+  assert.doesNotMatch(describeReplay(none), /Strategy slots/);
+  assert.equal(jobSettings({ SLOT_FSQ: 'on', ADMIN_TOKEN: 'x' }).SLOT_FSQ, 'on');
+  console.log('PASS  /replay: the running slots get their own rows, same data; none when no slot runs; the desk gets SLOT_ flags');
+} catch (e) { console.log(`FAIL  /replay with slots\n      ${e.stack}`); process.exit(1); }
+
