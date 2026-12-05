@@ -34,6 +34,7 @@ MAKER_REPOSTS = "4"
 # H1: the read-only live feed (src/strategy.js). It never trades.
 H1_FEED = "on"                   # "on" = the engine listens to Paradex and Binance spot all the time; anything else = off
 DESK_COPY = "on"                 # PR #123: each saved minute also goes to the desk Recorder (dts-desk), in the background. Anything else = off
+BLACKBOX = "on"                  # PR #153: the black box: feed drops, engine stalls, slow requests, restarts and a heartbeat, written to dts-desk (survives a freeze). /incidents
 DESK_DASHBOARD = "on"            # PR #128: dashboard long windows read in dts-desk, live push through its hub. Anything else = all in the engine
 SNAPSHOT_MS = "100"              # one saved row (best bid/ask, fair price, mark, Binance) every 100 ms; raw events stay to the ms in memory
 VAMP_DEPTH_USD = "25000"         # fair price = depth-weighted mid over the first $25,000 of each side, our own orders left out

@@ -13,6 +13,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { runDataJob, minuteReader, DESK_FILE_MAX, deskCovers } from '../../src/data-run.js';
 import { chartData, chartReads } from '../../src/dashboard.js';
 import { LiveHub, CHECK_MS, hibernationSockets } from './live-hub.js';
+import { bbIncidents, bbBeat, bbAlarm, bbRead, bbOn } from './blackbox-store.js';
 
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
@@ -145,6 +146,12 @@ export class Recorder extends DurableObject {
 
   async frame(book, msg) { return this.hub().frame(book, msg); }
 
+  // PR #153: the black box (only on the object named "blackbox"; blackbox-store.js). incidents(rows) from the engine
+  // and the front door, beat(state) every 30 s from the engine, readIncidents() for /incidents and the app.
+  async incidents(rows) { return bbIncidents(this.ctx.storage, rows); }
+  async beat(state) { return bbBeat(this.ctx.storage, state); }
+  async readIncidents({ since = 0 } = {}) { return bbRead(this.ctx.storage, { since: Number(since) || 0 }); }
+
   // While pages watch, the alarm comes every CHECK_MS for the hub's staleness check (it replaces a timer, which kept
   // the object awake). Brought forward only, never pushed back past the 10-minute clean-up.
   async wakeForCheck(now = Date.now()) {
@@ -159,6 +166,8 @@ export class Recorder extends DurableObject {
   async alarm() {
     const st = this.ctx.storage;
     const now = Date.now();
+    // PR #153: the "blackbox" object only watches the heartbeat and cleans its own rows.
+    if (await bbOn(st)) { await st.setAlarm(await bbAlarm(st, now)); return; }
     let cleanAt = await st.get('meta:cleanAt');
     if (cleanAt == null || now >= cleanAt - 100) {
       const keep = (await st.get('meta:keep')) || {};

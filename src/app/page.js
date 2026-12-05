@@ -133,7 +133,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
           <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
           <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button>
-          <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button><button data-cmd="logs">Logs</button>
+          <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button><button data-cmd="logs">Logs</button><button data-cmd="incidents">Black box</button>
         </div>
       </div>
       <div class="card" id="answer-card"><b id="ans-title">Answer</b> <span class="muted" id="ans-when"></span><div id="ans"><p class="muted">Tap a command: its answer shows here.</p></div></div>
@@ -357,7 +357,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
   }
   function argsFor(b) {
     var c = b.getAttribute('data-cmd');
-    if (c === 'spread' || c === 'latency') return $('o-period').value;
+    if (c === 'spread' || c === 'latency' || c === 'incidents') return $('o-period').value;
     if (c === 'quotes') return $('o-book').value;
     if (c === 'replay' || c === 'flow') return $('o-hours').value + 'h';
     if (c === 'latencytest') return ($('o-lt').value ? $('o-lt').value + ' ' : '') + (b.getAttribute('data-go') ? 'go ' + $('o-ltn').value : '');
