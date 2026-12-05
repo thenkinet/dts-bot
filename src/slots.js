@@ -15,7 +15,9 @@
 //             quotes can change. Kept between 100 ms (the engine's tick) and 60 s; the hourly order budget still
 //             caps how many orders that can send. Each slot (each sub-strategy) has its own.
 //   budget    maxLots: its largest position, in lots of `lot` BTC; ordersPerHour: new orders it may send in any
-//             hour; dailyLossUsd: it stops for the rest of the UTC day past this loss
+//             hour (its own budget); dailyLossUsd: it stops for the rest of the UTC day past this loss
+//   profile   PR #140, solo slots: the Paradex profile of its paper account, 'pro' (default) or 'retail' (Paradex's
+//             Retail order limits, order-budget.js). Portfolio slots follow the account's (PORTFOLIO.profile).
 //   settings  the strategy's own settings, on top of its defaults
 //
 // Families and sub-strategies (Thierry, 5 Dec 2026): a strategy FILE is a family; each slot runs it with its own
@@ -32,9 +34,10 @@ export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStra
 // Build step 3 (Thierry, 5 Dec 2026): the shared portfolio paper account, like the one real Paradex account all
 // strategies will share live. Its limits are the risk layer ABOVE each strategy's own budget (layer 1) and BELOW the
 // CRO veto (layer 3); each layer can only shrink what the one below allows.
-//   maxLots 10 x 0.0002 BTC = 0.002 BTC = today's MAX_POSITION; ordersPerHour 450 = under Paradex's 500 new orders an
-//   hour for the account (some room for the real bot); dailyLossUsd 10 = today's MAX_DAILY_LOSS.
-export const PORTFOLIO = { id: 'pf', label: 'Portfolio paper account', budget: { maxLots: 10, lot: 0.0002, ordersPerHour: 450, dailyLossUsd: 10 } };
+//   maxLots 10 x 0.0002 BTC = 0.002 BTC = today's MAX_POSITION; dailyLossUsd 10 = today's MAX_DAILY_LOSS.
+//   profile: the Paradex profile, which sets the account's new-order limits (order-budget.js, PR #140): 'pro' = our own
+//   sanity cap (Paradex: only 800 requests a second); 'retail' = Paradex's 3/s, 30/min, 500/h, 2,000/day.
+export const PORTFOLIO = { id: 'pf', label: 'Portfolio paper account', profile: 'pro', budget: { maxLots: 10, lot: 0.0002, dailyLossUsd: 10 } };
 
 export const STRATEGY_SLOTS = [
   // Test strategy #1 (Thierry, 5 Dec 2026): one bid and one ask, 1 lot each, 5 bp from the VAMP fair price.

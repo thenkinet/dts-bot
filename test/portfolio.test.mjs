@@ -7,6 +7,7 @@ import { Portfolio, describePortfolio, drillVerdict } from '../src/portfolio.js'
 import { fixedSpread } from '../src/strategies/fixed-spread.js';
 import { badStrategy, BAD_HABITS } from '../src/strategies/bad-strategy.js';
 import { STRATEGY_SLOTS, runningSlots, PORTFOLIO, SLOT_IDS } from '../src/slots.js';
+import { OrderBudget, ORDER_LIMITS } from '../src/order-budget.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { Ledger, LEDGER_NAMES, paperLedgerHooks, fanOutHooks } from '../src/ledger.js';
 import { PortfolioReplay, replayStored, describeReplay, rowsToEvents, tradesToEvents } from '../src/replay-quotes.js';
@@ -32,12 +33,12 @@ const book = (r) => r.oms.resting().map((o) => `${o.side} ${o.price} ${o.size}`)
 
 t('slot table: pfa + pfb in the portfolio account (6 + 4 of its 10 lots); the drill never runs in the engine', () => {
   assert.equal(PORTFOLIO.budget.maxLots * PORTFOLIO.budget.lot, 0.002);   // = MAX_POSITION
-  assert.ok(PORTFOLIO.budget.ordersPerHour < 500);                          // under Paradex's 500/h
+  assert.equal(PORTFOLIO.profile, 'pro');   // PR #140: Pro = our own cap (Paradex's 500/h is Retail only)
   assert.equal(byId('pfa').account, 'portfolio'); assert.equal(byId('pfb').account, 'portfolio');
   // The normal portfolio slots together never ask for more than the account allows (so none starves another).
   const members = STRATEGY_SLOTS.filter((s) => s.account === 'portfolio' && !s.drill);
   assert.ok(members.reduce((x, s) => x + s.budget.maxLots, 0) <= PORTFOLIO.budget.maxLots);
-  assert.ok(members.reduce((x, s) => x + s.budget.ordersPerHour, 0) <= PORTFOLIO.budget.ordersPerHour);
+  assert.ok(members.reduce((x, s) => x + s.budget.ordersPerHour, 0) <= ORDER_LIMITS.pro.find((w) => w.label === 'an hour').max);
   assert.ok(members.reduce((x, s) => x + s.budget.dailyLossUsd, 0) <= PORTFOLIO.budget.dailyLossUsd);
   assert.equal(byId('pfa').budget.maxLots + byId('pfb').budget.maxLots, PORTFOLIO.budget.maxLots);
   const env = { SLOT_FSQ: 'on', SLOT_PFA: 'on', SLOT_PFB: 'on', SLOT_BAD: 'on' };
@@ -93,15 +94,50 @@ t('self-trade guard: a strategy may not bid at or above another of ours ask', ()
   assert.equal(pf.stats.crossed, 0);
 });
 
-t('shared hourly order budget: a strategy is held once the account has used it, even with its own budget left', () => {
-  const cfg = { ...PORTFOLIO, budget: { ...PORTFOLIO.budget, ordersPerHour: 3 } };
+t('account order limits by profile (PR #140): a Retail account holds a strategy past 3 new orders a second, even with its own budget left', () => {
+  const cfg = { ...PORTFOLIO, profile: 'retail' };
   const { mk, pf, runners: [a, b], step } = setup([[byId('pfa'), fixedSpread], [byId('pfb'), fixedSpread]], cfg);
-  step(1000);   // pfa places 2, pfb wants 2 -> 4 > 3: held
+  step(1000);   // pfa places 2, pfb wants 2 -> 4 > 3 in a second: held
   assert.equal(a.oms.counts.placed, 2); assert.equal(b.oms.counts.placed, 0);
-  assert.equal(b.last.held, true); assert.equal(b.last.by, 'account');
-  assert.ok(pf.stats.rateHeld >= 1 && pf.stats.maxOrdersHour <= 3);
-  mk.fair = 60_100; step(2000);   // pfa wants to move: also held now (the pull of a closed gate still allowed)
+  assert.equal(b.last.held, true); assert.equal(b.last.by, 'account'); assert.equal(b.last.window, 'a second');
+  assert.ok(pf.stats.rateHeld >= 1);
+  mk.fair = 60_100; step(1500);   // pfa wants to move in the same second: held too
   assert.equal(a.oms.counts.placed, 2);
+  step(2100);                      // a new second: room again
+  assert.ok(a.oms.counts.placed + b.oms.counts.placed > 2);
+  const txt = describePortfolio(pf.status(2100, 60_100));
+  assert.match(txt, /Retail profile: Paradex's limits, counted by us\): 3 a second, 30 a minute, 500 an hour, 2,000 a day/);
+  assert.match(txt, /held by its order limits \(a second \d+/);
+});
+
+t('order budget (PR #140): rolling windows; Pro = our cap only; cancels never counted', () => {
+  const r = new OrderBudget('retail');
+  for (let i = 0; i < 3; i++) r.add(1000);
+  assert.equal(r.full(1500, 1), 'a second');
+  assert.equal(r.full(2001, 1), null);
+  for (let k = 0; k < 9; k++) for (let i = 0; i < 3; i++) r.add(2001 + k * 1001);   // 30 in ~10 s
+  assert.equal(r.full(12_000, 1), 'a minute');
+  assert.equal(r.full(61_000, 1), null, 'the first 3 left the minute');
+  const day = new OrderBudget('retail');
+  for (let h = 0; h < 4; h++) for (let i = 0; i < 500; i++) day.add(h * 3_600_000 + i * 2_100);
+  assert.equal(day.full(4 * 3_600_000 + 1, 1), 'a day', '2,000 in a rolling day');
+  assert.equal(day.full(86_400_000 + 1_000, 1), null);
+  const pro = new OrderBudget('pro');
+  for (let i = 0; i < 600; i++) pro.add(i * 1_000);
+  assert.equal(pro.full(600_000, 1), null, 'Pro: 600 in 10 min is fine (Retail would stop at 500 an hour)');
+  assert.equal(new OrderBudget('nonsense').profile, 'pro');
+});
+
+t('a solo slot on a Retail profile gets Paradex\'s Retail order limits too (PR #140)', () => {
+  const mk = fakeMarket(), flood = { name: 'flood', defaults: {}, init: () => ({ k: 0 }), want: (ctx, c, st) => { st.k++; return { orders: [{ side: 'BUY', price: 59_900 - st.k, size: ctx.budget.lot }] }; } };
+  const r = new StrategyRunner({ ...byId('fsq'), profile: 'retail' }, { strategy: flood, market: mk.view, oms: new PaperOms({ idPrefix: 'fsq' }) });
+  for (let tt = 1000; tt < 2000; tt += 100) r.tick(tt);
+  assert.equal(r.oms.counts.placed, 3, '3 a second');
+  assert.equal(r.last.by, 'profile'); assert.equal(r.last.window, 'a second');
+  assert.equal(r.status(2000).profile, 'retail');
+  const p = new StrategyRunner(byId('fsq'), { strategy: flood, market: mk.view, oms: new PaperOms({ idPrefix: 'fsq' }) });
+  for (let tt = 1000; tt < 2000; tt += 100) p.tick(tt);
+  assert.equal(p.oms.counts.placed, 10, 'Pro: every step');
 });
 
 t('account daily loss: past it, every strategy of the account pulls its orders for the rest of the day', () => {
