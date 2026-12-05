@@ -2,6 +2,7 @@
 // Moved out of worker.js unchanged (PR #118, no behaviour change).
 import { DurableObject } from 'cloudflare:workers';
 import { BASES } from './paradex-client.js';
+import { specFromEnv, SPEC_REFRESH_MS } from './market-spec.js';
 import { warmPedersen } from './paradex-sign.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8 } from './paradex-client.js';
@@ -169,6 +170,10 @@ export class Engine extends DurableObject {
     // PR #118: the paper books come from one table (books.js): Pro only, Pro + RPI, No hanging exit, Pro + RPI no
     // hanging exit. Each is the same quoting with a few settings changed, on its own paper order book.
     this._makers = {};
+    // PR #145: one market spec (tick, size step, minimum order value) for every paper order of this engine
+    // (market-spec.js). Starts from QUOTE_TICK; refreshSpec() reads Paradex's own at start and once an hour. When
+    // Paradex changes its tick, the books follow it at once (their cfg.tick), the slots read it on every step.
+    const spec = this._spec = specFromEnv(env);
     if (quoteConfig(env).mode === 'shadow') {
       for (const b of runningBooks(env)) {
         const c = quoteConfig({ ...env, ...b.env });
@@ -179,6 +184,7 @@ export class Engine extends DurableObject {
         if (b.id === 'pro') attachMaker(this._h1, maker); else attachMaker(this._h1, maker, this._h1.addBook(b.id));
         maker.oms.records = paperLedgerHooks(this._h1.ledger(b.id));   // PR #122: its exchange-style records
         this._makers[b.id] = maker;
+        spec.listeners.add((sp) => { maker.cfg.tick = sp.tick; });
       }
     }
     // PR #130: the strategy slots of the portfolio design (slots.js), PAPER ONLY: each its own paper order book (no
@@ -194,12 +200,34 @@ export class Engine extends DurableObject {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
       const pf = s.account === 'portfolio' ? this._portfolio : null;
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf });
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec });
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
     }
     return this._h1;
+  }
+
+  // PR #145: read Paradex's market settings (GET /v1/markets, public: no key, no account) into the engine's spec.
+  // A failed read keeps the values in force; it is tried again at the next minute's alarm.
+  async refreshSpec(fetchFn = fetch) {
+    const sp = this._spec;
+    if (!sp || this._specReading) return null;
+    this._specReading = true;
+    try {
+      const base = BASES[this.env.PARADEX_ENV || 'prod'] || BASES.prod;
+      const r = await fetchFn(`${base}/markets?market=${encodeURIComponent(sp.market)}`, { headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const m = (j?.results || []).find((x) => x.symbol === sp.market) || j?.results?.[0];
+      const before = { tick: sp.tick, step: sp.step };
+      const changed = sp.update(m);
+      console.log(JSON.stringify({ event: 'spec.read', market: sp.market, tick: sp.tick, step: sp.step, minNotional: sp.minNotional, changed, before }));
+      return sp;
+    } catch (e) {
+      console.log(JSON.stringify({ event: 'spec.read_failed', error: String(e.message || e) }));
+      return null;
+    } finally { this._specReading = false; }
   }
 
   // PR #103: when each running paper book started (its first saved row) and the youngest of them ("same start").
@@ -619,6 +647,8 @@ export class Engine extends DurableObject {
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
+    // PR #145: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
+    if (this._spec && !this._specReading && (this._spec.readAt == null || Date.now() - this._spec.readAt >= SPEC_REFRESH_MS)) this.refreshSpec();
     // Dashboard (PR #63): minutes saved before it get their one-row summary, 20 minutes of history per call.
     if (this._h1) {
       try { await backfillSummaries(this.ctx.storage, { snapPrefix: H1_SNAP_PREFIX, keepMs: h1Config(this.env).keepMs }); }

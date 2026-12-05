@@ -62,7 +62,7 @@ QUOTE_FAIR = "reference"         # centre of the quotes: "reference" = Binance p
                                  # plus Paradex's own premium, smoothed ~1 min; or "api-vamp" / "retail-vamp". Not decided yet.
 QUOTE_LEVELS = "5"               # price levels per side
 QUOTE_LOT = "0.0002"             # one paper order (~$18; Paradex minimum $10). With MAX_POSITION 0.002: at most 10 per side
-QUOTE_TICK = "0.1"               # Paradex BTC-USD-PERP price tick (check with /check)
+QUOTE_TICK = "0.1"               # starting price tick only: from PR #145 the engine reads Paradex's own tick, size step and minimum order (market-spec.js) at start and hourly
 QUOTE_MIN_HALF_BPS = "3"         # nearest level at least 3 bp from the centre...
 QUOTE_VOL_MULT = "1"             # ...or 1x the expected 1-second move...
 QUOTE_SPREAD_MULT = "0.25"       # ...or 1/4 of Paradex's API spread, whichever is widest

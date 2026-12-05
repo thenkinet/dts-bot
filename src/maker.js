@@ -25,6 +25,7 @@ import { quoteRow, fillRow, orderRow, markRow, ACT_COLS, LIVE_HORIZONS_S } from 
 import { MarkoutBook } from './markout.js';
 import { InternalOmega } from './internal-omega.js';
 import { marketSnapshot } from './market-view.js';
+import { onTick } from './market-spec.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -233,7 +234,7 @@ export class Maker {
     const half = this.last?.width?.halfBps ?? this.cfg.minHalfBps;
     const e = (2 * half + this.cfg.hangEdgeBps) / 10_000, tick = this.cfg.tick;
     const raw = side === 'SELL' ? f.price * (1 + e) : f.price * (1 - e);
-    const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
+    const price = onTick(raw, tick, side);   // PR #145: the one rounding rule
     this.oms.place({ side, price, size: f.size, role: 'hang', meta: { entry: f.price, at: f.at, startBps: 2 * half + this.cfg.hangEdgeBps } }, f.at);
     this.stats.hangs++;
   }
@@ -293,7 +294,7 @@ export class Maker {
     // used to put it past QUOTE_HANG_MAX_BPS, where it was cancelled at the next tick)
     const half = Math.min(w.side?.[side] ?? w.halfBps, cfg.martiStepBps) / 10_000, tick = cfg.tick;
     const raw = side === 'BUY' ? px * (1 - half) : px * (1 + half);
-    const price = Number((side === 'BUY' ? Math.floor(raw / tick + 1e-9) * tick : Math.ceil(raw / tick - 1e-9) * tick).toFixed(6));
+    const price = onTick(raw, tick, side);   // PR #145: the one rounding rule
     this.oms.place({ side, price, size, role: 'avg', meta: { entry: e.px, at: t } }, t);
     this.stats.martiPlaced++;
     if (byTime) this.stats.martiByTime = (this.stats.martiByTime || 0) + 1;
@@ -309,7 +310,7 @@ export class Maker {
     for (const o of this.oms.resting()) if (o.role === 'hang') this.oms.cancel(o.id, t);
     const side = pos > 0 ? 'SELL' : 'BUY', edge = this.cfg.martiEdgeBps / 10_000, tick = this.cfg.tick;
     const raw = side === 'SELL' ? e.px * (1 + edge) : e.px * (1 - edge);
-    const price = Number((side === 'SELL' ? Math.ceil(raw / tick - 1e-9) * tick : Math.floor(raw / tick + 1e-9) * tick).toFixed(6));
+    const price = onTick(raw, tick, side);   // PR #145: the one rounding rule
     // Exits whose cancel has not landed can still fill: the new exit leaves room for them (no flip past flat).
     const pending = (this.oms.inflight?.(t) || []).filter((o) => o.side === side && o.role === 'hang').reduce((a, o) => a + o.remaining, 0);
     const size = Math.round((Math.abs(pos) - pending) * 1e8) / 1e8;
@@ -403,7 +404,7 @@ export class Maker {
     const lr = meta.avgExit || meta.entry === this.entry.px ? this.lastResort(t) : 0;
     if (lr > 0) p = side === 'SELL' ? Math.min(p, meta.entry * (1 - lr / 10_000)) : Math.max(p, meta.entry * (1 + lr / 10_000));
     p = side === 'SELL' ? Math.max(p, px * (1 + floor)) : Math.min(p, px * (1 - floor));
-    return Number((side === 'SELL' ? Math.ceil(p / tick - 1e-9) * tick : Math.floor(p / tick + 1e-9) * tick).toFixed(6));
+    return onTick(p, tick, side);   // PR #145: the one rounding rule
   }
 
   pullAll(t, why) {

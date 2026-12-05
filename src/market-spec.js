@@ -1,0 +1,72 @@
+// market-spec.js (PR #145, quantpylib review item 2): ONE rounding rule for every paper order, from Paradex's own
+// market settings. Like quantpylib's OMS (orders rounded to the market's specs in one place), and the rule the live
+// order manager will use too.
+//
+// Before this PR the paper code rounded prices in several places (quoter.js, maker.js, each strategy, runner.js,
+// portfolio.js), each assuming a 0.1 USD tick. The live code (executor.js, commands.js) read Paradex's market spec.
+// Now:
+//   price(p, side)   onto the tick: a bid rounds DOWN, an ask rounds UP (never a worse price than asked for)
+//   size(q)          onto the size step, rounded down
+//   check(o)         why an order would be refused (off the tick, not on the size step, under the minimum value), or null
+// The tick, size step and minimum value come from GET /v1/markets (public, no key): the engine reads it at start and
+// then once an hour (engine.js refreshSpec), and the hourly rules watch (paradex-watch.js, PR #141) warns when Paradex
+// changes it. Until the first read, and in replays and tests, the starting values below are used.
+// Read-only: arithmetic only, no network here, no order.
+
+export const DEFAULT_SPEC = { market: 'BTC-USD-PERP', tick: 0.1, step: 0.00001, minNotional: null };
+export const SPEC_REFRESH_MS = 3_600_000;
+
+const DEC = new Map();   // tick -> digits kept (cached: this runs on the quoting path)
+const digits = (tick) => {
+  let d = DEC.get(tick);
+  if (d == null) { const s = String(tick), i = s.indexOf('.'); d = Math.max(6, i < 0 ? 0 : s.length - i - 1); DEC.set(tick, d); }
+  return d;
+};
+
+// A price on a tick grid: BUY rounds down, SELL rounds up (any other side: nearest). The 1e-9 margin keeps a price
+// already on the grid where it is despite float noise; toFixed removes the noise from the result.
+export function onTick(p, tick, side) {
+  const n = side === 'BUY' ? Math.floor(p / tick + 1e-9) : side === 'SELL' ? Math.ceil(p / tick - 1e-9) : Math.round(p / tick);
+  return Number((n * tick).toFixed(digits(tick)));
+}
+
+export class MarketSpec {
+  constructor({ market = DEFAULT_SPEC.market, tick = DEFAULT_SPEC.tick, step = DEFAULT_SPEC.step, minNotional = DEFAULT_SPEC.minNotional } = {}) {
+    Object.assign(this, { market, tick, step, minNotional });
+    this.source = 'default';      // 'default' until Paradex's own settings were read ('paradex')
+    this.readAt = null;
+    this.listeners = new Set();   // called with the spec after Paradex changed the tick or the size step
+  }
+
+  price(p, side) { return onTick(p, this.tick, side); }
+  size(q) { return onTick(q, this.step, 'BUY'); }
+
+  // Why Paradex would refuse this limit order, or null. { price, size }
+  check({ price, size }) {
+    if (!(price > 0) || Math.abs(this.price(price) - price) > this.tick * 1e-6) return `price ${price} is not on the ${this.tick} tick`;
+    if (!(size > 0) || Math.abs(this.size(size) - size) > this.step * 1e-6) return `size ${size} is not on the ${this.step} step`;
+    if (this.minNotional > 0 && price * size < this.minNotional - 1e-9) return `value ${(price * size).toFixed(2)} USD is under Paradex's minimum of ${this.minNotional} USD`;
+    return null;
+  }
+
+  // Paradex's market object (GET /v1/markets results[i]). Returns true when the tick or the size step changed.
+  update(m, at = Date.now()) {
+    const tick = Number(m?.price_tick_size), step = Number(m?.order_size_increment), min = Number(m?.min_notional);
+    if (!(tick > 0) || !(step > 0)) throw new Error('no tick size or size step in Paradex\'s answer');
+    const changed = tick !== this.tick || step !== this.step;
+    Object.assign(this, { tick, step, minNotional: min > 0 ? min : null, source: 'paradex', readAt: at });
+    if (m.symbol) this.market = m.symbol;
+    if (changed) for (const fn of this.listeners) { try { fn(this); } catch { /* a listener never breaks the update */ } }
+    return changed;
+  }
+
+  describe() {
+    return `${this.market}: tick ${this.tick} USD, size step ${this.step} BTC, minimum order ${this.minNotional ?? '?'} USD (${this.source === 'paradex' ? `Paradex's settings, read ${new Date(this.readAt).toISOString().slice(11, 16)} UTC` : 'starting values, not read from Paradex yet'})`;
+  }
+}
+
+// The spec from settings: QUOTE_TICK (wrangler.toml) is only the starting tick, before Paradex's own is read.
+export function specFromEnv(env = {}) {
+  const tick = Number(env.QUOTE_TICK);
+  return new MarketSpec({ market: env.MARKET || DEFAULT_SPEC.market, tick: tick > 0 ? tick : DEFAULT_SPEC.tick });
+}

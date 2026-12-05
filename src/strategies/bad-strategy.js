@@ -38,7 +38,8 @@ export const badStrategy = {
       // The fixed-spread quoters rest 5-10 bp from fair: 12 bp through fair is past them.
       case 'cross-others': return { note, orders: (Math.floor(ctx.t / 1000) % 2 ? [{ side: 'BUY', price: px(12), size: lot }] : [{ side: 'SELL', price: px(-12), size: lot }]) };
       case 'flood': { const k = (st.steps % 5) + 1; return { note, orders: [{ side: 'BUY', price: px(-k), size: lot }, { side: 'SELL', price: px(k), size: lot }] }; }
-      case 'through-book': return { note, orders: m.apiAsk > 0 ? [{ side: 'BUY', price: m.apiAsk, size: lot }] : [] };
+      // One tick past Paradex's best ask: still through the book once the runner rounds the bid down (PR #145).
+      case 'through-book': return { note, orders: m.apiAsk > 0 ? [{ side: 'BUY', price: m.apiAsk + (ctx.spec?.tick ?? cfg.tick), size: lot }] : [] };
       case 'one-way': return { note, orders: m.apiBid > 0 ? [{ side: 'BUY', price: m.apiBid, size: lot }] : [] };
       default: return { note, orders: [] };
     }
