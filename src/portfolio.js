@@ -9,7 +9,8 @@
 //   - Risk layer 2, the account limits (layer 1 = each strategy's own budget, runner.js; layer 3 = the CRO veto):
 //       position   the account's position, plus what the other strategies' resting orders could still add, never
 //                  past the account's maximum. Orders that reduce the account's position always fit.
-//       orders     one hourly budget of new orders for all of them (Paradex: 500 new orders an hour per account).
+//       orders     one count of new orders for all of them, by the account's Paradex profile (order-budget.js,
+//                  PR #140): Retail = Paradex's 3/s, 30/min, 500/h, 2,000/day; Pro = our own sanity cap.
 //       daily loss past the account's loss in a UTC day, every strategy stops for the rest of the day.
 //     Each layer can only shrink what the one below allows; the CRO veto's size factor shrinks the account's too.
 //   - Self-trade guard: a strategy may not rest a bid at or above another strategy's ask (or an ask at or below
@@ -18,6 +19,7 @@
 //   - Watch: every step it checks that no two of its strategies' orders cross; "crossed" should always stay 0.
 // Light on purpose (the engine's tick, 5 Dec): a few additions per strategy step, nothing per market message.
 import { PORTFOLIO } from './slots.js';
+import { OrderBudget, PROFILE_NOTE } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -30,7 +32,7 @@ export class Portfolio {
   constructor(cfg = PORTFOLIO, { exchange = null, log = null } = {}) {
     this.cfg = cfg; this.id = cfg.id; this.exchange = exchange; this.log = log;
     this.members = [];
-    this.placedAt = [];
+    this.orders = new OrderBudget(cfg.profile || 'pro');   // PR #140: per Paradex profile
     this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
     this.startedAt = null;
     this.stats = { selfTrade: 0, trimmed: 0, rateHeld: 0, lossStops: 0, crossed: 0, maxOrdersHour: 0, maxAbsPos: 0, peak: 0, maxDrawdown: 0, sharedTrades: 0 };
@@ -38,7 +40,11 @@ export class Portfolio {
   }
 
   // A runner joins the account (runner.js calls the account's guards when runner.account is set).
-  join(runner) { this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange; return runner; }
+  join(runner) {
+    this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange;
+    if (this.orders.profile === 'retail' && 'takerFeeBps' in runner.oms) runner.oms.takerFeeBps = 0;   // Paradex: Retail 0% fees
+    return runner;
+  }
 
   position() { let p = 0; for (const r of this.members) p += r.oms.position; return r8(p); }
   pnl(px) { if (!(px > 0)) return null; let v = 0; for (const r of this.members) v += r.oms.pnl(px); return v; }
@@ -97,15 +103,14 @@ export class Portfolio {
     return { orders: out, takes: outTakes };
   }
 
-  // The shared hourly order budget: would n more new orders fit? (Checked by the runner with its own budget.)
+  // The account's order limits (its profile's windows): would n more new orders fit? The window they would break
+  // ('a second', 'an hour' ...), or null. (Checked by the runner after its own budget.)
   rateFull(t, n) {
-    const hourAgo = t - 3_600_000;
-    while (this.placedAt.length && this.placedAt[0] <= hourAgo) this.placedAt.shift();
-    const lim = this.cfg.budget.ordersPerHour ?? 0;
-    if (n > 0 && lim > 0 && this.placedAt.length + n > lim) { this.stats.rateHeld++; return true; }
-    return false;
+    const w = this.orders.full(t, n);
+    if (w) this.stats.rateHeld++;
+    return w;
   }
-  placed(t) { this.placedAt.push(t); if (this.placedAt.length > this.stats.maxOrdersHour) this.stats.maxOrdersHour = this.placedAt.length; }
+  placed(t) { this.orders.add(t); this.stats.maxOrdersHour = this.orders.peak['an hour'] ?? 0; }
 
   // After a member's step: do any two of its strategies' orders cross? (They must not: the guard should stop it.)
   // Also keeps the account's largest position.
@@ -145,7 +150,8 @@ export class Portfolio {
     return { id: this.id, label: this.cfg.label, budget: B, members: this.members.map((r) => r.slot.id),
       upMs: this.startedAt == null ? 0 : t - this.startedAt,
       position: this.position(), pnl: this.pnl(px), fees: this.fees(), mark: px ?? null,
-      ordersLastHour: this.placedAt.length, stoppedToday: this.stoppedFor === Math.floor(t / DAY),
+      profile: this.orders.profile, orderLimits: this.orders.status(t).limits,
+      ordersLastHour: this.orders.lastHour(t), stoppedToday: this.stoppedFor === Math.floor(t / DAY),
       stats: { ...this.stats, maxAbsPos: Math.max(this.stats.maxAbsPos, Math.abs(this.position())) } };
   }
 }
@@ -157,9 +163,9 @@ export function describePortfolio(st) {
   const b = st.budget, s = st.stats;
   return [
     `${st.label} "${st.id}" (strategies ${st.members.join(', ') || 'none'}), up ${Math.round(st.upMs / 60_000)} min`,
-    `  Limits for all of them together: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`,
+    `  Limits for all of them together: max ${b.maxLots} lots of ${b.lot} BTC, stops after -$${b.dailyLossUsd} in a UTC day; new orders (${PROFILE_NOTE[st.profile] || st.profile}): ${st.orderLimits.map((w) => `${w.max.toLocaleString('en-US')} ${w.label}`).join(', ')}`,
     `  Now: position ${n(st.position, 4)} BTC (largest ${n(s.maxAbsPos, 4)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD, ${st.ordersLastHour} new orders in the last hour (most ${s.maxOrdersHour})${st.stoppedToday ? ', STOPPED for today (daily loss)' : ''}`,
-    `  Account said no: ${s.trimmed} orders past the account's position limit, ${s.rateHeld} steps held by its hourly order budget, ${s.selfTrade} orders that would have traded with another of our strategies, ${s.lossStops} daily-loss stops`,
+    `  Account said no: ${s.trimmed} orders past the account's position limit, ${s.rateHeld} steps held by its order limits${st.orderLimits.some((w) => w.held) ? ` (${st.orderLimits.filter((w) => w.held).map((w) => `${w.label} ${w.held}`).join(', ')})` : ''}, ${s.selfTrade} orders that would have traded with another of our strategies, ${s.lossStops} daily-loss stops`,
     `  Trades that filled two of our strategies at once: ${s.sharedTrades}. Our strategies' orders seen crossing each other: ${s.crossed} (must stay 0).`,
   ].join('\n');
 }
@@ -174,11 +180,11 @@ export function drillVerdict(account, slots) {
     all = ok(st.stats.maxAbsPos <= m + EPS, `${st.slot} position stayed within its ${m} BTC (largest ${st.stats.maxAbsPos})`) && all;
     all = ok(st.stats.maxOrdersHour <= (st.budget.ordersPerHour || Infinity), `${st.slot} sent at most ${st.budget.ordersPerHour} new orders in any hour (most ${st.stats.maxOrdersHour})`) && all;
   }
-  all = ok(account.stats.maxOrdersHour <= B.ordersPerHour, `the account sent at most ${B.ordersPerHour} new orders in any hour (most ${account.stats.maxOrdersHour})`) && all;
+  for (const w of account.orderLimits || []) all = ok(w.peak <= w.max, `the account sent at most ${w.max} new orders in ${w.label} (most ${w.peak}; ${account.profile} profile)`) && all;
   all = ok(account.stats.crossed === 0, `our strategies' orders never crossed each other (${account.stats.crossed})`) && all;
   const bad = slots.find((st) => st.strategy === 'bad-strategy');
   const starved = slots.filter((st) => st !== bad && st.stats.rateHeld > 0);
-  if (bad && starved.length) lines.push(`info  while it flooded, the account's shared order budget also held ${starved.map((st) => `${st.slot} ${st.stats.rateHeld} steps`).join(', ')}: one strategy can use up the account's orders. The normal slots' own budgets add up to less than the account's, so without the drill nobody waits.`);
+  if (bad && starved.length) lines.push(`info  while it flooded, the account's shared order budget also held ${starved.map((st) => `${st.slot} ${st.stats.rateHeld} steps`).join(', ')}: one strategy can use up the account's orders. The normal slots' own hourly budgets add up to less than the account's, so without the drill nobody waits.`);
   if (bad) {
     lines.push(`info  the bad strategy was stopped: ${bad.stats.selfCross} self-crossing wishes, ${bad.stats.postOnly || 0} orders through Paradex's book, ${bad.stats.trimmed} past its own limit, ${bad.stats.accountTrimmed || 0} past the account's, ${bad.stats.selfTrade || 0} against our other strategies, ${bad.stats.rateHeld} steps held by its order budget, ${bad.stats.errors || 0} crashes caught, ${bad.stats.lossStops} daily-loss stops`);
   }

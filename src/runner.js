@@ -20,6 +20,7 @@
 // A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
 import { contractParams, applyVeto } from './quoter.js';
 import { describePortfolio } from './portfolio.js';
+import { OrderBudget } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -37,6 +38,11 @@ export class StrategyRunner {
     this.state = strategy.init ? strategy.init(this.cfg) : {};
     this.lastAt = null;
     this.placedAt = [];            // send times of the last hour's new orders (the order-rate budget)
+    // PR #140: a solo slot's own paper account also has its Paradex profile's order limits (order-budget.js); a
+    // portfolio slot uses its account's instead.
+    this.venue = new OrderBudget(slot.profile || 'pro');
+    // Paradex fees by profile (fee docs read 30 Nov): Pro taker 4.5 bp base (paper-oms default), Retail 0.
+    if (this.venue.profile === 'retail' && 'takerFeeBps' in oms) oms.takerFeeBps = 0;
     this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
     this.last = null;
     this.startedAt = null;
@@ -181,13 +187,15 @@ export class StrategyRunner {
       return { placed: 0, cancelled: 0, kept: rest.length, held: true };
     }
     // Build step 3: the shared account's hourly budget too (all its strategies together).
-    if (!force && this.account?.rateFull(t, nNew)) {
+    const w = force ? null : this.account ? this.account.rateFull(t, nNew) : this.venue.full(t, nNew);
+    if (w) {
       this.stats.rateHeld++;
-      return { placed: 0, cancelled: 0, kept: rest.length, held: true, by: 'account' };
+      return { placed: 0, cancelled: 0, kept: rest.length, held: true, by: this.account ? 'account' : 'profile', window: w };
     }
     for (const o of toCancel) this.oms.cancel(o.id, t, why);
-    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); this.account?.placed(t); }
-    for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); this.placedAt.push(t); this.account?.placed(t); }
+    const sent = (tt) => { this.placedAt.push(tt); if (this.account) this.account.placed(tt); else this.venue.add(tt); };
+    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); sent(t); }
+    for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); sent(t); }
     if (this.placedAt.length > this.stats.maxOrdersHour) this.stats.maxOrdersHour = this.placedAt.length;
     this.stats.kept += used.size;
     return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size, ...(takes.length ? { took: takes.length } : {}) };
@@ -197,7 +205,7 @@ export class StrategyRunner {
     const m = this.market.snapshot(t), px = this.markPx(m);
     const c = this.oms.counts;
     return {
-      slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
+      slot: this.slot.id, profile: this.account ? this.account.orders.profile : this.venue.profile, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
       upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
       counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0,
@@ -233,12 +241,12 @@ export function describeStrategies(list, account = null) {
     lines.push('', `${st.slot}: ${st.label} (${st.account} paper account), up ${Math.round(st.upMs / 60_000)} min`);
     if (!L) lines.push('  No step yet.');
     else if (!L.trading) lines.push(`  Now: NOT trading (${L.reasons.join('; ')})`);
-    else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ` (held: ${L.by === 'account' ? "the account's" : 'its'} hourly order budget used up, old quotes kept)` : ''}`);
+    else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ` (held: ${L.by === 'account' ? `the account's order limit (${L.window})` : L.by === 'profile' ? `its Paradex profile's order limit (${L.window})` : 'its hourly order budget'} used up, old quotes kept)` : ''}`);
     if (!st.resting.length) lines.push('  Resting: nothing');
     for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${o.remaining}${st.mark ? `  ${n(((o.price - st.mark) / st.mark) * 10_000, 1)} bp from fair` : ''}`);
     lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants`);
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
-    lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`);
+    lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day (${st.profile} profile)`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
     if (st.counts.takes) lines.push(`  Taker orders: ${st.counts.takes} sent, ${st.counts.takesFilled} filled, ${st.counts.takesMissed} found no price within their limit; $${n(st.counts.takerVolume, 0)} taken`);
     lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.postOnly || 0} orders through Paradex's book, ${s.lossStops} daily-loss stops`);

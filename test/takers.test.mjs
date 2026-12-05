@@ -56,6 +56,16 @@ t('a taker order fills at Paradex\'s best price after the 14 ms delay, with the 
   assert.equal(rec.open.length, 0);
 });
 
+t('Retail profile: taker orders pay 0 (Paradex: Retail 0%), Pro 4.5 bp (PR #140)', () => {
+  const r = setup(take('BUY', LOT), { ...byId('tkr'), profile: 'retail' });
+  r.r.tick(1000); r.r.tick(1100);
+  assert.equal(r.oms.position, LOT); assert.equal(r.oms.fees, 0);
+  const pf = new Portfolio({ ...PORTFOLIO, profile: 'retail' }), mk = fakeMarket();
+  const k = new StrategyRunner({ ...byId('tkr'), account: 'portfolio' }, { strategy: take('BUY', LOT), market: mk.view, oms: new PaperOms({ idPrefix: 'tkr' }), account: pf });
+  assert.equal(k.oms.takerFeeBps, 0);
+  assert.equal(setup(take('BUY', LOT)).oms.takerFeeBps, 4.5);
+});
+
 t('IOC: past its price limit nothing fills, and the order is gone', () => {
   const { mk, oms, r, ledger } = setup(take('BUY', LOT, 5));
   r.tick(1000);
