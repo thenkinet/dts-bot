@@ -169,7 +169,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <p>One timeframe and one window for all tabs: 100ms shows the last 15 min, 1s the last hour, 1m the last 12 h, 15m and 1H the last 7 days; ◀ ▶ move the window. 100ms and 1s bars come from the 100 ms recording (live, the newest bars come from the 4-a-second push, so on 100ms about every second or third bar appears until you reopen or move the window). Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
     <p><b>DTS app</b> (PR #109): this dashboard also opens from a DTS icon on your iPhone home screen, without Telegram. Set it up once: send <b>/app</b> to the bot, open the link in Safari, tap <b>Set up with Face ID</b> (a passkey saved in Apple Passwords), then Share → Add to Home Screen. Signed in for 30 days; the bot's commands, alerts, the inbox and passkeys are on the <b>Commands</b> tab (top right, in the DTS app only). Telegram keeps working as before.</p>
     <p><b>Same start</b> (on by default): every book is counted from when the youngest book started, so switching books compares the same time. The line under the timeframes starts there. Off = each book from its own start.</p>
-    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>Daily profit</b>: the PnL per 24 h, averaged over the window (shown once the window holds about 1 h, so not on 100ms). <b>Volume</b>: the total paper volume in the window, in $ (every fill, both sides); the × beside it = the volume per 24 h divided by the margin, where margin = MAX_POSITION × the BTC price (the most the bot can hold, about $88): 46× = a day's volume is 46 times the margin. Indicative only: paper fills assume any trade through our price would have hit us. Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
+    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>Margin</b> = the most the paper book had committed in the window: its largest position × the BTC price. <b>Daily profit</b>: the PnL per 24 h, averaged over the window, in $ and in % of the margin. <b>Daily volume</b>: the paper volume per 24 h (every fill, both sides), in $ and × the margin (46× = a day's volume is 46 times the margin). Both need about 1 h of window, so not on 100ms. Indicative only: paper fills assume any trade through our price would have hit us. Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>The line under the timeframes</b>: the window (UTC+1), live or not, the bot paused or running, and only when something is wrong: paper quoting blocked, a stale price feed, Paradex not ok.</p>
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
@@ -447,16 +447,17 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var Tt = P && P.totals, fee = Tt ? Tt.fees : null, gross = Tt && Tt.pnl != null && fee != null ? Tt.pnl + fee : null;
     var share = gross > 0 && fee >= 0 ? n(100 * fee / gross, 0) + '% · ' : '';   // short enough for a phone tile
     k('Fees' + (share ? ' · % of gross' : ''), fee == null ? '–' : share + (fee < 0 ? '+' : '') + '$' + n(Math.abs(fee), 2), fee > 0 ? 'bad' : fee < 0 ? 'ok' : '');
-    // PR #153 (Thierry): Daily profit = the PnL per 24 h, averaged over the window (needs 1 h or more), instead of APR.
-    k('Daily profit', perDay == null ? '–' : sgn(perDay) + ' $', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
+    // PR #154 (Thierry): Daily profit = the PnL per 24 h, averaged over the window (needs about 1 h), in $ and in % of the
+    // margin, where margin = the most the paper book had committed in the window (max |position| × price, risk.marginMax).
+    var mg = P && P.risk && P.risk.marginMax > 0 ? P.risk.marginMax : null;
+    var pc = function (x) { return x == null || !mg ? '' : ' <small>' + sgn(100 * x / mg, 1) + '%</small>'; };
+    k('Daily profit', perDay == null ? '–' : sgn(perDay) + ' $' + pc(perDay), perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
     var lev = P && P.risk ? P.risk.leverage.max : null;
     k('Max leverage', lev == null ? '–' : n(lev, 2) + '×');
     // PR #96 (Thierry): the total volume traded in the window (paper, the book picked), instead of the position
-    var vol = Tt ? Tt.volume : null;
-    // PR #153 (Thierry): and the daily multiplier = the volume per 24 h ÷ the margin (MAX_POSITION × price, the old APR's
-    // capital). E.g. 46× = a day's volume is 46 times the margin.
-    var mult = vol != null && cap && days >= 50 / 1440 ? vol / days / cap : null;
-    k('Volume · daily ×', vol == null ? '–' : '$' + Math.round(vol).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (mult == null ? '' : ' <small>' + n(mult, mult < 10 ? 1 : 0) + '×</small>'));
+    // PR #154 (Thierry): Daily volume = the paper volume per 24 h over the window, in $ and × the same margin.
+    var vol = Tt ? Tt.volume : null, dv = vol != null && days >= 50 / 1440 ? vol / days : null;
+    k('Daily volume', dv == null ? '–' : '$' + Math.round(dv).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (mg ? ' <small>' + n(dv / mg, dv / mg < 10 ? 1 : 0) + '×</small>' : ''));
     $('kpis').innerHTML = out.join('');
     risk();
   }

@@ -669,6 +669,15 @@ async function readRisk({ list, from, to, mins, pnl, cfg }) {
     const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
     levs.push((q * r[3]) / eq);
   }
+  // PR #154 (Thierry): the margin for Daily profit % and the volume × = the most the paper book had committed in the
+  // window: max |position| (inside each minute too) × price, at 1× (paper trading has no leverage of its own).
+  let peakUsd = null;
+  for (const v of mins) {
+    const r = v.row, t = r[0];
+    if (t < from - 60_000 || t > to || r[9] == null || r[3] == null) continue;
+    const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
+    if (q > 0 && (peakUsd == null || q * r[3] > peakUsd)) peakUsd = q * r[3];
+  }
   // paper PnL drawdown per UTC day
   const DAY = 86_400_000, days = new Map();
   for (let i = 0; i < pnl.t.length; i++) {
@@ -689,6 +698,7 @@ async function readRisk({ list, from, to, mins, pnl, cfg }) {
   return {
     cols: ACCT_COLS, start: at(inWin[0] || null), now: at(acct.at(-1) || null),
     leverage: { avg: levs.length ? r2(levs.reduce((a, b) => a + b, 0) / levs.length) : null, max: levs.length ? r2(Math.max(...levs)) : null, minutes: levs.length },
+    marginMax: r2(peakUsd),
     atLimit: { usd: r2(limitUsd), leverage: limitUsd != null && eqNow > 0 ? r2(limitUsd / eqNow) : null },
     daily: { fullDays: full.length, worst: full.length ? r6(Math.max(...full.map((s) => s.dd))) : null, today: today ? r6(today.dd) : null, todayHours: today ? r2((today.last - today.d) / 3_600_000) : null },
   };

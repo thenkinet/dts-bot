@@ -256,7 +256,7 @@ await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/goo
   assert.match(DASHBOARD_HTML, /data-tf="100ms"[\s\S]*data-tf="1s"[\s\S]*data-tf="1m"[\s\S]*data-tf="15m"[\s\S]*data-tf="1h"/);
   assert.doesNotMatch(DASHBOARD_HTML, /data-mtf=|data-win=/);
   for (const tab of ['chart', 'mon', 'tune', 'help']) assert.match(DASHBOARD_HTML, new RegExp(`data-tab="${tab}"`));
-  for (const k of ['Max drawdown', 'Fees', 'Daily profit', 'Volume · daily ×']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
+  for (const k of ['Max drawdown', 'Fees', 'Daily profit', 'Daily volume']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
 });
 
 // ---------- PR #66: tuning views ----------
@@ -340,6 +340,7 @@ await t('risk block (PR #81): account rows, margin at the start, leverage avg/ma
   assert.equal(R.leverage.max, 1, '$100 on $100 equity'); assert.equal(R.leverage.avg, 0.8, '1, 1, 1 on $100, then 0.5, 0.5 on $200');
   assert.deepEqual([R.daily.fullDays, R.daily.worst, R.daily.today], [1, 2, 0.5]);
   assert.deepEqual(R.atLimit, { usd: 200, leverage: 1 });
+  assert.equal(R.marginMax, 100, 'PR #154: the margin = largest paper position × price in the window (0.001 BTC × 100,000)');
   // the live panel: limits in force; no drawdown limit exists -> null ("not set")
   const L = livePanel(null, null, 1, { acct: [1, 200, 4, 2, 196], day: { date: 'x', start: 203 }, maxDailyLoss: '10', maxDrawdown: null });
   assert.deepEqual(L.risk, { account: { at: 1, value: 200, imr: 4, mmr: 2, free: 196 }, maxDailyLoss: 10, maxDrawdown: null, today: { date: 'x', start: 203, loss: 3, breached: false } });
@@ -376,7 +377,7 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
 });
 
 await t('PR #96 tiles: volume traded and fees out of gross, instead of position and per month', () => {
-  assert.match(DASHBOARD_HTML, /k\('Volume · daily ×'/, 'PR #153: with the daily multiplier');
+  assert.match(DASHBOARD_HTML, /k\('Daily volume'/, 'PR #154: daily volume in $ and × margin');
   assert.match(DASHBOARD_HTML, /k\('Daily profit'/, 'PR #153: instead of APR');
   assert.doesNotMatch(DASHBOARD_HTML, /k\('APR/);
   assert.match(DASHBOARD_HTML, /' · % of gross'/);
