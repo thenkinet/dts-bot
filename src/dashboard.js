@@ -331,6 +331,11 @@ export const TF_WINDOW = { '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 
 export const TZ_MS = 3_600_000;   // UTC+1 (Thierry, Malta)
 export const barStart = (t, bar, tzMs = TZ_MS) => Math.floor((t + tzMs) / bar) * bar - tzMs;
 
+// The minute not saved yet, summed up the way readBars and readPerf use it (PR #128: the engine sends only this
+// small row to the desk instead of the minute's 600 rows).
+export const barsLiveSummary = (live) => minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length || live.fills?.length ? { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [] } : null);
+export const perfLiveSummary = (live) => minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [], marks: live.marks || [], act: live.act || null });
+
 export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live = null, book = 'pro', since = null }) {
   const P = bookPrefixes(book);
   const bar = TIMEFRAMES[tf];
@@ -355,7 +360,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
     for (const [k, v] of main) if (!got.has(P.m + k.slice(H1_MIN_PREFIX.length))) mins.push({ row: v.row.map((x, i) => (i >= 7 && i <= 13 ? null : x)), fills: [] });
   }
   if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(P.m, live.minute))) {
-    mins.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, live.qrows?.length || live.fills?.length ? { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [] } : null));
+    mins.push(live.summary ?? barsLiveSummary(live));   // PR #128: summary already made by the engine (desk read)
   }
   mins.sort((a, b) => a.row[0] - b.row[0]);
   const bars = new Map(), fills = [];
@@ -451,8 +456,7 @@ export async function readPerf({ list, from, to, live = null, tzMs = TZ_MS, cfg 
   const got = await list({ prefix: P.m, start: key(P.m, from - (from % 60_000)), end: key(P.m, to + MARK_LAG_MS + 1) });
   const all = [...got.values()];
   if (live && live.minute != null && live.minute >= from - 60_000 && !got.has(key(P.m, live.minute))) {
-    const q = { cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [], marks: live.marks || [], act: live.act || null };
-    all.push(minuteSummary(live.minute, { cols: live.cols, rows: live.rows }, q));
+    all.push(live.summary ?? perfLiveSummary(live));   // PR #128: summary already made by the engine (desk read)
   }
   all.sort((a, b) => a.row[0] - b.row[0]);
   const mins = all.filter((v) => v.row[0] <= to);
@@ -657,4 +661,43 @@ export function livePanel(obs, maker, now = Date.now(), risk = null) {
     };
   }
   return out;
+}
+
+// ---------- PR #128: one entry for every dashboard view, used by the engine and by the desk Worker ----------
+// q: the page's ask { view, tf, from, to, step, book } (strings as in the URL). live: the minute not saved yet (or
+// liveForView's small form). cfg: the paper book's limits (perf). resting: the paper orders resting now (orders).
+// since: "same start" cut, or null. Returns the view's JSON without the side panel (the engine adds it).
+export async function chartData({ list, q = {}, now = Date.now(), live = null, cfg = null, resting = [], since = null }) {
+  const book = parseBook(q.book);
+  const to = Math.min(now, Number(q.to) || now);
+  const from = Number(q.from) || to - 3_600_000;
+  if (q.view === 'orders') return readOrders({ list, from, to, live, resting, now, book, since });
+  if (q.view === 'perf') return readPerf({ list, from, to, live, cfg, book, since });
+  if (q.tf) return readBars({ list, tf: q.tf, to, from: q.from ?? null, live, book, since });
+  return readChart({ list, snapPrefix: SNAP_PREFIX, from, to, stepMs: q.step, live, book, since });
+}
+const SNAP_PREFIX = 'h1s:';   // recorder.js H1_SNAP_PREFIX (a test checks they match)
+
+// The earliest saved minute a view may read (a little early on purpose), and the prefixes it reads: the desk
+// answers only when its copy holds all of them from there.
+export function chartReads(q = {}, now = Date.now()) {
+  const P = bookPrefixes(parseBook(q.book));
+  const to = Math.min(now, Number(q.to) || now);
+  let from = Number(q.from) || to - 3_600_000;
+  if (q.tf && TIMEFRAMES[q.tf]) {
+    from = q.from != null && Number(q.from) > 0 ? Number(q.from) : to - TF_WINDOW[q.tf];
+    from = Math.max(from, to - MAX_SPAN_MS);
+    from = barStart(from, TIMEFRAMES[q.tf]);
+  } else from = Math.max(from, to - (q.view === 'orders' ? ORDERS_MAX_SPAN_MS : MAX_SPAN_MS));
+  return { from: from - (from % 60_000) - 60_000, to, prefixes: [SNAP_PREFIX, P.q, P.m, H1_MIN_PREFIX] };
+}
+
+// What the engine sends with a desk read: the 100 ms rows only where the view draws them (the fine chart, the
+// order view); for candles and the tuning screen one summary row (a few hundred bytes instead of ~100 KB).
+export function liveForView(q = {}, live) {
+  if (!live || live.minute == null) return null;
+  if (q.view === 'perf') return { minute: live.minute, summary: perfLiveSummary(live) };
+  if (q.tf) return { minute: live.minute, summary: barsLiveSummary(live) };
+  if (q.view === 'orders') return { minute: live.minute, orders: live.orders, fills: live.fills };
+  return live;
 }

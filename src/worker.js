@@ -35,6 +35,7 @@ import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
+import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
@@ -55,13 +56,13 @@ export default {
   async fetch(request, env, ctx) {
     captureConsole('worker');
     try {
-      return await this.handle(request, env);
+      return await this.handle(request, env, ctx);
     } finally {
       ctx?.waitUntil?.(shipLogs((rows) => engine(env).fetch('https://engine/log', { method: 'POST', body: JSON.stringify({ rows }) })));
     }
   },
 
-  async handle(request, env) {
+  async handle(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === '/health') {
@@ -240,6 +241,18 @@ export default {
         || (Boolean(env.ADMIN_TOKEN) && await checkTicket(APP_TICKET_KEY(env), ticket, { allowedIds: ['app'] }));   // PR #109: signed in by the app
       if (!okTicket) return new Response('forbidden', { status: 403 });
       const book = parseBook(url.searchParams.get('book'));
+      // PR #128: through the desk Worker's live hub when DESK_DASHBOARD is "on": the page's socket is held there and the
+      // engine sends each frame once. If the hub does not take it, straight to the engine as before.
+      if (deskDashboard(env)) {
+        try {
+          const r = await deskStub(env, 'live').fetch(`https://desk/live?book=${book}`, { headers: { upgrade: 'websocket' } });
+          if (r.status === 101) {
+            const start = engine(env).fetch(`https://engine/live/start?book=${book}`).catch(() => null);
+            if (ctx?.waitUntil) ctx.waitUntil(start); else await start;
+            return r;
+          }
+        } catch { /* the engine below */ }
+      }
       return engine(env).fetch(`https://engine/live${book === 'pro' ? '' : `?book=${book}`}`, { headers: { upgrade: 'websocket' } });
     }
     if (url.pathname === '/app/data') {
@@ -260,7 +273,7 @@ export default {
       if (!who.ok) return Response.json({ error: who.why }, { status: 403, headers: { 'cache-control': 'no-store' } });
       const q = new URLSearchParams();
       for (const k of ['from', 'to', 'step', 'tf', 'view', 'book', 'same']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
-      const [r, ctl] = await Promise.all([engine(env).fetch(`https://engine/chart?${q}`), lite ? null : controlCall(env, '').catch(() => null)]);
+      const [r, ctl] = await Promise.all([dashboardRead(env, q), lite ? null : controlCall(env, '').catch(() => null)]);
       const j = await r.json();
       if (j.live && !lite) j.live.paused = ctl ? Boolean(ctl.halted) : null;
       // PR #66: a 5-minute ticket for the live push (/app/ws), on the full asks.

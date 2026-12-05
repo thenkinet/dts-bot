@@ -9,6 +9,7 @@ import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js'
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { BusyGauge, describeBusy } from './busy.js';
 import { DeskLink, describeDesk } from './desk-link.js';
+import { HubViewer } from './hub-viewer.js';
 import { DepthSizer, describeDepthSize } from './depth-size.js';
 import { Observer, h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
 import { describeFeed, placeLabel } from './reports/feed.js';
@@ -21,7 +22,7 @@ import { PaperOms } from './paper-oms.js';
 import { runDataJob, minuteReader, jobSettings, deskCovers, JOB_PREFIXES } from './data-run.js';
 import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush } from './live-push.js';
-import { readChart, readBars, readOrders, readPerf, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
+import { chartData, liveForView, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
 import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
 import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
@@ -216,6 +217,13 @@ export class Engine extends DurableObject {
       const stub = this.deskStub();
       return deskCovers(await stub.coverage(), JOB_PREFIXES, from) ? stub : null;
     } catch { return null; }
+  }
+  // PR #128: the dashboard reads through the desk Worker when DESK_DASHBOARD is "on" (the hub is the Recorder class's
+  // "live" object: same class, its own object and thread, next to the engine).
+  deskLiveOn() { return this.env.DESK_DASHBOARD === 'on' && Boolean(this.env.DESK_RECORDER); }
+  deskHub() {
+    const env = this.env;
+    return env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('live'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
   }
   makerFor(book) { return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null; }
 
@@ -472,18 +480,33 @@ export class Engine extends DurableObject {
       this._pushes[book].add(server);
       return new Response(null, { status: 101, webSocket: client });
     }
+    // PR #128: the live push through the desk Worker's live hub. The Worker connects the page to the hub first, then
+    // calls this: the engine sends its frames (the same 4 a second) to the hub, which passes them to every page
+    // watching. One remote viewer here, however many pages there; it stops when the hub says nobody watches.
+    if (url.pathname === '/live/start') {
+      if (!this.deskLiveOn()) return Response.json({ refused: 'DESK_DASHBOARD is not "on" or the desk binding is missing' }, { status: 409 });
+      this.ensureFeed();
+      const book = parseBook(url.searchParams.get('book'));
+      this._pushes ||= {};
+      this._pushes[book] ||= new LivePush(() => ({ obs: this._h1, maker: this.makerFor(book), rec: this._h1?.book(book) ?? null }));
+      this._hubs ||= {};
+      const push = this._pushes[book];
+      if (!this._hubs[book] || !push.clients.has(this._hubs[book])) {
+        this._hubs[book] = new HubViewer({ send: (msg) => this.deskHub().frame(book, msg), drop: (v) => push.drop(v) });
+        push.add(this._hubs[book]);
+      }
+      return Response.json({ started: true, book });
+    }
     // Dashboard (PR #63), read-only: prices, paper quotes and fills between two times, and the side panel.
     if (url.pathname === '/chart') {
       const h = this.ensureFeed();
       const now = Date.now();
-      const to = Math.min(now, Number(url.searchParams.get('to')) || now);
-      const from = Number(url.searchParams.get('from')) || to - 3_600_000;
       try {
         // PR #66: ?view=orders = every paper order between from and to (at most 2 h); ?view=perf = the tuning screen.
-        const view = url.searchParams.get('view');
         // PR #94: ?book=rpi = the "Pro + RPI" paper book, PR #100: ?book=nohang = "No hanging exit"; otherwise
-        // "Pro only" (the main one)
-        const book = parseBook(url.searchParams.get('book'));
+        // "Pro only" (the main one). PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1).
+        const q = Object.fromEntries(['view', 'tf', 'from', 'to', 'step', 'book'].map((k) => [k, url.searchParams.get(k)]));
+        const book = parseBook(q.book);
         const mk = this.makerFor(book);
         const rec = h ? h.book(book) : null;
         const live = rec ? rec.unsaved() : null;
@@ -492,21 +515,15 @@ export class Engine extends DurableObject {
         const same = url.searchParams.get('same') === '1' ? await this.sameStart(now) : null;
         const since = same?.since ?? null;
         const panel = async () => ({ ...livePanel(h, mk, now, await this.riskPanel()), book, books: { rpi: Boolean(this._makers?.rpi), nohang: Boolean(this._makers?.nohang), rpinohang: Boolean(this._makers?.rpinohang) }, same });
-        if (view === 'orders') {
-          const o = await readOrders({ list: (x) => st.list(x), from, to, live, resting: mk ? mk.oms.resting() : [], now, book, since });
-          return Response.json({ ...o, lot: cfg?.lot ?? null });
+        const resting = q.view === 'orders' && mk ? mk.oms.resting() : [];
+        // PR #128: ?part=live = only what the engine alone knows (the minute not saved yet, the side panel, the paper
+        // book now). The Worker then has the saved minutes read in the desk Worker (dts-desk), off this thread.
+        if (url.searchParams.get('part') === 'live') {
+          return Response.json({ now, live: liveForView(q, live), panel: q.view === 'orders' ? null : await panel(), cfg, resting, since, lot: cfg?.lot ?? null });
         }
-        if (view === 'perf') {
-          const p = await readPerf({ list: (x) => st.list(x), from, to, live, cfg, book, since });
-          return Response.json({ ...p, live: await panel() });
-        }
-        // PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1); otherwise the point series.
-        if (url.searchParams.get('tf')) {
-          const bars = await readBars({ list: (o) => st.list(o), tf: url.searchParams.get('tf'), to, from: url.searchParams.get('from'), live, book, since });
-          return Response.json({ ...bars, live: await panel() });
-        }
-        const chart = await readChart({ list: (o) => st.list(o), snapPrefix: H1_SNAP_PREFIX, from, to, stepMs: url.searchParams.get('step'), live, book, since });
-        return Response.json({ ...chart, live: await panel() });
+        const out = await chartData({ list: (o) => st.list(o), q, now, live, cfg, resting, since });
+        if (q.view === 'orders') return Response.json({ ...out, lot: cfg?.lot ?? null });
+        return Response.json({ ...out, live: await panel() });
       } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
     }
     if (url.pathname === '/probe') return Response.json(await probeFromHere());

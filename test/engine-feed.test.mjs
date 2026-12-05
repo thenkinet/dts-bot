@@ -401,5 +401,96 @@ await t('Engine (PR #125): /export, /replay and the Download file run in the des
     assert.match(describeDesk(e.deskLink().status(), await rec.coverage()), /complete since .* UTC\+1/);
   } finally { globalThis.fetch = realFetch; }
 });
+await t('PR #128: dashboard views read in the desk give the same answer as the engine; short asks and uncovered windows stay in the engine', async () => {
+  const { Recorder } = await import('../desk/src/recorder.js');
+  const { dashboardRead } = await import('../src/desk-read-dash.js');
+  const { dashboardEntries, QUOTE_COLS, ACT_COLS } = await import('../src/dashboard.js');
+  const { SNAPSHOT_COLS } = await import('../src/feed.js');
+  const now = Date.now(), m0 = now - (now % 60_000);
+  const engineStore = fakeStorage(), deskStore = fakeStorage();
+  deskStore.getAlarm = async () => 1; deskStore.setAlarm = async () => {};
+  const rec = new Recorder({ storage: deskStore }, {});
+  const live = new Recorder({ storage: fakeStorage() }, {});
+  const deskStub = { idFromName: (n) => n, get: (id) => (id === 'live' ? live : rec) };
+  // 3 hours of minutes, oldest first, in both (as the engine saves them and sends them on)
+  for (let k = 180; k >= 1; k--) {
+    const mt = m0 - k * 60_000, rows = [];
+    for (let i = 0; i < 600; i += 10) {
+      const px = 90_000 + Math.sin((k * 60 + i) / 50) * 40;
+      const r = Object.fromEntries(SNAPSHOT_COLS.map((c) => [c, null]));
+      Object.assign(r, { t: mt + i * 100, bid: px - 5, ask: px + 5, fair: px, perpUsd: px + 1, binanceUsd: px - 1 });
+      rows.push(SNAPSHOT_COLS.map((c) => r[c]));
+    }
+    const qrows = [[mt + 1000, 89_990, 90_010, k % 7 === 0 ? 0.0002 : 0, 0.01 * k, 1, null, 90_000, null]].map((r) => r.slice(0, QUOTE_COLS.length));
+    const fills = k % 5 === 0 ? [[mt + 2000, 1, 89_990, 0.0002, 0, 90_000, 0.001]] : [];
+    const act = k % 3 === 0 ? new Array(ACT_COLS.length).fill(1) : null;
+    const entries = { [`h1s:${String(mt).padStart(15, '0')}`]: { cols: SNAPSHOT_COLS, everyMs: 100, rows }, ...dashboardEntries(mt, rows, qrows, fills, 100, { act }) };
+    for (const [k2, v] of Object.entries(entries)) engineStore.m.set(k2, v);
+    await rec.put(entries);
+  }
+  const e = new Engine({ storage: engineStore, id: { toString: () => 'x' } }, env({ H1_FEED: 'on', QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002', DESK_DASHBOARD: 'on', DESK_RECORDER: deskStub }));
+  const ENGINE = { idFromName: () => 'e', get: () => ({ fetch: (u, i) => e.fetch(new Request(u, i)) }) };
+  const wenv = { MARKET: 'BTC-USD-PERP', ENGINE, DESK_DASHBOARD: 'on', DESK_RECORDER: deskStub };
+  const strip = (j) => { const { live: _l, now: _n, ...rest } = j; return rest; };   // now: the two asks are 1 ms apart
+  e.ensureFeed();
+  // The live minute is m0 (nothing in it yet in this test); the engine's last saved minute (m0 - 1 min) is in the desk.
+  e._h1.minute = m0;
+  const asks = [
+    { from: m0 - 3_600_000, to: m0 - 1 },                                  // fine chart, 1 h
+    { from: m0 - 3 * 3_600_000 + 60_000, to: m0 - 1 },                     // minute summaries, 3 h
+    { tf: '1m', from: m0 - 2 * 3_600_000, to: m0 - 1 },                    // candles
+    { tf: '15m', from: m0 - 2 * 3_600_000, to: m0 - 1, book: 'pro' },
+    { view: 'perf', from: m0 - 2 * 3_600_000, to: m0 - 1 },                // tuning screen
+    { view: 'orders', from: m0 - 2 * 3_600_000 + 60_000, to: m0 - 1 },     // order view
+  ];
+  for (const a of asks) {
+    const q = new URLSearchParams(Object.entries(a).map(([k, v]) => [k, String(v)]));
+    const viaEngine = await (await e.fetch(new Request(`https://engine/chart?${q}`))).json();
+    const r = await dashboardRead(wenv, q, { now: m0 + 1000 });
+    assert.equal(r.headers.get('x-read-by'), 'desk', JSON.stringify(a));
+    const viaDesk = await r.json();
+    assert.deepEqual(strip(viaDesk), strip(viaEngine), `same answer: ${JSON.stringify(a)}`);
+    if (a.view === 'orders') assert.ok('lot' in viaDesk);
+    else assert.ok(viaDesk.live && viaDesk.live.feeds, 'the side panel still comes from the engine');
+  }
+  // the every-second refresh (a minute or two) stays in the engine
+  const short = await dashboardRead(wenv, new URLSearchParams({ tf: '1m', from: String(m0 - 60_000), to: String(m0) }), { now: m0 + 1000 });
+  assert.equal(short.headers.get('x-read-by'), 'engine');
+  // a window older than the desk's copy, or a last minute not arrived yet: the engine
+  const older = await dashboardRead(wenv, new URLSearchParams({ from: String(m0 - 5 * 3_600_000), to: String(m0 - 4 * 3_600_000) }), { now: m0 + 1000 });
+  assert.equal(older.headers.get('x-read-by'), 'engine');
+  e._h1.minute = m0 + 60_000;   // the engine saved m0, the desk has not received it
+  const late = await dashboardRead(wenv, new URLSearchParams({ from: String(m0 - 3_600_000), to: String(m0) }), { now: m0 + 61_000 });
+  assert.equal(late.headers.get('x-read-by'), 'engine');
+  e._h1.minute = m0;
+  // a bad range: the engine's 400, as before
+  assert.equal((await dashboardRead(wenv, new URLSearchParams({ from: '5000000', to: '1' }), { now: m0 })).status, 400);
+  // off: the engine for everything
+  assert.equal((await dashboardRead({ ...wenv, DESK_DASHBOARD: 'off' }, new URLSearchParams({ from: String(m0 - 3_600_000), to: String(m0 - 1) }))).headers.get('x-read-by'), 'engine');
+
+  // Live push through the hub: the engine sends each frame once; the hub answers how many pages watch.
+  const sent = [];
+  const page = { send: (m) => sent.push(JSON.parse(m)), close: () => {}, addEventListener: () => {} };
+  live._hub = new (await import('../desk/src/live-hub.js')).LiveHub({ every: () => 1, stopEvery: () => {} });
+  live._hub.add('pro', page);
+  const st = await (await e.fetch(new Request('https://engine/live/start?book=pro'))).json();
+  assert.deepEqual(st, { started: true, book: 'pro' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(sent.length >= 1 && sent[0].k === 'p', 'the first frame reached the page through the hub');
+  const push = e._pushes.pro;
+  assert.equal(push.clients.size, 1, 'one viewer in the engine: the hub');
+  await (await e.fetch(new Request('https://engine/live/start?book=pro'))).json();
+  assert.equal(push.clients.size, 1, 'asking again does not add a second one');
+  live._hub.drop('pro', page);   // the page closed
+  push.push();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(push.clients.size, 0, 'the hub said nobody watches: the engine stops');
+  assert.equal(push.timer, null);
+  assert.equal((await e.fetch(new Request('https://engine/live/start'))).status, 200);
+  const off = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on' }));
+  assert.equal((await off.fetch(new Request('https://engine/live/start'))).status, 409);
+  for (const p of Object.values(e._pushes)) for (const c of [...p.clients]) p.drop(c);
+  e._h1.stop(); off._h1?.stop();
+});
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);

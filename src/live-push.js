@@ -15,7 +15,9 @@ const IX = Object.fromEntries(['t', 'bid', 'ask', 'fair', 'perpUsd', 'lastTrade'
 export class LivePush {
   // source(): { obs, maker, rec } now (the engine can restart them). rec (PR #94): where that maker's orders and
   // fills are recorded (the Observer for the main book, obs.book('rpi') for Pro + RPI); default obs. timers: for tests.
-  constructor(source, { everyMs = PUSH_MS, setInterval: si = setInterval, clearInterval: ci = clearInterval, now = () => Date.now() } = {}) {
+  // PR #128: the default timers are wrapped. Kept as properties and called as this.si(...), Cloudflare's setInterval refuses
+  // to run ("Illegal invocation", the PR #24 bug), so the first page that connected got an error and fell back to polling.
+  constructor(source, { everyMs = PUSH_MS, setInterval: si = (f, ms) => setInterval(f, ms), clearInterval: ci = (id) => clearInterval(id), now = () => Date.now() } = {}) {
     Object.assign(this, { source, everyMs, si, ci, now });
     this.clients = new Set();
     this.timer = null;

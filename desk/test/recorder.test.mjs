@@ -117,6 +117,32 @@ await t('PR #125: job() runs /export in the desk over its own copy, one at a tim
   await assert.rejects(() => r.job({ kind: 'file', from: m0 - 60_000, to: m0 + 60_000 }), /already running/);
   await a;
 });
+await t('PR #128: live hub: frames go to every page of the book, at most 4 per book, quiet engine = sockets closed so pages reconnect', async () => {
+  const { LiveHub, MAX_PER_BOOK, STALE_MS } = await import('../src/live-hub.js');
+  let t0 = 1000, timer = null;
+  const hub = new LiveHub({ now: () => t0, every: (f) => { timer = f; return 7; }, stopEvery: () => { timer = null; } });
+  const sock = () => ({ got: [], closed: null, send(m) { this.got.push(m); }, close(c) { this.closed = c; }, addEventListener() {} });
+  const a = sock(), b = sock(), c = sock();
+  hub.add('pro', a); hub.add('pro', b); hub.add('rpi', c);
+  assert.equal(hub.frame('pro', 'x'), 2);
+  assert.deepEqual(a.got, ['x']); assert.deepEqual(c.got, []);
+  assert.equal(hub.frame('nohang', 'y'), 0, 'nobody watches that book');
+  const many = Array.from({ length: MAX_PER_BOOK + 1 }, sock);
+  for (const s of many) hub.add('rpi', s);
+  assert.equal(hub.count('rpi'), MAX_PER_BOOK);
+  assert.equal(c.closed, 1013, 'the oldest page made room');
+  t0 += STALE_MS + 1; hub.frame('pro', 'z');
+  timer();
+  assert.equal(hub.count('rpi'), 0, 'no frame for the rpi book for 6 s: closed');
+  assert.equal(many[1].closed, 1012);
+  assert.equal(hub.count('pro'), 2, 'pro got a frame just now: kept');
+  hub.drop('pro', a); hub.drop('pro', b);
+  assert.equal(timer, null, 'no page left: the check stops');
+  const { r } = make();
+  assert.equal((await r.fetch(new Request('https://desk/h1s:'))).status, 404);
+  assert.equal((await r.fetch(new Request('https://desk/live'))).status, 426);
+  assert.equal(await r.frame('pro', 'x'), 0);
+});
 await t('desk Worker /health says which code runs; nothing else is served', async () => {
   const h = await (await desk.fetch(new Request('https://desk/health'))).json();
   assert.equal(h.worker, 'dts-desk');
