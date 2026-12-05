@@ -17,17 +17,31 @@ const MAX_PAGES = 400;               // safety: at most 400 pages of trades (400
 const cell = (v) => (v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v));
 const sideOf = (s) => (String(s).toUpperCase() === 'BUY' ? 1 : String(s).toUpperCase() === 'SELL' ? -1 : '');
 
+// PR #132: gentler on Paradex. A short pause between pages, and a "too many requests" (429) or server error (5xx)
+// is retried after a wait instead of failing the whole day at once. Tests set the waits to 0.
+export const HISTORY_TIMING = { pageMs: 100, retryMs: 3000, retries: 3 };
+const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : null);
+export class ParadexRefused extends Error {}   // a 4xx other than 429: Paradex will not give this, retrying won't help
+
 async function getJson(fetchFn, url) {
-  const r = await fetchFn(url, { headers: { 'User-Agent': 'dts-bot archive (Cloudflare Workers)' } });
-  const body = await r.text();
-  if (!r.ok) throw new Error(`Paradex ${url.split('/v1')[1]?.split('?')[0]} HTTP ${r.status}: ${body.slice(0, 80)}`);
-  return JSON.parse(body);
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetchFn(url, { headers: { 'User-Agent': 'dts-bot archive (Cloudflare Workers)' } });
+    const body = await r.text();
+    if (r.ok) return JSON.parse(body);
+    const what = `Paradex ${url.split('/v1')[1]?.split('?')[0]} HTTP ${r.status}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`;
+    const retryable = r.status === 429 || r.status >= 500;
+    if (!retryable) throw new ParadexRefused(what);
+    if (attempt >= HISTORY_TIMING.retries) throw new Error(what);
+    const after = Number(r.headers?.get?.('retry-after'));
+    await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 30_000) : HISTORY_TIMING.retryMs * (attempt + 1));
+  }
 }
 // All pages of a cursor-paged list (results + next).
 async function pages(fetchFn, base) {
   const out = [];
   let cursor = null;
   for (let i = 0; i < MAX_PAGES; i++) {
+    if (i) await sleep(HISTORY_TIMING.pageMs);
     const j = await getJson(fetchFn, cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base);
     for (const x of j.results || []) out.push(x);
     cursor = j.next || null;
@@ -61,7 +75,15 @@ export const paradexHistorySource = {
     const m = encodeURIComponent(market);
     const out = {};
 
-    const trades = await pages(fetchFn, `${base}/trades?market=${m}&start_at=${from}&end_at=${to}&page_size=1000`);
+    // PR #132: if Paradex refuses the trades of this day for good (a 4xx such as "too far back"), the day is still
+    // saved with its candles and funding, and the progress file says why its trades are missing.
+    let trades = [];
+    try {
+      trades = await pages(fetchFn, `${base}/trades?market=${m}&start_at=${from}&end_at=${to}&page_size=1000`);
+    } catch (e) {
+      if (!(e instanceof ParadexRefused)) throw e;   // busy or down: the whole day is retried next run
+      out.refused = { trades: e.message };
+    }
     trades.sort((a, b) => Number(a.created_at) - Number(b.created_at));
     if (trades.length) out['trades-history'] = { venue: 'paradex', dataset: 'trades-history', cols: TRADES, minutes: null,
       lines: trades.map((x) => ['paradex', market, cell(Number(x.created_at)), '', cell(x.price), cell(x.size), sideOf(x.side), x.trade_type === 'RPI' ? 1 : '', cell(x.id)].join(',')) };
@@ -89,6 +111,7 @@ export const paradexHistorySource = {
     return out;
   },
   quality(out) {
-    return { trades: out['trades-history']?.lines.length || 0, candles: out['candles-1m']?.lines.length || 0, funding: out.funding?.lines.length || 0 };
+    return { trades: out['trades-history']?.lines.length || 0, candles: out['candles-1m']?.lines.length || 0, funding: out.funding?.lines.length || 0,
+      ...(out.refused ? { refused: out.refused } : {}) };
   },
 };
