@@ -265,7 +265,9 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
     const errs = (last.report || []).filter((r) => r.error);
     // PR #126: a run writes its progress before each source; one that never finished says where it stopped.
     if (last.done === false) {
-      lines.push(`Last run: stopped in ${last.current || '?'} (started ${ago(last.startedAt ?? last.at)} min ago, not finished).`);
+      // PR #135: a run that started under 12 min ago may simply still be going (runs take a few minutes).
+      const mins = ago(last.startedAt ?? last.at);
+      lines.push(mins < 12 ? `Last run: still running, now at ${last.current || '?'} (started ${mins} min ago).` : `Last run: stopped in ${last.current || '?'} (started ${mins} min ago, not finished).`);
     } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);
     // PR #132: the error in full, cut into short lines so it fits on a phone (it was cut off at the screen's edge).
     for (const r of errs) lines.push(...wrap(`${r.source} failed: ${r.error}`, 44).map((l, i) => `${i ? '    ' : '  '}${l}`));

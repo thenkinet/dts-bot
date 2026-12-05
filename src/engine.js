@@ -28,7 +28,7 @@ import { chartData, liveForView, livePanel, backfillSummaries, acctRow, H1_QUOTE
 import { DTS_PREFIXES } from './archive/source-dts.js';
 import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
 import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
-import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo } from './common.js';
+import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo, timed } from './common.js';
 import { binanceFromHere, probeFromHere, whereAmI } from './probes.js';
 import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
 import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
@@ -394,15 +394,16 @@ export class Engine extends DurableObject {
       // The REST check, 5 round trips to Paradex with its clock vs ours, and 5 reads of the pause flag
       // (the Control object, read before every new order), for the latency budget.
       let ctrl = null;
+      // PR #137: each check has a time limit, so /feed always answers (a slow part shows as missing).
       const [rest] = await Promise.all([
-        restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }).catch(() => null),
-        this.controlPing().then((c) => { ctrl = c; }).catch(() => null),
+        timed(restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }), 5000, 'paradex books').catch(() => null),
+        timed(this.controlPing(), 5000, 'pause flag').then((c) => { ctrl = c; }).catch(() => null),
       ]);
       // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
       // (a Worker's clock only moves when a request finishes).
-      const ping = await pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
+      const ping = await timed(pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }), 5000, 'paradex pings').catch(() => null);
       // PR #125: since when the desk holds everything (/replay, /flow, /export and the archive read there after that).
-      const cov = this.deskLink() ? await this.deskStub().coverage().catch(() => null) : null;
+      const cov = this.deskLink() ? await timed(this.deskStub().coverage(), 3000, 'desk').catch(() => null) : null;
       return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}\n${describeDesk(this.deskLink()?.status(), cov)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer

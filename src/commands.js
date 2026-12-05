@@ -13,7 +13,7 @@ import { appUser, FRESH_MS } from './app/routes.js';
 import { randomId } from './app/passkey.js';
 import { archiveStatus } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
-import { controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow } from './common.js';
+import { controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
 import { telegram } from './telegram.js';
@@ -78,8 +78,9 @@ export async function runCommand(env, line, out) {
   }
   if (cmd === '/feed') {
     // H1, read-only: what the live feed sees now, and who leads.
-    const text = (await (await engine(env).fetch('https://engine/feed')).text()).slice(0, 3500);
-    await out.pre(text);
+    // PR #137: never wait forever: a stuck engine is said in plain words.
+    const text = await timed(engine(env).fetch('https://engine/feed').then((r) => r.text()), 20_000, 'engine').catch((e) => `ENGINE NOT ANSWERING (${e.message}). It may be stuck: see /status.`);
+    await out.pre(text.slice(0, 3500));
   }
   if (cmd === '/replay' || cmd === '/export' || cmd === '/flow') {
     // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
@@ -107,8 +108,13 @@ export async function runCommand(env, line, out) {
     await out.pre(text);
   }
   if (cmd === '/status') {
-    const s = await controlCall(env, '');
-    const e = await (await engine(env).fetch('https://engine/state')).json();
+    const s = await timed(controlCall(env, ''), ENGINE_WAIT_MS, 'pause flag');
+    // PR #137: a stuck engine answers "not answering" here instead of nothing at all.
+    let e;
+    try { e = await timed(engine(env).fetch('https://engine/state').then((r) => r.json()), ENGINE_WAIT_MS, 'engine'); } catch (err) {
+      await out.text(`ENGINE NOT ANSWERING (${err.message}). Halted: ${s.halted ? 'YES' : 'no'}. The engine may be stuck: a redeploy (or a rollback in the Cloudflare dashboard) restarts it.`);
+      return;
+    }
     const last = e.last ? `${e.last.signalId} ${e.last.ok === false ? 'INCOMPLETE' : e.last.error ? 'FAILED' : e.last.refused || 'ok'}` : 'none';
     await out.text(`Alive. Paradex ${env.PARADEX_ENV}, ${env.MARKET}, mode ${env.EXEC_MODE || 'taker'}. Halted: ${s.halted ? 'YES' : 'no'}. Target ${e.target ?? 'none'}. Last signal: ${last}.`);
   }

@@ -88,7 +88,10 @@ await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours 
   const engines = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { reads.push(String(u)); return Response.json([]); } }) };
   await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off', ARCHIVE_ACCOUNT_HISTORY: 'off' }), ctx);
   await Promise.all(waits);
-  assert.ok(reads.length > 0 && reads.every((u) => u.startsWith('https://engine/archive/read?prefix=')));
+  // PR #137: the first call is the watchdog asking the engine's state; then only archive reads.
+  assert.equal(reads[0], 'https://engine/state');
+  assert.ok(reads.length > 1 && reads.slice(1).every((u) => u.startsWith('https://engine/archive/read?prefix=')));
+  assert.ok(!puts.some((k) => k.includes('engine-watch')), 'engine fine: no watch file written');
   assert.equal(puts.filter((k) => k.includes('/_index/source=dts/')).length, 4, 'four hours a run (empty hours are marked done too)');
 });
 
@@ -479,6 +482,11 @@ await t('PR #128: dashboard views read in the desk give the same answer as the e
   e._h1.minute = m0 + 60_000;   // the engine saved m0, the desk has not received it
   const late = await dashboardRead(wenv, new URLSearchParams({ from: String(m0 - 3_600_000), to: String(m0) }), { now: m0 + 61_000 });
   assert.equal(late.headers.get('x-read-by'), 'engine');
+  // longer than 2 h and the desk cannot answer it: refused, never loaded onto the engine
+  const big = await dashboardRead(wenv, new URLSearchParams({ from: String(m0 - 3 * 3_600_000), to: String(m0) }), { now: m0 + 61_000 });
+  assert.equal(big.status, 503);
+  assert.equal(big.headers.get('x-read-by'), 'none');
+  assert.match((await big.json()).error, /2 h or less/);
   e._h1.minute = m0;
   // a bad range: the engine's 400, as before
   assert.equal((await dashboardRead(wenv, new URLSearchParams({ from: '5000000', to: '1' }), { now: m0 })).status, 400);
