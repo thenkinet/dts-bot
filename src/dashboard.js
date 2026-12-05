@@ -326,8 +326,12 @@ export async function readChart({ list, snapPrefix, from, to, stepMs: asked = 0,
 // each bar's close, and the paper fills. Built from the one-row-per-minute summaries (h1m:) plus the minute not
 // saved yet. Bars start on the hour/day in UTC+1 (tzMs), like TradingView set to UTC+1.
 // A minute's open is the previous minute's close (the summaries keep high, low and close).
-export const TIMEFRAMES = { '1m': 60_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1D': 86_400_000 };
-export const TF_WINDOW = { '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 * 86_400_000, '4h': 7 * 86_400_000, '1D': 8 * 86_400_000 };
+export const TIMEFRAMES = { '100ms': 100, '1s': 1_000, '1m': 60_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1D': 86_400_000 };
+// PR #153 (Thierry): 100ms and 1s bars, built from the 100 ms rows (h1s:) and the paper quote rows (h1q*, one a second).
+// Their windows are short on purpose (15 min = 9,000 bars, 1 h = 3,600 bars): a longer window would read and send
+// too many rows. Both are longer than DESK_MIN_SPAN_MS, so the page's full read is done by the desk, not the engine.
+export const TF_WINDOW = { '100ms': 15 * 60_000, '1s': 3_600_000, '1m': 12 * 3_600_000, '15m': 7 * 86_400_000, '1h': 7 * 86_400_000, '4h': 7 * 86_400_000, '1D': 8 * 86_400_000 };
+export const FINE_TF = (tf) => TIMEFRAMES[tf] != null && TIMEFRAMES[tf] < 60_000;
 export const TZ_MS = 3_600_000;   // UTC+1 (Thierry, Malta)
 export const barStart = (t, bar, tzMs = TZ_MS) => Math.floor((t + tzMs) / bar) * bar - tzMs;
 
@@ -344,6 +348,7 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   from = from != null && Number(from) > 0 ? Math.floor(Number(from)) : to - TF_WINDOW[tf];
   if (!(to > from)) throw new Error('bad range');
   if (to - from > MAX_SPAN_MS) from = to - MAX_SPAN_MS;
+  if (FINE_TF(tf)) return readFineBars({ list, tf, bar, to, from: Math.max(from, to - TF_WINDOW[tf]), tzMs, live, P, since });
   // PR #103: same start. The first bar still starts on its round time, but the minutes before the cut are left out
   // (prices, quotes, position and fills), so a 15m/1h/4h/1D first bar holds only the time after the cut.
   const { cut } = cutFrom(from, to, since);
@@ -404,6 +409,76 @@ export async function readBars({ list, tf, to, from = null, tzMs = TZ_MS, live =
   const ts = [...bars.keys()].sort((a, b) => a - b);
   const out = { tf, bar, tzMs, from, to, t: ts, cut };
   for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'qBid', 'qAsk', 'pos', 'exit', 'entry', 'lo', 'lh', 'll', 'lc', 'xpos', 'xpx']) out[k] = ts.map((t) => bars.get(t)[k]);
+  fills.sort((a, b) => a[0] - b[0]);
+  out.fills = fills.slice(-1000);
+  out.fillCols = FILL_COLS;
+  return out;
+}
+
+// PR #153 (Thierry): 100ms and 1s bars, the same columns as readBars, from the 100 ms rows and the quote rows.
+// Fair-price candles from the rows' fair price, last-trade candles from lastTrade; bid, ask, perp at the bar's close.
+// The paper quotes, position, exit and entry come once a second: a bar takes the newest quote row at or before its
+// close if it is at most 1.5 s old (so the 100 ms bars between two quote rows keep the quotes instead of blinking).
+const QUOTE_HOLD_MS = 1_500;
+async function readFineBars({ list, tf, bar, to, from, tzMs, live, P, since }) {
+  const { cut } = cutFrom(from, to, since);
+  if (cut != null) from = Math.max(from, cut);
+  from = barStart(from, bar, tzMs);
+  const m0 = from - (from % 60_000);
+  const snaps = [...(await list({ prefix: SNAP_PREFIX, start: key(SNAP_PREFIX, m0), end: key(SNAP_PREFIX, to + 1) })).values()];
+  const quotes = [...(await list({ prefix: P.q, start: key(P.q, m0), end: key(P.q, to + 1) })).values()];
+  if (live && live.minute != null && live.minute + 60_000 > from) {
+    if (live.rows?.length) snaps.push({ cols: live.cols || SNAPSHOT_COLS, rows: live.rows });
+    if (live.qrows?.length || live.fills?.length) quotes.push({ cols: QUOTE_COLS, rows: live.qrows || [], fills: live.fills || [] });
+  }
+  // The rows in time order (a minute's rows are in order; the minutes may come in any order).
+  const rows = [];
+  for (const s of snaps) {
+    const ix = ['fair', 'lastTrade', 'bid', 'ask', 'perpUsd'].map((c) => (s.cols || SNAPSHOT_COLS).indexOf(c));
+    for (const r of s.rows || []) if (r[0] >= from && r[0] <= to) rows.push([r[0], ...ix.map((i) => (i >= 0 ? r[i] ?? null : null))]);
+  }
+  rows.sort((a, b) => a[0] - b[0]);
+  const qrows = [], fills = [];
+  for (const q of quotes) {
+    const c = q.cols || QUOTE_COLS, ix = ['qBid', 'qAsk', 'position', 'exit', 'entry'].map((n) => c.indexOf(n));
+    for (const r of q.rows || []) if (r[0] <= to) qrows.push([r[0], ...ix.map((i) => (i >= 0 ? r[i] ?? null : null))]);
+    for (const f of q.fills || []) if (f[0] >= from && f[0] <= to) fills.push(f);
+  }
+  qrows.sort((a, b) => a[0] - b[0]);
+  const bars = new Map();
+  let prevFair = null, prevLast = null;
+  for (const [t, fair, last, bid, ask, perp] of rows) {
+    const b = barStart(t, bar, tzMs);
+    let x = bars.get(b);
+    if (!x) bars.set(b, (x = { o: null, h: null, l: null, c: null, lo: null, lh: null, ll: null, lc: null, bid: null, ask: null, perp: null }));
+    if (fair != null) {
+      if (x.o == null) x.o = prevFair ?? fair;
+      x.h = Math.max(x.h ?? fair, fair, x.o); x.l = Math.min(x.l ?? fair, fair, x.o); x.c = fair; prevFair = fair;
+    }
+    if (last != null) {
+      if (x.lo == null) x.lo = prevLast ?? last;
+      x.lh = Math.max(x.lh ?? last, last, x.lo); x.ll = Math.min(x.ll ?? last, last, x.lo); x.lc = last; prevLast = last;
+    }
+    if (bid != null) x.bid = bid;
+    if (ask != null) x.ask = ask;
+    if (perp != null) x.perp = perp;
+  }
+  const ts = [...bars.keys()].sort((a, b) => a - b);
+  const out = { tf, bar, tzMs, from, to, t: ts, cut };
+  for (const k of ['o', 'h', 'l', 'c', 'bid', 'ask', 'perp', 'lo', 'lh', 'll', 'lc']) out[k] = ts.map((t) => bars.get(t)[k]);
+  for (const k of ['qBid', 'qAsk', 'pos', 'exit', 'entry', 'xpos', 'xpx']) out[k] = new Array(ts.length).fill(null);
+  let j = -1;
+  ts.forEach((t, i) => {
+    const close = t + bar - 1;
+    while (j + 1 < qrows.length && qrows[j + 1][0] <= close) j++;
+    const q = j >= 0 && close - qrows[j][0] <= QUOTE_HOLD_MS + bar ? qrows[j] : null;
+    if (!q) return;
+    const [, qBid, qAsk, pos, exit, entry] = q;
+    out.qBid[i] = qBid; out.qAsk[i] = qAsk; out.pos[i] = pos;
+    const px = out.lc[i] ?? out.c[i];
+    if (exit != null) { out.exit[i] = exit; out.entry[i] = entry; out.xpos[i] = pos; out.xpx[i] = px; }
+    else if (pos && entry != null) { out.entry[i] = entry; out.xpos[i] = pos; out.xpx[i] = px; }
+  });
   fills.sort((a, b) => a[0] - b[0]);
   out.fills = fills.slice(-1000);
   out.fillCols = FILL_COLS;
@@ -594,6 +669,15 @@ async function readRisk({ list, from, to, mins, pnl, cfg }) {
     const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
     levs.push((q * r[3]) / eq);
   }
+  // PR #154 (Thierry): the largest position used in the window, in $: max |position| (inside each minute too) × price,
+  // shown beside Max leverage. (Daily profit % and volume × are measured on the account's value, risk.start/now.)
+  let peakUsd = null;
+  for (const v of mins) {
+    const r = v.row, t = r[0];
+    if (t < from - 60_000 || t > to || r[9] == null || r[3] == null) continue;
+    const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
+    if (q > 0 && (peakUsd == null || q * r[3] > peakUsd)) peakUsd = q * r[3];
+  }
   // paper PnL drawdown per UTC day
   const DAY = 86_400_000, days = new Map();
   for (let i = 0; i < pnl.t.length; i++) {
@@ -614,6 +698,7 @@ async function readRisk({ list, from, to, mins, pnl, cfg }) {
   return {
     cols: ACCT_COLS, start: at(inWin[0] || null), now: at(acct.at(-1) || null),
     leverage: { avg: levs.length ? r2(levs.reduce((a, b) => a + b, 0) / levs.length) : null, max: levs.length ? r2(Math.max(...levs)) : null, minutes: levs.length },
+    marginMax: r2(peakUsd),
     atLimit: { usd: r2(limitUsd), leverage: limitUsd != null && eqNow > 0 ? r2(limitUsd / eqNow) : null },
     daily: { fullDays: full.length, worst: full.length ? r6(Math.max(...full.map((s) => s.dd))) : null, today: today ? r6(today.dd) : null, todayHours: today ? r2((today.last - today.d) / 3_600_000) : null },
   };
@@ -686,7 +771,7 @@ export function chartReads(q = {}, now = Date.now()) {
   let from = Number(q.from) || to - 3_600_000;
   if (q.tf && TIMEFRAMES[q.tf]) {
     from = q.from != null && Number(q.from) > 0 ? Number(q.from) : to - TF_WINDOW[q.tf];
-    from = Math.max(from, to - MAX_SPAN_MS);
+    from = Math.max(from, to - (FINE_TF(q.tf) ? TF_WINDOW[q.tf] : MAX_SPAN_MS));
     from = barStart(from, TIMEFRAMES[q.tf]);
   } else from = Math.max(from, to - (q.view === 'orders' ? ORDERS_MAX_SPAN_MS : MAX_SPAN_MS));
   return { from: from - (from % 60_000) - 60_000, to, prefixes: [SNAP_PREFIX, P.q, P.m, H1_MIN_PREFIX] };
@@ -697,6 +782,8 @@ export function chartReads(q = {}, now = Date.now()) {
 export function liveForView(q = {}, live) {
   if (!live || live.minute == null) return null;
   if (q.view === 'perf') return { minute: live.minute, summary: perfLiveSummary(live) };
+  // PR #153: 100ms and 1s bars need the minute's 100 ms rows and quote rows (sent once when the page opens a view).
+  if (q.tf && FINE_TF(q.tf)) return { minute: live.minute, cols: live.cols, rows: live.rows, qrows: live.qrows, fills: live.fills };
   if (q.tf) return { minute: live.minute, summary: barsLiveSummary(live) };
   if (q.view === 'orders') return { minute: live.minute, orders: live.orders, fills: live.fills };
   return live;

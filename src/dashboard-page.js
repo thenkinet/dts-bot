@@ -42,7 +42,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-ap
 .when{color:var(--muted);font-size:12px}
 #same{margin-left:auto;border-style:dashed}
 #same.on{border-style:solid}
-#sameNote:empty,#bookNote:empty{display:none}
+#bookNote:empty{display:none}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin:2px 0 6px}
 .legend span{display:inline-flex;align-items:center;gap:5px}
 .sw{display:inline-block;width:16px;height:0;border-top:2px solid}
@@ -76,6 +76,7 @@ th{color:var(--muted);font-weight:500}
 .kpi{background:var(--card);border-radius:10px;padding:6px 8px;min-width:0}
 .kpi .k{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi .v small{font-size:12px;font-weight:600;color:var(--muted)}
 @media (max-width:560px){#top .kpis{grid-template-columns:repeat(3,1fr)}}
 .status{font-size:12px;color:var(--muted);margin:2px 0 8px}
 .big{height:52vh;min-height:280px;position:relative}
@@ -90,18 +91,17 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 </style>
 </head><body>
 <div class="wrap">
-  <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="mon">Monitor</button><button data-tab="tune">Stats</button><button data-tab="help">Help</button><a id="toM" href="/m#cmd" style="display:none">Commands</a></div>
+  <div class="tabs" id="tabs"><button data-tab="chart" class="on">Chart</button><button data-tab="mon">Monitor</button><button data-tab="tune">Stats</button><a id="toM" href="/m#cmd" style="display:none">Commands</a><button data-tab="help">Help</button></div>
   <div class="bar" id="books"><button data-book="pro" class="on">Pro only</button><button data-book="rpi">Pro + RPI</button><button data-book="nohang">No hanging exit</button><button data-book="rpinohang">Pro + RPI, no hanging exit</button><button id="same" class="on" title="Cut every book to start when the youngest one started">Same start</button></div>
-  <div class="when" id="sameNote"></div><div class="when" id="bookNote"></div>
+  <div class="when" id="bookNote"></div>
   <div id="top">
     <div class="bar" id="tfs">
-      <button data-tf="1m" class="on">1m</button><button data-tf="15m">15m</button><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1D">1D</button>
+      <button data-tf="100ms">100ms</button><button data-tf="1s">1s</button><button data-tf="1m" class="on">1m</button><button data-tf="15m">15m</button><button data-tf="1h">1H</button>
       <span class="sp"></span>
       <button id="back" title="Earlier">◀</button><button id="fwd" title="Later">▶</button>
     </div>
-    <div class="when"><span id="when"></span> <span id="push"></span></div>
+    <div class="when"><span id="when"></span> <span id="push"></span> <span id="status"></span></div>
     <div class="kpis" id="kpis"></div>
-    <div class="status" id="status"></div>
   </div>
   <div id="chartView">
     <div class="legend">
@@ -166,11 +166,11 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   <div id="helpView" class="hidden help">
     <h3>Every tab</h3>
     <p><b>Pro only / Pro + RPI / No hanging exit / Pro + RPI, no hanging exit</b> (top switch): four paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills). <b>No hanging exit</b> = Pro only quoting with no exit order at average entry + 6 bp: a position closes only when the skewed ladder gets filled on the other side (martingale and the last resort as in the other books; the last resort walks the ladder's no-loss limit). Compare it with Pro only on PnL and the 1 min markout (Stats). Recorded from PR #100 on. <b>Pro + RPI, no hanging exit</b> = the Pro + RPI book with no exit order either (both ladders close the position); compare it with Pro + RPI. Recorded from PR #107 on.</p>
-    <p>One timeframe and one window for all tabs: 1m shows the last 12 h, 15m to 1D the last 7 days (8 for 1D); ◀ ▶ move the window. Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
+    <p>One timeframe and one window for all tabs: 100ms shows the last 15 min, 1s the last hour, 1m the last 12 h, 15m and 1H the last 7 days; ◀ ▶ move the window. 100ms and 1s bars come from the 100 ms recording (live, the newest bars come from the 4-a-second push, so on 100ms about every second or third bar appears until you reopen or move the window). Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
     <p><b>DTS app</b> (PR #109): this dashboard also opens from a DTS icon on your iPhone home screen, without Telegram. Set it up once: send <b>/app</b> to the bot, open the link in Safari, tap <b>Set up with Face ID</b> (a passkey saved in Apple Passwords), then Share → Add to Home Screen. Signed in for 30 days; the bot's commands, alerts, the inbox and passkeys are on the <b>Commands</b> tab (top right, in the DTS app only). Telegram keeps working as before.</p>
-    <p><b>Same start</b> (button next to the books, on by default): the books started at different times (Pro only first, Pro + RPI with PR #94, No hanging exit with PR #100, Pro + RPI, no hanging exit with PR #107), so each one's totals covered a different stretch of time. With Same start on, every tab of every book (PnL, fills, fill quality, volume, fees, charts, orders) starts when the youngest running book started, so switching books compares exactly the same time range. The line under the switch says which start time is in use and when each book started (UTC+1). If the window you look at ends before that time (◀ into the past), it is shown uncut. Off = each book from its own start, as before. Once every book has 7 days of history, the starts line up by themselves.</p>
-    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Max leverage</b>: see Risk. <b>APR</b>: the PnL per year (per day × 365) divided by the capital, where capital = MAX_POSITION × the BTC price (the most the bot can hold). Indicative only: paper fills assume any trade through our price would have hit us, and a short window gives a rough number. <b>Volume traded</b>: the total paper volume in the window, in $ (every fill, both sides). Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
-    <p><b>Status line</b>: whether the bot is paused (no real orders), whether paper quoting runs, and the price feeds (all live, or which one is stale).</p>
+    <p><b>Same start</b> (on by default): every book is counted from when the youngest book started, so switching books compares the same time. The line under the timeframes starts there. Off = each book from its own start.</p>
+    <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Margin</b> = the real Paradex account value at the start of the window (– if not read). <b>Daily profit</b>: the PnL per 24 h, averaged over the window, in $ and in % of the margin. <b>Daily volume</b>: the paper volume per 24 h (every fill, both sides), in $ and × the margin. <b>Max leverage</b>: the risk taken for them = the largest paper position value ÷ the margin, and that largest position in $ (see Risk). Both need about 1 h of window, so not on 100ms. Indicative only: paper fills assume any trade through our price would have hit us. Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
+    <p><b>The line under the timeframes</b>: the window (UTC+1), live or not, the bot paused or running, and only when something is wrong: paper quoting blocked, a stale price feed, Paradex not ok.</p>
     <h3>Chart</h3>
     <p>Candles = our fair price (VAMP on the Paradex book), blue up, red down. Gold = Binance perp. Purple dashed = our nearest paper bid and ask. ▲▼ = paper fills (a number = several in the bar), ● = an exit filled. On 1m, thin bars = each paper order while it rests (thicker = bigger, dashed = exit); zoom in to about 40 minutes to see each one clearly, with × at a fast cancel.</p>
     <h3>Monitor</h3>
@@ -202,9 +202,25 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 
   // Every time on this page is UTC+1 (Thierry's rule). The chart library draws UTC, so times are shifted by 1 h.
   var TZ = 3600;
-  var toChart = function (ms) { return Math.floor(ms / 1000) + TZ; };
-  var BAR = { '1m': 60000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1D': 86400000 };
-  var WINDOW = { '1m': 12 * 3600000, '15m': 7 * 86400000, '1h': 7 * 86400000, '4h': 7 * 86400000, '1D': 8 * 86400000 };
+  // PR #153: the chart library counts time in whole seconds. For 100ms bars one chart "second" stands for 100 ms
+  // (K = 100), and the time labels are written by our own formatters, so they still show the real time.
+  var K = 1000;
+  var toChart = function (ms) { return Math.floor(ms / K) + TZ * 1000 / K; };
+  var fromChart = function (t) { return (t - TZ * 1000 / K) * K; };
+  var BAR = { '100ms': 100, '1s': 1000, '1m': 60000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1D': 86400000 };
+  // PR #153: 100ms shows 15 min, 1s shows 1 h (more would be too many bars to read and send); the others as before.
+  var WINDOW = { '100ms': 15 * 60000, '1s': 3600000, '1m': 12 * 3600000, '15m': 7 * 86400000, '1h': 7 * 86400000, '4h': 7 * 86400000, '1D': 8 * 86400000 };
+  var fine = function () { return !!state && BAR[state.tf] < 60000; };
+  function clock(ms, tenths) {
+    var d = new Date(ms + TZ * 1000), p = function (x) { return (x < 10 ? '0' : '') + x; };
+    return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + (tenths ? '.' + Math.floor(d.getUTCMilliseconds() / 100) : '');
+  }
+  var timeOpts = {
+    localization: { timeFormatter: function (t) { var ms = fromChart(t); return fine() ? clock(ms, K < 1000) : fmt(ms); } },
+    timeScale: { tickMarkFormatter: function (t) { if (!fine()) return null; var ms = fromChart(t); return clock(ms, K < 1000 && ms % 1000 !== 0); } },
+  };
+  var allCharts = [];
+  function setScale() { K = state.tf === '100ms' ? 100 : 1000; allCharts.forEach(function (c) { c.applyOptions(timeOpts); }); }
   var chart = LightweightCharts.createChart($('chart'), {
     autoSize: true,
     layout: { background: { color: C('bg') }, textColor: C('muted'), fontSize: 11 },
@@ -214,6 +230,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     localization: { priceFormatter: function (p) { return p.toFixed(1); } },
   });
+  allCharts.push(chart); chart.applyOptions(timeOpts);
   var line = function (color, width, style, title) {
     return chart.addLineSeries({ color: color, lineWidth: width, lineStyle: style || 0, priceLineVisible: false, lastValueVisible: !!title, title: title || '', crosshairMarkerVisible: false });
   };
@@ -308,6 +325,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     state.busy = true;
     var to = state.live ? Date.now() : state.to, from = to - WINDOW[state.tf];
     state.from = from; state.toMs = to;
+    setScale();
     whenLine();
     loadPerf();
     api({ tf: state.tf, from: from, to: to }).then(function (d) { state.cut = d.cut != null && d.cut > from ? d.cut : null; whenLine(); draw(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
@@ -318,28 +336,25 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   function whenLine() {
     if (state.from == null) return;
     var from = state.cut != null && state.cut > state.from ? state.cut : state.from;
-    $('when').textContent = BOOK_LABEL[state.book] + ' · ' + state.tf + ' · ' + (state.live ? 'live, ' : '') + fmt(from) + ' → ' + fmt(state.toMs) + ' (UTC+1)' + (state.cut != null && state.cut > state.from ? ' · same start' : '') + ' · all tabs';
+    // PR #153 (Thierry): text cut to the minimum. Book and timeframe are on the buttons; times are UTC+1.
+    var a = fmt(from), b = fmt(state.toMs), da = a.slice(0, a.length - 6);
+    $('when').textContent = a + ' → ' + (b.indexOf(da) === 0 ? b.slice(da.length) : b);
   }
-  // PR #103: which start time is in use, shown under the book switch.
-  function sameNote(L) {
-    var S = L && L.same, el = $('sameNote');
-    if (!state.same) { el.textContent = 'Same start off: each book counts from its own start, so totals are not comparable.'; return; }
-    if (!S || S.since == null) { el.textContent = 'Same start: no book has started yet.'; return; }
-    var young = Object.keys(S.starts || {}).filter(function (b) { return S.starts[b] === S.since; })[0];
-    var before = state.from != null && state.toMs != null && S.since >= state.toMs - 60000;
-    el.innerHTML = '<b>Same start: all books from ' + fmt(S.since) + ' (UTC+1)</b>' + (young ? ', when ' + esc(BOOK_LABEL[young] || young) + ' started' : '') +
-      (before ? ' · this window ends before it, so it is shown uncut' : '') +
-      ' · starts: ' + Object.keys(S.starts || {}).map(function (b) { return esc(BOOK_LABEL[b] || b) + ' ' + (S.starts[b] == null ? '–' : fmt(S.starts[b])); }).join(', ');
-  }
+  // PR #153: the long "Same start" note is gone: the window line above already starts at the same start.
+  function sameNote() {}
   function poll() {
     if (!state.live || state.busy || !state.data) return;
     state.busy = true;
     var t = state.data.t, from = t.length ? t[t.length - 1] : Date.now() - BAR[state.tf];
     // PR #66: every second; the pause flag is read every 10th time only (one request less).
     var p = { tf: state.tf, from: from, to: Date.now() };
+    // PR #153: on 100ms and 1s with the live push on, the push draws the newest bars; the poll then asks for the small
+    // 1-minute summary only (the panel), so it costs the engine no more than before.
+    var panelOnly = fine() && pushing();
+    if (panelOnly) p = { tf: '1m', from: Date.now() - 60000, to: Date.now() };
     if (++state.polls % 10) p.lite = 1;
     api(p)
-      .then(function (d) { append(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
+      .then(function (d) { if (!panelOnly) append(d); panel(d.live); if (d.ws) wsTicket(d.ws); })
       .catch(function () {})
       .then(function () { state.busy = false; });
   }
@@ -361,14 +376,14 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     state.L = L;
     sameNote(L);
     if (L.books) $('bookNote').textContent = [!L.books.rpi ? 'Pro + RPI is not running (QUOTE_RPI_BOOK off)' : '', L.books.nohang === false ? 'No hanging exit is not running (QUOTE_NOHANG_BOOK off)' : '', L.books.rpinohang === false ? 'Pro + RPI, no hanging exit is not running (QUOTE_RPI_NOHANG_BOOK off)' : ''].filter(Boolean).join(' · ');
+    // PR #153 (Thierry): minimum text. Bot paused or running; the rest only when something is wrong.
     var p = L.paper, parts = [];
-    parts.push('Bot ' + (L.paused == null ? '?' : L.paused ? '<span class="bad">paused</span>' : '<span class="ok">running</span>'));
-    parts.push('paper quoting ' + (!p ? 'off' : p.quoting ? '<span class="ok">on</span>' : '<span class="bad">blocked</span>'));
+    parts.push(L.paused == null ? 'bot ?' : L.paused ? '<span class="bad">bot paused</span>' : '<span class="ok">bot running</span>');
+    if (!p) parts.push('paper off'); else if (!p.quoting) parts.push('<span class="bad">quoting blocked</span>');
     var stale = Object.keys(L.feeds || {}).filter(function (k) { return !L.feeds[k].fresh; }).map(function (k) { return esc(L.feeds[k].label); });
-    parts.push(stale.length ? '<span class="bad">stale: ' + stale.join(', ') + '</span>' : 'feeds <span class="ok">live</span>');
-    if (L.paradexState && L.paradexState !== 'ok') parts.push('Paradex ' + esc(L.paradexState));
-    parts.push(hms(L.at));
-    $('status').innerHTML = parts.join(' · ');
+    if (stale.length) parts.push('<span class="bad">stale: ' + stale.join(', ') + '</span>');
+    if (L.paradexState && L.paradexState !== 'ok') parts.push('<span class="bad">Paradex ' + esc(L.paradexState) + '</span>');
+    $('status').innerHTML = '· ' + parts.join(' · ');
     settings(p);
     kpis();
     // PR #89: without the live push, the book from the 1 s panel (no placement time: drawn from the last bar)
@@ -425,19 +440,27 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     }
     var D = state.data, lastC = D && D.c ? D.c.filter(function (x) { return x != null; }).pop() : null;
     var px = (L && (L.fair || (L.bbo && (L.bbo.bid + L.bbo.ask) / 2))) || lastC, cap = p && p.limit && px ? p.limit * px : null;
-    var perDay = tot != null && days > 1 / 24 ? tot / days : null;
+    var perDay = tot != null && days >= 50 / 1440 ? tot / days : null;
     k('PnL', tot == null ? '–' : sgn(tot) + ' $', tot == null ? '' : tot >= 0 ? 'ok' : 'bad');
     k('Max drawdown', dd == null ? '–' : (dd ? '−' : '') + n(dd, 2) + ' $', dd ? 'bad' : '');
     // PR #96 (Thierry): the fees taken out of the gross profit (instead of "Per month", the same kind of number as APR)
     var Tt = P && P.totals, fee = Tt ? Tt.fees : null, gross = Tt && Tt.pnl != null && fee != null ? Tt.pnl + fee : null;
     var share = gross > 0 && fee >= 0 ? n(100 * fee / gross, 0) + '% · ' : '';   // short enough for a phone tile
     k('Fees' + (share ? ' · % of gross' : ''), fee == null ? '–' : share + (fee < 0 ? '+' : '') + '$' + n(Math.abs(fee), 2), fee > 0 ? 'bad' : fee < 0 ? 'ok' : '');
-    k('APR' + (cap ? ' on $' + n(cap, 0) : ''), perDay == null || !cap ? '–' : sgn(100 * perDay * 365 / cap, 0) + '%', perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
+    // PR #154 (Thierry): measured against the account's margin = the real Paradex account value (equity) at the start of the
+    // window (the latest reading if none then); "–" when it has not been read. Daily profit = PnL per 24 h over the window,
+    // in $ and % of it. The risk taken for it = the Max leverage tile (largest paper position value ÷ that margin).
+    var RK = P && P.risk, eqA = RK && ((RK.start && RK.start.value) || (RK.now && RK.now.value)), mg = eqA > 0 ? eqA : null;
+    var pc = function (x) { return x == null || !mg ? '' : ' <small>' + sgn(100 * x / mg, 1) + '%</small>'; };
+    k('Daily profit', perDay == null ? '–' : sgn(perDay) + ' $' + pc(perDay), perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
     var lev = P && P.risk ? P.risk.leverage.max : null;
-    k('Max leverage', lev == null ? '–' : n(lev, 2) + '×');
+    // PR #154: with the largest position used, in $ (paper book, max |position| × price in the window)
+    var pk = RK && RK.marginMax > 0 ? RK.marginMax : null;
+    k('Max leverage', lev == null ? (pk ? '<small>$' + n(pk, 0) + '</small>' : '–') : n(lev, 2) + '×' + (pk ? ' <small>$' + n(pk, 0) + '</small>' : ''));
     // PR #96 (Thierry): the total volume traded in the window (paper, the book picked), instead of the position
-    var vol = Tt ? Tt.volume : null;
-    k('Volume traded', vol == null ? '–' : '$' + Math.round(vol).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+    // PR #154 (Thierry): Daily volume = the paper volume per 24 h over the window, in $ and × the account's margin.
+    var vol = Tt ? Tt.volume : null, dv = vol != null && days >= 50 / 1440 ? vol / days : null;
+    k('Daily volume', dv == null ? '–' : '$' + Math.round(dv).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (mg ? ' <small>' + n(dv / mg, dv / mg < 10 ? 1 : 0) + '×</small>' : ''));
     $('kpis').innerHTML = out.join('');
     risk();
   }
@@ -512,7 +535,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     var v = function (s) { var x = p.seriesData.get(s); return x && x.value != null ? x.value.toFixed(1) : '–'; };
     var k = p.seriesData.get(S.fair);
     var c = k && k.close != null ? 'O ' + k.open.toFixed(1) + ' H ' + k.high.toFixed(1) + ' L ' + k.low.toFixed(1) + ' C ' + k.close.toFixed(1) : 'no fair price';
-    h.innerHTML = fmt((p.time - TZ) * 1000) + ' UTC+1 · fair ' + c + '<br>perp ' + v(S.perp) + ' · paper ' + v(S.qBid) + ' / ' + v(S.qAsk);
+    h.innerHTML = (fine() ? clock(fromChart(p.time), K < 1000) : fmt(fromChart(p.time))) + ' · fair ' + c + '<br>perp ' + v(S.perp) + ' · paper ' + v(S.qBid) + ' / ' + v(S.qAsk);
     h.style.display = 'block';
   });
 
@@ -615,13 +638,14 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   // ---------- PR #66: the Tuning screen ----------
   var tab = 'chart', T = { charts: null, busy: false, perf: null };
   function small(el) {
-    return LightweightCharts.createChart(el, {
+    return track(LightweightCharts.createChart(el, {
       autoSize: true, layout: { background: { color: C('bg') }, textColor: C('muted'), fontSize: 11 },
       grid: { vertLines: { color: C('grid') }, horzLines: { color: C('grid') } },
       rightPriceScale: { borderColor: C('line') }, timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal }, handleScroll: false, handleScale: false,
-    });
+    }));
   }
+  function track(c) { allCharts.push(c); c.applyOptions(timeOpts); return c; }
   function makeTuneCharts() {
     var a = small($('pnlChart')), b = small($('posChart')), q = small($('fqChart'));
     var l = function (c, color, w, title) { return c.addLineSeries({ color: color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, title: title, crosshairMarkerVisible: true, priceFormat: { type: 'price', precision: 3, minMove: 0.001 } }); };
@@ -785,7 +809,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
         timeScale: { borderColor: C('line'), timeVisible: true, secondsVisible: false, visible: showTime, rightOffset: 3, minBarSpacing: 0.5 },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal } };
     };
-    var a = LightweightCharts.createChart($('monPrice'), opts(false)), b = LightweightCharts.createChart($('monPos'), opts(true));
+    var a = track(LightweightCharts.createChart($('monPrice'), opts(false))), b = track(LightweightCharts.createChart($('monPos'), opts(true)));
     a.applyOptions({ localization: { priceFormatter: function (p) { return p.toFixed(1); } } });
     var faint = function (c) { return c.length === 7 ? c + '99' : c; };   // the Pro book jumps: bid/ask lines drawn lighter
     M.charts = { a: a, b: b,
@@ -959,7 +983,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   var W = { ws: null, ticket: null, open: false, retry: 0, last: 0, timer: null };
   function wsTicket(t) { W.ticket = t; if (!W.ws && !W.timer) connect(); }
   function pushing() { return W.open && Date.now() - W.last < 3000; }
-  function pushBadge() { $('push').textContent = state.live ? (pushing() ? '· 4 updates a second' : '· updates every second') : ''; }
+  function pushBadge() { $('push').textContent = state.live ? (pushing() ? '· live' : '· live, slow') : ''; }
   function connect() {
     W.timer = null;
     if (W.ws || !W.ticket || !window.WebSocket) return;
