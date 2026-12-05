@@ -669,8 +669,8 @@ async function readRisk({ list, from, to, mins, pnl, cfg }) {
     const q = Math.max(Math.abs(r[9]), v.pos ? Math.max(Math.abs(v.pos[0]), Math.abs(v.pos[1])) : 0);
     levs.push((q * r[3]) / eq);
   }
-  // PR #154 (Thierry): the margin for Daily profit % and the volume × = the most the paper book had committed in the
-  // window: max |position| (inside each minute too) × price, at 1× (paper trading has no leverage of its own).
+  // PR #154 (Thierry): the largest position used in the window, in $: max |position| (inside each minute too) × price,
+  // shown beside Max leverage. (Daily profit % and volume × are measured on the account's value, risk.start/now.)
   let peakUsd = null;
   for (const v of mins) {
     const r = v.row, t = r[0];
