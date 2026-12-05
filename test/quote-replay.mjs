@@ -54,7 +54,8 @@ export function synthetic({ minutes = 30, seed = 7, lagMs = 150, premiumBps = 3,
     while (j + 1 < path.length && path[j + 1][0] <= t - lagMs) j++;
     const level = path[j][1] * (1 + premiumBps / 1e4);
     const bid = Math.floor(level * (1 - apiHalfBps / 1e4) * 10) / 10, ask = Math.ceil(level * (1 + apiHalfBps / 1e4) * 10) / 10;
-    ev.push({ at: t, kind: 'paradex', level, bid, ask, vamp: level * (1 + 0.5e-4 * gauss()) });
+    // PR #129: the Retail best bid/ask around the level (tight book, 0.7 apart), as the recorded rows carry them
+    ev.push({ at: t, kind: 'paradex', level, bid, ask, vamp: level * (1 + 0.5e-4 * gauss()), rb: level - 0.35, ra: level + 0.35 });
     if (rnd() < tradeRate * 0.05) {                               // ordinary takers at the touch
       const side = rnd() < 0.5 ? 'BUY' : 'SELL';
       ev.push({ at: t + 1, kind: 'trade', px: side === 'BUY' ? ask : bid, sz: 0.0005 + 0.002 * rnd(), side, informed: false });
@@ -69,9 +70,9 @@ export function fromCsv(rowsText, tradesText = '') {
   const ev = [];
   for (const r of parse(rowsText)) {
     const ref = r.perpUsd ?? r.binanceUsd;
-    if (ref) ev.push({ at: r.t, kind: 'ref', px: ref, src: r.perpUsd ? 'perp' : 'spot' });
+    if (ref) ev.push({ at: r.t, kind: 'ref', px: ref, src: r.perpUsd ? 'perp' : 'spot', perp: r.perpUsd ?? null, spot: r.binanceUsd ?? null });   // PR #129: both prices
     const level = r.retailBid && r.retailAsk ? (r.retailBid + r.retailAsk) / 2 : r.fair;
-    if (r.bid && r.ask) ev.push({ at: r.t, kind: 'paradex', level, bid: r.bid, ask: r.ask, vamp: r.fair, retailVamp: r.retailVamp });
+    if (r.bid && r.ask) ev.push({ at: r.t, kind: 'paradex', level, bid: r.bid, ask: r.ask, vamp: r.fair, retailVamp: r.retailVamp, rb: r.retailBid, ra: r.retailAsk });
   }
   if (tradesText.trim()) for (const r of parse(tradesText)) ev.push({ at: r.at, kind: 'trade', px: r.price, sz: r.size, side: r.side > 0 ? 'BUY' : 'SELL' });
   return ev.sort((a, b) => a.at - b.at);

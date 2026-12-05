@@ -20,6 +20,8 @@ import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 import { CancelCheck, cancelCheckLines } from './cancel-check.js';
 import { IOMEGA_LABEL } from './internal-omega.js';
+import { FEEDS } from './health.js';
+import { pickReference, nextBasis, marketSnapshot, replayGate, RecordedPrices } from './market-view.js';
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
@@ -30,28 +32,23 @@ export class QuoteReplay {
     if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
     this.cfg = cfg;
     this.clock = null;
-    const s = this.s = { ref: null, refAt: null, px: null, pxAt: null };
+    // PR #129: the market as the maker sees it is built by market-view.js, by the same rules as the live paper books:
+    // the reference (perp while fresh, else spot + the smoothed perp-spot gap), the Paradex limit and the reason texts.
+    const s = this.s = { ref: null, px: null, pxAt: null, basis: null, binance: new RecordedPrices() };
     const rpi = this.rpi = env.QUOTE_VENUE === 'rpi';
     this.rpiStrict = rpi && env.QUOTE_RPI_FILL === 'strict';
     const bookOf = (p) => (!p ? null : rpi ? (p.rb > 0 && p.ra > p.rb ? { bid: p.rb, ask: p.ra } : null) : { bid: p.bid, ask: p.ask });
     const market = {
-      gate: (t) => {
-        const reasons = [];
-        if (s.pxAt == null || t - s.pxAt > 2000) reasons.push('Paradex best/book stale');
-        else if (rpi && !bookOf(s.px)) reasons.push('no Retail book (RPI orders rest there)');
-        if (s.refAt == null || t - s.refAt > 2000) reasons.push('no fresh Binance price (perp and spot both stale)');
-        return { ok: !reasons.length, reasons, reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null };
-      },
+      gate: (t) => replayGate({ t, paradexAt: s.pxAt, reference: this.reference(t),
+        extra: [rpi && s.pxAt != null && t - s.pxAt <= FEEDS.paradex.staleMs && !bookOf(s.px) ? 'no Retail book (RPI orders rest there)' : null] }),
       // For the RPI maker the "book we post into" is the Retail one: clamp and spread come from it.
-      snapshot: () => {
-        const b = bookOf(s.px);
-        return {
-          reference: s.ref ? { src: s.ref.src || 'perp', price: s.ref.px } : null,
-          apiVamp: s.px?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
-          apiSpreadBps: b ? ((b.ask - b.bid) / ((b.ask + b.bid) / 2)) * 1e4 : null,
-          retailMid: s.px?.level ?? null, retailVamp: s.px?.retailVamp ?? s.px?.level ?? null,
-          retailBid: s.px?.rb > 0 ? s.px.rb : null, retailAsk: s.px?.ra > 0 ? s.px.ra : null,   // PR #94: the RPI ladder's book
-        };
+      snapshot: (t) => {
+        const p = s.px, b = bookOf(p);
+        const retailMid = p?.rb > 0 && p?.ra > 0 ? (p.rb + p.ra) / 2 : null;
+        return marketSnapshot({
+          reference: this.reference(t ?? this.clock), apiVamp: p?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
+          retailBid: p?.rb, retailAsk: p?.ra, retailVamp: p?.retailVamp ?? retailMid,   // rows before the Retail VAMP column: its mid
+        });
       },
     };
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
@@ -61,7 +58,7 @@ export class QuoteReplay {
     this.marks = new MarkoutBook();
     const onFill = this.oms.onFill;
     this.oms.onFill = (f) => {
-      const x = { ...f, ref: s.ref?.px ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift();
+      const x = { ...f, ref: s.ref?.price ?? null }; this.fills.push(x); if (this.fills.length > 200) this.fills.shift();
       const L = this.maker.last;
       this.marks.add(f, L?.quoting ? L.centre?.price ?? null : null, x.ref);
       onFill(f);
@@ -82,6 +79,9 @@ export class QuoteReplay {
     this.flow = env.QUOTE_FLOW_CANCEL === 'on' ? new FlowAlarm({ pct: Number(env.QUOTE_FLOW_PCT || 99), windowMs: Number(env.QUOTE_FLOW_WINDOW_MS || 1000) }) : null;
   }
 
+  // The Binance reference at t, by the live rule (market-view.js pickReference).
+  reference(t) { const b = this.s.binance; return pickReference({ perp: b.view('perp', t), spot: b.view('spot', t), basis: this.s.basis }, t); }
+
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
@@ -89,10 +89,19 @@ export class QuoteReplay {
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') {
-        this.marks.onRef(e.at, e.px);   // markouts that are due, measured on the reference just before this one
-        this.cc?.onRef(e.at, e.px);
-        this.s.ref = e; this.s.refAt = e.at; this.refs[e.src === 'spot' ? 'spot' : 'perp']++;
-        this.maker.onReference(e.at, e.px);
+        // PR #129: each Binance price as recorded; the reference is then picked by the live rule (market-view.js).
+        const perp = e.perp !== undefined ? e.perp : e.src === 'spot' ? null : e.px;   // older events: one price
+        const spot = e.spot !== undefined ? e.spot : e.src === 'spot' ? e.px : null;
+        this.s.binance.update(perp, spot, e.at);
+        const pv = this.s.binance.view('perp', e.at), sv = this.s.binance.view('spot', e.at);
+        const fresh = (v, k) => v && e.at - v.at <= FEEDS[k].staleMs;   // the gap is followed while both prices are live
+        if (fresh(pv, 'perp') && fresh(sv, 'spot')) this.s.basis = nextBasis(this.s.basis, pv.price / sv.price - 1, e.at);
+        const r = this.reference(e.at);
+        if (!r) continue;
+        this.marks.onRef(e.at, r.price);   // markouts that are due, measured on the reference just before this one
+        this.cc?.onRef(e.at, r.price);
+        this.s.ref = r; this.refs[r.src === 'perp' ? 'perp' : 'spot']++;
+        this.maker.onReference(e.at, r.price);
       } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
       else if (e.kind === 'flow') { this.maker.onFlow(e.at, e.buy, e.sell); const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
       else if (e.kind === 'trade') {
@@ -129,7 +138,7 @@ export function rowsToEvents(minute) {
   for (const r of minute?.rows || []) {
     const t = v(r, I.t); if (t == null) continue;
     const perp = v(r, I.perp), spot = v(r, I.spot), ref = perp ?? spot;
-    if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot' });
+    if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot', perp, spot });   // PR #129: both prices kept
     const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
     if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv), rb, ra });
     // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)
