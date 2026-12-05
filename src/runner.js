@@ -13,8 +13,11 @@
 //   1. asks "may I trade?" (the feed-health gate) and the CRO veto: closed or paused -> it wants nothing;
 //   2. trims the wish to the budget (position room per side, daily loss, orders per hour);
 //   3. compares the wish with what rests and does only the difference: keep, cancel, place.
+// Build step 3: a slot in the shared portfolio paper account (portfolio.js, runner.account) also passes the
+// account's limits after its own (daily loss, position, self-trade guard, hourly orders).
 // A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
 import { contractParams, applyVeto } from './quoter.js';
+import { describePortfolio } from './portfolio.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -24,8 +27,10 @@ export const CYCLE_MIN_MS = 100, CYCLE_MAX_MS = 60_000;
 export const cycleMs = (slot) => Math.min(CYCLE_MAX_MS, Math.max(CYCLE_MIN_MS, Number(slot?.cycleMs) || CYCLE_MIN_MS));
 
 export class StrategyRunner {
-  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null }) {
+  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null }) {
     Object.assign(this, { slot, strategy, market, oms, now, signal, veto, bookCross, log });
+    this.account = null;
+    if (account) account.join(this);   // sets this.account
     this.cfg = { ...strategy.defaults, ...(slot.settings || {}) };
     this.state = strategy.init ? strategy.init(this.cfg) : {};
     this.lastAt = null;
@@ -34,7 +39,7 @@ export class StrategyRunner {
     this.last = null;
     this.startedAt = null;
     this.stats = { steps: 0, trading: 0, gated: 0, reasons: {}, kept: 0, trimmed: 0, rateHeld: 0, selfCross: 0, lossStops: 0,
-      peak: 0, maxDrawdown: 0, maxAbsPos: 0 };
+      peak: 0, maxDrawdown: 0, maxAbsPos: 0, postOnly: 0, errors: 0, maxOrdersHour: 0, selfTrade: 0, accountTrimmed: 0 };
   }
 
   // The price used to value the position: the fair price when there is one.
@@ -64,6 +69,7 @@ export class StrategyRunner {
     if (!g.ok) reasons = g.reasons;
     else if (p.paused) reasons = ['CRO pause'];
     else if (this.stoppedFor === day) reasons = ['daily loss limit'];
+    else if (this.account && (reasons = this.account.blocked(t, px))) reasons = [reasons];
     else if (pnl != null && b.dailyLossUsd > 0 && pnl - this.dayStartPnl <= -b.dailyLossUsd) {
       this.stoppedFor = day; s.lossStops++; reasons = ['daily loss limit'];
       this.log?.({ event: 'slot.loss_stop', slot: this.slot.id, pnlDay: pnl - this.dayStartPnl });
@@ -72,6 +78,7 @@ export class StrategyRunner {
       for (const r of reasons) s.reasons[r] = (s.reasons[r] || 0) + 1;
       s.gated++;
       this.apply(t, [], 'pull', true);
+      this.account?.watch(t);
       this.last = { t, trading: false, reasons };
       return this.last;
     }
@@ -80,13 +87,16 @@ export class StrategyRunner {
     const ctx = { t, market: m, signal: p, budget: b, own: this.own(px) };
     let wish;
     try { wish = this.strategy.want(ctx, this.cfg, this.state) || { orders: [] }; } catch (e) {
-      this.log?.({ event: 'slot.want_failed', slot: this.slot.id, error: String(e.message || e) });
+      s.errors++;
+      if (s.errors <= 3 || s.errors % 1000 === 0) this.log?.({ event: 'slot.want_failed', slot: this.slot.id, error: String(e.message || e), n: s.errors });
       wish = { orders: [], note: 'strategy error' };
     }
-    const orders = this.trim(wish.orders || [], b);
+    let orders = this.trim(wish.orders || [], b, m);
+    if (this.account) orders = this.account.trim(this, orders, t, p.sizeMult);
     s.trading++;
     // 3. Do only the difference.
     const did = this.apply(t, orders, null, false);
+    this.account?.watch(t);
     this.last = { t, trading: true, note: wish.note ?? null, wanted: orders.length, ...did };
     return this.last;
   }
@@ -104,10 +114,16 @@ export class StrategyRunner {
   }
 
   // Budget layer 1: well-formed orders only; never a bid at or above its own ask (it would trade with itself);
-  // per side, the wanted size never takes the position past maxPos (orders kept in the strategy's order, nearest
-  // first; one that does not fit is dropped).
-  trim(orders, b) {
-    const ok = orders.filter((o) => (o.side === 'BUY' || o.side === 'SELL') && o.price > 0 && o.size > 0);
+  // post-only (step 3): never a bid at or above Paradex's best ask, nor an ask at or below its best bid (Paradex
+  // would refuse it); per side, the wanted size never takes the position past maxPos (orders kept in the strategy's
+  // order, nearest first; one that does not fit is dropped).
+  trim(orders, b, m = null) {
+    let ok = orders.filter((o) => (o.side === 'BUY' || o.side === 'SELL') && o.price > 0 && o.size > 0);
+    if (m) {
+      const n = ok.length;
+      ok = ok.filter((o) => (o.side === 'BUY' ? !(m.apiAsk > 0 && o.price >= m.apiAsk) : !(m.apiBid > 0 && o.price <= m.apiBid)));
+      this.stats.postOnly += n - ok.length;
+    }
     const bids = ok.filter((o) => o.side === 'BUY'), asks = ok.filter((o) => o.side === 'SELL');
     if (bids.length && asks.length && Math.max(...bids.map((o) => o.price)) >= Math.min(...asks.map((o) => o.price))) {
       this.stats.selfCross++;
@@ -138,8 +154,14 @@ export class StrategyRunner {
       this.stats.rateHeld++;
       return { placed: 0, cancelled: 0, kept: rest.length, held: true };
     }
+    // Build step 3: the shared account's hourly budget too (all its strategies together).
+    if (!force && this.account?.rateFull(t, toPlace.length)) {
+      this.stats.rateHeld++;
+      return { placed: 0, cancelled: 0, kept: rest.length, held: true, by: 'account' };
+    }
     for (const o of toCancel) this.oms.cancel(o.id, t, why);
-    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); }
+    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); this.account?.placed(t); }
+    if (this.placedAt.length > this.stats.maxOrdersHour) this.stats.maxOrdersHour = this.placedAt.length;
     this.stats.kept += used.size;
     return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size };
   }
@@ -148,7 +170,7 @@ export class StrategyRunner {
     const m = this.market.snapshot(t), px = this.markPx(m);
     const c = this.oms.counts;
     return {
-      slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.slot.account,
+      slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
       upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
       counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0 },
@@ -160,8 +182,10 @@ export class StrategyRunner {
 
 // Wire a runner to the live Observer (recorder.js): the 100 ms tick and every Paradex trade (paper fills).
 // Returns a function that unhooks it.
+// Build step 3: a portfolio slot's trades go through its account (one handler for all its strategies; a Set keeps
+// it once).
 export function attachRunner(obs, runner) {
-  const trade = (tr) => runner.oms.onTrade(tr);
+  const trade = runner.account ? runner.account.onTrade : (tr) => runner.oms.onTrade(tr);
   const tick = (t) => runner.tick(t);
   obs.feed.tradeListeners.add(trade);
   obs.runners.add(tick);
@@ -169,7 +193,7 @@ export function attachRunner(obs, runner) {
 }
 
 // The /strategies answer (fixed-width text, Telegram and the app).
-export function describeStrategies(list) {
+export function describeStrategies(list, account = null) {
   if (!list.length) return 'No strategy slot runs (slots.js; turn one on in wrangler.toml, e.g. SLOT_FSQ = "on").';
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
@@ -181,19 +205,22 @@ export function describeStrategies(list) {
     lines.push('', `${st.slot}: ${st.label} (${st.account} paper account), up ${Math.round(st.upMs / 60_000)} min`);
     if (!L) lines.push('  No step yet.');
     else if (!L.trading) lines.push(`  Now: NOT trading (${L.reasons.join('; ')})`);
-    else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ' (held: hourly order budget used up, old quotes kept)' : ''}`);
+    else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ` (held: ${L.by === 'account' ? "the account's" : 'its'} hourly order budget used up, old quotes kept)` : ''}`);
     if (!st.resting.length) lines.push('  Resting: nothing');
     for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${o.remaining}${st.mark ? `  ${n(((o.price - st.mark) / st.mark) * 10_000, 1)} bp from fair` : ''}`);
     lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants`);
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
-    lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.lossStops} daily-loss stops`);
+    lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.postOnly || 0} orders through Paradex's book, ${s.lossStops} daily-loss stops`);
+    if (st.account !== 'solo') lines.push(`  Account said no: ${s.accountTrimmed || 0} orders past the account's position limit, ${s.selfTrade || 0} orders that would have traded with another of our strategies`);
+    if (s.errors) lines.push(`  Strategy errors caught: ${s.errors} (it wanted nothing on those steps)`);
     const top = Object.entries(s.reasons).sort((a, b2) => b2[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.steps)}`).join('; ');
     if (top) lines.push(`  Blocked by: ${top}`);
     lines.push(`  Position ${n(st.position, 4)} BTC (max ${n(s.maxAbsPos, 4)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
   }
-  lines.push('', 'Records: each slot keeps its own exchange-style records (orders, fills, position) like the paper books.');
+  if (account) lines.push('', describePortfolio(account));
+  lines.push('', 'Records: each slot keeps its own exchange-style records (orders, fills, position) like the paper books; the portfolio account keeps one more set with all its strategies together (h1r:pf:).');
   lines.push('Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
   return lines.join('\n');
 }

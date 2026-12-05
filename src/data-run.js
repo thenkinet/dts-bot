@@ -47,7 +47,7 @@ export async function runDataJob({ kind, fileKind = 'rows', from, to, settings =
     return { text: `${describeFlow(out)}\n${secs()}` };
   }
   if (kind === 'replay') {
-    const out = await replayStored({ readMinutes, from, to, variants: replayVariants(settings), slots: runningSlots(settings), env: settings, pause });   // PR #133: + the strategy slots
+    const out = await replayStored({ readMinutes, from, to, variants: replayVariants(settings), slots: runningSlots(settings, { drills: true }), env: settings, pause });   // PR #133: + the strategy slots; step 3: + the drill (/replay ... SLOT_BAD=on)
     return { text: `${describeReplay(out)}\n${secs()}` };
   }
   const kinds = kind === 'file' ? [fileKind === 'trades' ? 'trades' : 'rows'] : ['rows', 'trades'];

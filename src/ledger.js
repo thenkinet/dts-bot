@@ -13,12 +13,13 @@
 // Read-only bookkeeping: nothing here can place, change or cancel an order. It is called from the paper order
 // book (paper-oms.js) and from Paradex's private channels (orders, fills); saved once a minute (recorder.js).
 import { PAPER_BOOKS } from './books.js';
-import { SLOT_IDS } from './slots.js';
+import { SLOT_IDS, PORTFOLIO } from './slots.js';
 
 export const LEDGER_PREFIX = 'h1r:';
 // The accounts with records: our real Paradex account and each paper book.
 // PR #130: plus one per strategy slot (slots.js), so their records are saved, kept and archived the same way.
-export const LEDGER_NAMES = ['paradex', ...PAPER_BOOKS.map((b) => b.id), ...SLOT_IDS];
+// Build step 3: plus the shared portfolio paper account ('pf'), which records every order of its slots, as Paradex will.
+export const LEDGER_NAMES = ['paradex', ...PAPER_BOOKS.map((b) => b.id), ...SLOT_IDS, PORTFOLIO.id];
 export const ledgerPrefix = (name) => `${LEDGER_PREFIX}${name}:`;
 export const ORDER_EVENT_COLS = ['t', 'order_id', 'status', 'side', 'type', 'price', 'size', 'remaining', 'flags', 'reason'];
 export const FILL_EVENT_COLS = ['t', 'fill_id', 'order_id', 'side', 'price', 'size', 'fee', 'liquidity', 'rpi'];
@@ -137,6 +138,15 @@ export function paradexOpenOrders(reply, market) {
 // how (PaperOms onDone): 0 = re-quote cancel, 1 = filled, 2 = fast cancel, 3 = pulled (gate closed).
 const CANCEL_REASON = { 0: 'USER_CANCELED', 1: 'FILLED', 2: 'USER_CANCELED:fast', 3: 'USER_CANCELED:pull' };
 export function paperFlags(o) { return ['POST_ONLY', o.role === 'rpi' ? 'RPI' : null, o.role || null].filter(Boolean).join('|'); }
+
+// Build step 3: one paper order book writing into several accounts' records (its slot's and the portfolio's).
+export function fanOutHooks(...hooks) {
+  return {
+    placed: (...a) => { for (const h of hooks) h.placed(...a); },
+    filled: (...a) => { for (const h of hooks) h.filled(...a); },
+    done: (...a) => { for (const h of hooks) h.done(...a); },
+  };
+}
 
 export function paperLedgerHooks(ledger) {
   return {

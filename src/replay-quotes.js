@@ -24,6 +24,7 @@ import { FEEDS } from './health.js';
 import { pickReference, nextBasis, marketSnapshot, replayGate, RecordedPrices } from './market-view.js';
 import { StrategyRunner } from './runner.js';
 import { STRATEGIES } from './slots.js';
+import { Portfolio, describePortfolio, drillVerdict } from './portfolio.js';
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
@@ -187,15 +188,65 @@ export class SlotReplay {
   }
 }
 
-// PR #133: the strategy slots' part of the /replay answer.
-export function describeSlotReplay(slots) {
+// Build step 3: the slots of the shared portfolio paper account, replayed together: one market, one clock, one
+// account (portfolio.js), each slot still with its own paper book and markouts. A drill slot ("bad strategy") gets
+// a verdict: did every guard hold?
+export class PortfolioReplay {
+  constructor(slots, env = {}) {
+    const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
+    this.clock = null; this.firstAt = null; this.nextTick = null; this.events = 0;
+    this.mkt = new ReplayMarket({ now: () => this.clock });
+    this.account = new Portfolio();
+    this.members = slots.map((slot) => {
+      const oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
+      const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account });
+      const x = { slot, oms, runner, marks: new MarkoutBook(), fills: [] };
+      oms.onFill = (f) => {
+        x.fills.push(f); if (x.fills.length > 200) x.fills.shift();
+        x.marks.add(f, runner.markPx(this.mkt.snapshot(f.at)), this.mkt.s.ref?.price ?? null);
+      };
+      return x;
+    });
+  }
+  feed(events) {
+    for (const e of events) {
+      if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
+      this.clock = Math.max(this.clock, e.at);
+      this.events++;
+      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { for (const x of this.members) x.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
+      else if (e.kind === 'paradex') this.mkt.onParadex(e);
+      else if (e.kind === 'trade') this.account.onTrade(e);
+    }
+    return this;
+  }
+  result() {
+    const t = this.clock ?? 0, minutes = this.firstAt == null ? 0 : (t - this.firstAt) / 60_000;
+    const slots = this.members.map((x) => {
+      const st = x.runner.status(t), mk = x.marks.result();
+      return { label: x.slot.id, st, mk, fills: x.fills, markoutBps: mk.all.mv[MARKOUT_MS / 1000],
+        split: { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: (st.pnl ?? 0) - mk.spreadUsd + st.fees }, minutes };
+    });
+    const px = this.members[0] ? this.members[0].runner.markPx(this.mkt.snapshot(t)) : null;
+    const account = this.account.status(t, px);
+    const drill = this.members.some((x) => x.slot.drill) ? drillVerdict(account, slots.map((r) => r.st)) : null;
+    return { slots, account, drill, minutes };
+  }
+}
+
+// PR #133: the strategy slots' part of the /replay answer. Build step 3: + the portfolio account and the drill.
+export function describeSlotReplay(slots, portfolio = null) {
   if (!slots?.length) return '';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
   const head = `${'slot'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'DD$'.padStart(6)}${'ord/m'.padStart(7)}${'held'.padStart(6)}`;
   const line = (r) => `${`${r.st.slot} ${r.st.strategy}`.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}${n(r.st.stats.maxDrawdown, 2).padStart(6)}`
     + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${String(r.st.stats.rateHeld).padStart(6)}`;
-  return ['Strategy slots (portfolio design, same data, same paper fill rules; each its own paper account):', head, ...slots.map(line),
-    'held = steps where the hourly order budget kept the old quotes. 1 s markout as above.'].join('\n');
+  const out = ['Strategy slots (portfolio design, same data, same paper fill rules; "solo" = its own paper account, "pf" = the shared portfolio account):', head,
+    ...slots.map((r) => `${line(r)}  ${r.st.account}`),
+    'held = steps where an hourly order budget kept the old quotes. 1 s markout as above.'];
+  if (portfolio?.account) out.push('', describePortfolio(portfolio.account));
+  if (portfolio?.drill) out.push('', `"Bad strategy" drill: ${portfolio.drill.pass ? 'EVERY GUARD HELD' : 'A GUARD FAILED'}`, ...portfolio.drill.lines.map((l) => `  ${l}`));
+  return out.join('\n');
 }
 
 // One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
@@ -225,13 +276,24 @@ export function tradesToEvents(minute) {
 
 const byTime = (a, b) => a.at - b.at;
 
+// Solo slots and the portfolio's slots in one list (solo first), and the portfolio's account and drill apart.
+function slotResults(slotRuns) {
+  const slots = [], pf = slotRuns.find((x) => x instanceof PortfolioReplay);
+  for (const x of slotRuns) if (!(x instanceof PortfolioReplay)) slots.push(x.result());
+  if (!pf) return { slots };
+  const r = pf.result();
+  return { slots: [...slots, ...r.slots], portfolio: { account: r.account, drill: r.drill } };
+}
+
 // Replay the engine's own saved hours. readMinutes(prefix, from, to) -> [{ cols, rows }] (saved minutes
 // in [from, to)). variants: [{ label, env }] run side by side over the same data, read once.
 // pause(): called between slices, so the live feed keeps running while this works.
 // PR #133: slots = strategy slots (slots.js) replayed beside them, each on its own paper account (env: the settings).
 export async function replayStored({ readMinutes, from, to, variants, slots = [], env = {}, sliceMs = 10 * 60_000, pause = async () => {} }) {
   const runs = variants.map((v) => ({ ...v, r: new QuoteReplay(v.env, v.opts) }));
-  const slotRuns = slots.map((s) => new SlotReplay(s, env));
+  const slotRuns = slots.filter((s) => s.account !== 'portfolio').map((s) => new SlotReplay(s, env));
+  const pfSlots = slots.filter((s) => s.account === 'portfolio');
+  if (pfSlots.length) slotRuns.push(new PortfolioReplay(pfSlots, env));   // build step 3: one shared account
   let rows = 0, trades = 0;
   for (let a = from; a < to; a += sliceMs) {
     const b = Math.min(to, a + sliceMs);
@@ -244,7 +306,7 @@ export async function replayStored({ readMinutes, from, to, variants, slots = []
     for (const sr of slotRuns) sr.feed(ev);
     await pause();
   }
-  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })), slots: slotRuns.map((x) => x.result()) };
+  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })), ...slotResults(slotRuns) };
 }
 
 // The /replay answer: one line per setting, then what it means.
@@ -279,7 +341,7 @@ export function describeReplay(out) {
     'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
     '',
     qualityTable(out.runs),
-    ...(out.slots?.length ? ['', describeSlotReplay(out.slots)] : []),
+    ...(out.slots?.length ? ['', describeSlotReplay(out.slots, out.portfolio)] : []),
   ].join('\n');
 }
 
