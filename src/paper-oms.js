@@ -17,8 +17,8 @@ export class PaperOms {
   // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
   // idPrefix (PR #130): a strategy slot's name, so its order ids say whose they are ("fsq-p12"); none for the books.
   // exchange (PR #134): who decides fills (paper-exchange.js); by default one with the measured delays ackMs / cancelMs.
-  // takerFeeBps (build step 4): the fee of a taker order (Paradex Pro taker fee ASSUMED 2 bp, unverified).
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, takerFeeBps = 2, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
+  // takerFeeBps (build step 4): the fee of a taker order (Paradex Pro taker fee 4.5 bp base, per its fee docs read 30 Nov; 1.75 bp only with discounts; Retail 0).
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, takerFeeBps = 4.5, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
     Object.assign(this, { makerFeeBps, rpiFeeBps, takerFeeBps, onFill, onDone, now, idPrefix });
     this.takes = [];           // build step 4: taker orders sent, not at Paradex yet ({ id, side, size, limitPx, sentAt, liveAt, taker: true })
     this.exchange = exchange || new PaperExchange({ ackMs, cancelMs });

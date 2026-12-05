@@ -47,7 +47,7 @@ t('a taker order fills at Paradex\'s best price after the 14 ms delay, with the 
   assert.equal(oms.position, LOT);
   assert.equal(oms.fills.at(-1).price, 60_020);
   assert.equal(oms.fills.at(-1).liquidity, 'TAKER');
-  assert.ok(Math.abs(oms.fees - (LOT * 60_020 * 2) / 10_000) < 1e-12, '2 bp taker fee (assumed)');
+  assert.ok(Math.abs(oms.fees - (LOT * 60_020 * 4.5) / 10_000) < 1e-12, '4.5 bp Pro taker fee');
   assert.equal(oms.counts.takesFilled, 1);
   const rec = ledger.drain(2000, 60_000);
   assert.equal(rec.fills[0][7], 'TAKER');
