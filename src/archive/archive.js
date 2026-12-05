@@ -115,7 +115,7 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
   const out = await source.collect(hour, { readRange, readAccount, market, env, fetch: fetchFn, now });
   const files = {}, missing = [];
   for (const [name, d0] of Object.entries(out)) {
-    if (!d0 || typeof d0 !== 'object' || !d0.dataset) continue;   // not a file (e.g. a source's own note, PR #130)
+    if (!d0 || typeof d0 !== 'object' || !d0.dataset) continue;   // not a file (e.g. a source's own note, PR #132)
     let d = d0;
     if (typeof d0.stream === 'function') {   // PR #127: written piece by piece (d0.stream(write) -> { lines, minutes })
       const key = filePath({ venue: d0.venue, market: d0.market || market, dataset: d0.dataset, hour, step });
@@ -193,7 +193,7 @@ export async function runArchive({ sources, env, readRange, readAccount, fetchFn
           const rec = await archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version });
           r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null, ...(rec.alert ? { alert: rec.alert } : {}) });
         } catch (e) {
-          // PR #130: a history day that fails (Paradex busy) no longer blocks the older days behind it: noted, and the
+          // PR #132: a history day that fails (Paradex busy) no longer blocks the older days behind it: noted, and the
           // run goes on to the next one; the failed day is tried again next run. Our own recording still stops here
           // (oldest first: its hours must not be skipped).
           r.error = `${new Date(hour).toISOString().slice(0, source.kind === 'history' && stepOf(source) >= DAY ? 10 : 13).replace('T', ' ')}: ${String(e?.message || e).slice(0, 300)}`;
@@ -267,7 +267,7 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
     if (last.done === false) {
       lines.push(`Last run: stopped in ${last.current || '?'} (started ${ago(last.startedAt ?? last.at)} min ago, not finished).`);
     } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);
-    // PR #130: the error in full, cut into short lines so it fits on a phone (it was cut off at the screen's edge).
+    // PR #132: the error in full, cut into short lines so it fits on a phone (it was cut off at the screen's edge).
     for (const r of errs) lines.push(...wrap(`${r.source} failed: ${r.error}`, 44).map((l, i) => `${i ? '    ' : '  '}${l}`));
   }
   return `Archive (Cloudflare R2, private)\n${lines.join('\n')}`;

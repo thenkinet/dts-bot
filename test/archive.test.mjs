@@ -289,7 +289,7 @@ await t('Paradex history (PR #115): one day of trades (all pages), candles last/
   assert.equal(klineRow([1, '2', 3, 4, 5, 6])[1], 2);
 });
 
-await t('PR #130: Paradex history: a busy answer is retried, a refused day keeps its candles, a failed day does not block older days; errors wrap', async () => {
+await t('PR #132: Paradex history: a busy answer is retried, a refused day keeps its candles, a failed day does not block older days; errors wrap', async () => {
   const e = { MARKET: 'BTC-USD-PERP', PARADEX_ENV: 'prod', ARCHIVE_PARADEX_FROM: '2026-11-30' };
   const now = Date.parse('2026-12-04T09:00:00Z');
   const ok = (q) => (q.pathname.endsWith('/klines') ? Response.json({ results: [[Number(q.searchParams.get('start_at')), 1, 1, 1, 1, 0]] }) : Response.json({ results: [], next: null }));

@@ -17,7 +17,7 @@ const MAX_PAGES = 400;               // safety: at most 400 pages of trades (400
 const cell = (v) => (v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v));
 const sideOf = (s) => (String(s).toUpperCase() === 'BUY' ? 1 : String(s).toUpperCase() === 'SELL' ? -1 : '');
 
-// PR #130: gentler on Paradex. A short pause between pages, and a "too many requests" (429) or server error (5xx)
+// PR #132: gentler on Paradex. A short pause between pages, and a "too many requests" (429) or server error (5xx)
 // is retried after a wait instead of failing the whole day at once. Tests set the waits to 0.
 export const HISTORY_TIMING = { pageMs: 100, retryMs: 3000, retries: 3 };
 const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : null);
@@ -75,7 +75,7 @@ export const paradexHistorySource = {
     const m = encodeURIComponent(market);
     const out = {};
 
-    // PR #130: if Paradex refuses the trades of this day for good (a 4xx such as "too far back"), the day is still
+    // PR #132: if Paradex refuses the trades of this day for good (a 4xx such as "too far back"), the day is still
     // saved with its candles and funding, and the progress file says why its trades are missing.
     let trades = [];
     try {
