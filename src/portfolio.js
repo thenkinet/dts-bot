@@ -101,8 +101,8 @@ export class Portfolio {
           }
         }
         if (k.expire.length) { s.stpExpired = (s.stpExpired || 0) + k.expire.length; runner.stats.stpExpired = (runner.stats.stpExpired || 0) + k.expire.length; }
-      } else if (k.side === 'BUY' && othersAsk < Infinity && !(k.limitPx < othersAsk - EPS)) { k.limitPx = Math.round((othersAsk - 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
-      else if (k.side === 'SELL' && othersBid > -Infinity && !(k.limitPx > othersBid + EPS)) { k.limitPx = Math.round((othersBid + 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      } else if (k.side === 'BUY' && othersAsk < Infinity && !(k.limitPx < othersAsk - EPS)) { k.limitPx = runner.spec.price(othersAsk - runner.spec.tick, 'BUY'); s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      else if (k.side === 'SELL' && othersBid > -Infinity && !(k.limitPx > othersBid + EPS)) { k.limitPx = runner.spec.price(othersBid + runner.spec.tick, 'SELL'); s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
       if (k.size <= room[k.side] + EPS) { room[k.side] -= k.size; outTakes.push(k); } else { s.trimmed++; runner.stats.accountTrimmed = (runner.stats.accountTrimmed || 0) + 1; }
     }
     const out = [];

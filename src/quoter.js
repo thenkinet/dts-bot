@@ -11,6 +11,7 @@
 //   ladder     the price levels of each side and the lots on each (scaled-beta profile, profile.js).
 //   diff       which resting orders to keep, cancel or place, keeping queue place where we can.
 import { profileLots } from './profile.js';
+import { onTick } from './market-spec.js';
 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const num = (v, d) => { const n = Number(v); return v == null || v === '' || !Number.isFinite(n) ? d : n; };
@@ -309,14 +310,7 @@ export function sideModes(L, modeBase = 0.5) {
 }
 
 // ---- Ladder -------------------------------------------------------------------------------------
-const floorTick = (p, tick) => Math.floor(p / tick + 1e-9) * tick;
-const ceilTick = (p, tick) => Math.ceil(p / tick - 1e-9) * tick;
-const POW = new Map();   // tick -> 10^(decimals + 1), so prices are rounded without string work (hot path)
-const roundPx = (p, tick) => {
-  let f = POW.get(tick);
-  if (f == null) { f = 10 ** Math.max(0, Math.ceil(-Math.log10(tick)) + 1); POW.set(tick, f); }
-  return Math.round(p * f) / f;
-};
+// PR #147: prices go onto the tick by the one rounding rule (market-spec.js onTick: bids down, asks up).
 
 // n prices for one side, nearest first, evenly spread in bp over [half, half + depth], on the tick grid,
 // never crossing Paradex's best price on the other side (so each would rest as post-only).
@@ -324,10 +318,9 @@ export function ladderPrices({ side, centre: c, halfBps, depthBps, levels, tick,
   const out = [];
   for (let i = 0; i < levels; i++) {
     const d = (halfBps + (levels > 1 ? (depthBps * i) / (levels - 1) : 0)) / 10_000;
-    let p = side === 'BUY' ? floorTick(c * (1 - d), tick) : ceilTick(c * (1 + d), tick);
-    if (side === 'BUY' && bestAsk > 0) p = Math.min(p, floorTick(bestAsk - tick, tick));
-    if (side === 'SELL' && bestBid > 0) p = Math.max(p, ceilTick(bestBid + tick, tick));
-    p = roundPx(p, tick);
+    let p = onTick(side === 'BUY' ? c * (1 - d) : c * (1 + d), tick, side);
+    if (side === 'BUY' && bestAsk > 0) p = Math.min(p, onTick(bestAsk - tick, tick, 'BUY'));
+    if (side === 'SELL' && bestBid > 0) p = Math.max(p, onTick(bestBid + tick, tick, 'SELL'));
     if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -367,10 +360,11 @@ export function quoteBook(cfg, s) {
     // PR #79: the side that reduces the position never quotes past the average entry (no loss on closing).
     const reducing = (side === 'SELL' && s.position > 0) || (side === 'BUY' && s.position < 0);
     if (reducing && s.noLossEntry > 0) {
-      const lim = side === 'SELL' ? Math.ceil(s.noLossEntry / cfg.tick - 1e-9) * cfg.tick : Math.floor(s.noLossEntry / cfg.tick + 1e-9) * cfg.tick;
+      const lim = onTick(s.noLossEntry, cfg.tick, side);
       const step = (s.depthBps / Math.max(1, cfg.levels - 1)) / 10_000;
       // levels that would sit past the entry move to the entry and beyond, keeping their spacing
-      prices = prices.map((p, i) => (side === 'SELL' ? Math.max(p, roundPx(lim * (1 + step * i), cfg.tick)) : Math.min(p, roundPx(lim * (1 - step * i), cfg.tick))));
+      // PR #147: each floor rounded toward no loss (an ask up, a bid down); before, to the nearest tick (could be 1 tick short).
+      prices = prices.map((p, i) => (side === 'SELL' ? Math.max(p, onTick(lim * (1 + step * i), cfg.tick, 'SELL')) : Math.min(p, onTick(lim * (1 - step * i), cfg.tick, 'BUY'))));
     }
     const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: kappas[side], lots });
     prices.forEach((price, i) => { if (per[i]) orders.push({ side, price, size: Number((per[i] * cfg.lot).toFixed(8)), level: i, role: 'ladder' }); });

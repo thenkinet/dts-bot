@@ -7,11 +7,13 @@
 // the strategy. No skew, no exits: its budget alone stops it adding beyond its maximum position.
 //
 // The plug (runner.js): want(ctx, cfg, state) returns { orders: [{ side, price, size }], note }.
+import { onTick as specOnTick } from '../market-spec.js';
 
 export const fixedSpread = {
   name: 'fixed-spread',
   label: 'Fixed-spread quoter',
-  defaults: { halfBps: 5, requoteBps: 2, lots: 1, tick: 0.1 },
+  // PR #147: the tick is Paradex's (ctx.spec, market-spec.js); a `tick` setting would override it (tests only).
+  defaults: { halfBps: 5, requoteBps: 2, lots: 1 },
   init: () => ({ anchor: null, requotes: 0 }),
 
   want(ctx, cfg, st) {
@@ -21,7 +23,7 @@ export const fixedSpread = {
       if (st.anchor != null) st.requotes++;
       st.anchor = fair;
     }
-    const tick = cfg.tick, size = Math.round(cfg.lots * ctx.budget.lot * 1e8) / 1e8;
+    const tick = cfg.tick ?? ctx.spec?.tick ?? 0.1, size = Math.round(cfg.lots * ctx.budget.lot * 1e8) / 1e8;
     let bid = onTick(st.anchor * (1 - cfg.halfBps / 10_000), tick, 'down');
     let ask = onTick(st.anchor * (1 + cfg.halfBps / 10_000), tick, 'up');
     // Post-only: never at or through the other side of Paradex's book (it would be refused).
@@ -34,8 +36,6 @@ export const fixedSpread = {
   },
 };
 
-// A price on Paradex's tick: rounded down (bids) or up (asks), without float noise.
-export function onTick(p, tick, way) {
-  const n = way === 'up' ? Math.ceil(p / tick - 1e-9) : Math.floor(p / tick + 1e-9);
-  return Number((n * tick).toFixed(6));
-}
+// A price on Paradex's tick: rounded down (bids) or up (asks), without float noise. PR #147: the one rule in
+// market-spec.js; 'down' / 'up' kept for this file's callers.
+export function onTick(p, tick, way) { return specOnTick(p, tick, way === 'up' ? 'SELL' : 'BUY'); }
