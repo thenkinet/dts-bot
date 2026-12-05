@@ -13,7 +13,12 @@
 //             hour; dailyLossUsd: it stops for the rest of the UTC day past this loss
 //   settings  the strategy's own settings, on top of its defaults
 //
-// Adding a strategy = one file in strategies/ + one line here.
+// Families and sub-strategies (Thierry, 5 Dec 2026): a strategy FILE is a family; each slot runs it with its own
+// settings, so one family can run as many sub-strategies as there are lines. Universal execution (today's maker.js)
+// is the meta-strategy family that will have many slots, one per parameter combination (the 4 paper books become
+// 4 of its slots, build step 6). The simple test strategies are other, independent families beside it.
+//
+// Adding a sub-strategy = one line here. Adding a new strategy = one file in strategies/ + one line here.
 import { fixedSpread } from './strategies/fixed-spread.js';
 
 export const STRATEGIES = { 'fixed-spread': fixedSpread };
