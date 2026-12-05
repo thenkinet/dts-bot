@@ -7,7 +7,8 @@
 //   ctx.own      its own position, PnL, resting orders (never another strategy's)
 //   ctx.budget   its limits: lot, max position, orders per hour (shrunk by the CRO veto)
 //   ctx.signal   its q*, ω, κ (today the contract defaults; per-strategy signals come with contract v2)
-// every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick.
+// every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick, OR sooner when the fair price has moved
+// slot.moveBps or more since the last cycle (Thierry, 5 Dec: cycles follow volatility; default MOVE_BPS, 0 = time only).
 // and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
 // Build step 4: it may also ask to "take now": take: [{ side, size, limitBps }] = taker orders (IOC) with a price
 // limit limitBps beyond Paradex's best opposite price when sent (default 10; step 5). They pass the same budget, account limits and order budget first.
@@ -30,6 +31,12 @@ const DAY = 86_400_000;
 // The cycle time (Thierry, 5 Dec): never faster than the engine's 100 ms tick, never slower than a minute.
 export const CYCLE_MIN_MS = 100, CYCLE_MAX_MS = 60_000;
 export const cycleMs = (slot) => Math.min(CYCLE_MAX_MS, Math.max(CYCLE_MIN_MS, Number(slot?.cycleMs) || CYCLE_MIN_MS));
+// Move-triggered cycles (Thierry, 5 Dec): a new cycle also starts as soon as the fair price is MOVE_BPS (2 bp, about
+// two typical 1-second BTC moves) away from where the last cycle saw it, still at most once per 100 ms engine tick.
+// Quiet market: cycles every cycleMs; busy market: sooner. The order budgets still decide what can be sent.
+export const MOVE_BPS = 2;
+export const moveBps = (slot) => { const v = Number(slot?.moveBps ?? MOVE_BPS); return Number.isFinite(v) && v > 0 ? v : 0; };
+const HOUR = 3_600_000;
 
 export class StrategyRunner {
   constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null }) {
@@ -39,6 +46,7 @@ export class StrategyRunner {
     this.cfg = { ...strategy.defaults, ...(slot.settings || {}) };
     this.state = strategy.init ? strategy.init(this.cfg) : {};
     this.lastAt = null;
+    this.lastFair = null;          // the fair price the last cycle saw (move-triggered cycles)
     this.placedAt = [];            // send times of the last hour's new orders (the order-rate budget)
     // PR #140: a solo slot's own paper account also has its Paradex profile's order limits (order-budget.js); a
     // portfolio slot uses its account's instead.
@@ -49,7 +57,7 @@ export class StrategyRunner {
     this.last = null;
     this.startedAt = null;
     this.stats = { steps: 0, trading: 0, gated: 0, reasons: {}, kept: 0, trimmed: 0, rateHeld: 0, selfCross: 0, lossStops: 0,
-      peak: 0, maxDrawdown: 0, maxAbsPos: 0, postOnly: 0, errors: 0, maxOrdersHour: 0, selfTrade: 0, accountTrimmed: 0 };
+      peak: 0, maxDrawdown: 0, maxAbsPos: 0, postOnly: 0, errors: 0, maxOrdersHour: 0, selfTrade: 0, accountTrimmed: 0, moveCycles: 0 };
   }
 
   // The price used to value the position: the fair price when there is one.
@@ -62,11 +70,17 @@ export class StrategyRunner {
     const m = this.market.snapshot(t);
     this.oms.onTakes?.(t, m.apiBid, m.apiAsk);   // build step 4: taker orders that have reached Paradex
     if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
-    if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) return this.last;
+    const px = this.markPx(m);
+    if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) {
+      const mv = moveBps(this.slot);
+      if (!(mv > 0 && px > 0 && this.lastFair > 0 && (Math.abs(px - this.lastFair) / this.lastFair) * 10_000 >= mv)) return this.last;
+      this.stats.moveCycles++;
+    }
     this.lastAt = t;
+    if (px > 0) this.lastFair = px;
     const s = this.stats;
     s.steps++;
-    const px = this.markPx(m), pnl = px ? this.oms.pnl(px) : null;
+    const pnl = px ? this.oms.pnl(px) : null;
     if (pnl != null) { s.peak = Math.max(s.peak, pnl); s.maxDrawdown = Math.max(s.maxDrawdown, s.peak - pnl); }
     s.maxAbsPos = Math.max(s.maxAbsPos, Math.abs(this.oms.position));
 
@@ -208,12 +222,21 @@ export class StrategyRunner {
     return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size, ...(takes.length ? { took: takes.length } : {}) };
   }
 
+  // Fill rate (Thierry, 5 Dec: every slot always measures it, to watch itself): fills an hour since the start and in
+  // the last hour, and the share of the orders it placed that ended up filled.
+  fillRate(t = this.now()) {
+    const c = this.oms.counts, up = this.startedAt == null ? 0 : t - this.startedAt;
+    const lastHour = this.oms.fills.filter((f) => f.at > t - HOUR).length;
+    return { perHour: up >= 60_000 ? (c.fills * HOUR) / up : null, lastHour, ofOrders: c.placed ? (c.filledOrders || 0) / c.placed : null,
+      capped: lastHour >= this.oms.fills.length && this.oms.fills.length >= 200 };
+  }
+
   status(t = this.now()) {
     const m = this.market.snapshot(t), px = this.markPx(m);
     const c = this.oms.counts;
     return {
       slot: this.slot.id, profile: this.account ? this.account.orders.profile : this.venue.profile, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
-      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
+      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), moveBps: moveBps(this.slot), fillRate: this.fillRate(t), last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
       counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0,
         takes: c.takes || 0, takesFilled: c.takesFilled || 0, takesMissed: c.takesMissed || 0, takerVolume: c.takerVolume || 0 },
@@ -251,7 +274,9 @@ export function describeStrategies(list, account = null) {
     else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ` (held: ${L.by === 'account' ? `the account's order limit (${L.window})` : L.by === 'profile' ? `its Paradex profile's order limit (${L.window})` : 'its hourly order budget'} used up, old quotes kept)` : ''}`);
     if (!st.resting.length) lines.push('  Resting: nothing');
     for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${o.remaining}${st.mark ? `  ${n(((o.price - st.mark) / st.mark) * 10_000, 1)} bp from fair` : ''}`);
-    lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants`);
+    lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants${st.moveBps ? `, or sooner when the fair price moves ${st.moveBps} bp (${s.moveCycles || 0} early cycles)` : ''}`);
+    const fr = st.fillRate;
+    if (fr) lines.push(`  Fill rate: ${fr.perHour == null ? '? (under a minute up)' : `${n(fr.perHour, 1)} fills/h since the start`}, ${fr.capped ? '200+' : fr.lastHour} in the last hour; ${fr.ofOrders == null ? 'no order placed yet' : `${n(100 * fr.ofOrders, 1)}% of the orders it placed got filled`}`);
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day (${st.profile} profile)`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
