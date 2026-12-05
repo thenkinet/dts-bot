@@ -436,13 +436,15 @@ export function marketFromFeed(obs) {
     snapshot: (t) => {
       const fresh = (at, ms) => at != null && t - at <= ms;
       const bbo = f.bbo && fresh(f.bbo.at, 2000) ? f.bbo : null;
-      const lb = f.lob.receivedAt != null ? f.lob.best() : null;
-      const bid = bbo?.bid ?? lb?.bid, ask = bbo?.ask ?? lb?.ask;
+      // One sort per side gives the best price and the 2nd level (ref-skew quoter, slot qmm): no extra work per tick.
+      const lbs = f.lob.receivedAt != null ? f.lob.levels('BUY') : null, las = lbs ? f.lob.levels('SELL') : null;
+      const bid = bbo?.bid ?? lbs?.[0]?.[0], ask = bbo?.ask ?? las?.[0]?.[0];
       const rb = fresh(f.lobRetail.receivedAt, 5000) ? f.lobRetail.best() : null;
       const rv = rb ? f.lobRetail.vamp({ depthUsd: f.depthUsd }) : null;
       // PR #129: the snapshot is built by market-view.js, the same builder /replay uses.
       return marketSnapshot({
         reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null,
+        apiBid2: lbs?.[1]?.[0] ?? null, apiAsk2: las?.[1]?.[0] ?? null,
         retailBid: rb?.bid, retailAsk: rb?.ask, retailVamp: rv?.fair ?? null,   // PR #94: where RPI orders rest
       });
     },

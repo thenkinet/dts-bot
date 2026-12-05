@@ -31,8 +31,9 @@ import { badStrategy } from './strategies/bad-strategy.js';
 import { oneShotTaker } from './strategies/one-shot-taker.js';
 import { twapStrategy } from './strategies/twap.js';
 import { trendEma } from './strategies/trend-ema.js';
+import { refSkew } from './strategies/ref-skew.js';
 
-export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy, 'trend-ema': trendEma };
+export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy, 'trend-ema': trendEma, 'ref-skew': refSkew };
 
 // Build step 3 (Thierry, 5 Dec 2026): the shared portfolio paper account, like the one real Paradex account all
 // strategies will share live. Its limits are the risk layer ABOVE each strategy's own budget (layer 1) and BELOW the
@@ -72,6 +73,12 @@ export const STRATEGY_SLOTS = [
   { id: 'twp', strategy: 'twap', flag: 'SLOT_TWP', account: 'solo', cycleMs: 1000,
     budget: { maxLots: 5, lot: 0.0002, ordersPerHour: 40, dailyLossUsd: 5 },
     settings: { targetLots: 4, everyMin: 60, durationMin: 30, slices: 8, limitBps: 10 } },
+  // Thierry, 5 Dec 2026: the quantpylib-style market maker (our own code from its design, strategies/ref-skew.js),
+  // alone first. Binance fair + Paradex premium, 6 bp each side, inventory skew up to 4 bp, never ahead of Paradex's
+  // 2nd level. Orders of 1 lot, at most 2 lots of position. Paper only: live needs the live OMS and Thierry's go.
+  { id: 'qmm', strategy: 'ref-skew', flag: 'SLOT_QMM', account: 'solo', cycleMs: 100,
+    budget: { maxLots: 2, lot: 0.0002, ordersPerHour: 250, dailyLossUsd: 5 },
+    settings: { halfBps: 6, skewBps: 4, lots: 1, requoteBps: 2 } },
   // Test strategy #5, the "bad strategy" drill: breaks every rule on purpose (strategies/bad-strategy.js). DRILL:
   // /replay and tests only (e.g. /replay 2h SLOT_BAD=on SLOT_PFA=on), never in the engine.
   { id: 'bad', strategy: 'bad-strategy', flag: 'SLOT_BAD', account: 'portfolio', drill: true, cycleMs: 100,
