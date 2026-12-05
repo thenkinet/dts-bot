@@ -175,7 +175,9 @@ export class Engine extends DurableObject {
     const st = this.ctx.storage;
     await st.put(entries);
     // PR #123: the same minute also goes to the desk Worker's Recorder, in the background (desk-link.js).
-    this.deskLink()?.send(entries);
+    // PR #155: with the minute's account row (dailyLoss), so the desk's Stats and top numbers have the account value too.
+    const acct = this._acctToDesk; this._acctToDesk = null;
+    this.deskLink()?.send(acct ? { ...entries, ...acct } : entries);
     for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX]) {
       const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
       if (old.length) await st.delete(old);
@@ -650,7 +652,11 @@ export class Engine extends DurableObject {
     // PR #81 (dashboard risk block): one account row per minute, kept as long as the other dashboard rows.
     const now = Date.now(), m = now - (now % 60_000), row = acctRow(info, now);
     this._acct = row;
-    if (this._acctMin !== m) { this._acctMin = m; await st.put(`${H1_ACCT_PREFIX}${String(m).padStart(15, '0')}`, row); }
+    if (this._acctMin !== m) {
+      this._acctMin = m; const k = `${H1_ACCT_PREFIX}${String(m).padStart(15, '0')}`;
+      await st.put(k, row);
+      (this._acctToDesk ||= {})[k] = row;   // PR #155: goes to the desk with the next saved minute (no extra call)
+    }
     const date = new Date().toISOString().slice(0, 10);
     let day = await st.get('day');
     if (!day || day.date !== date) { day = { date, start: value }; await st.put('day', day); }
