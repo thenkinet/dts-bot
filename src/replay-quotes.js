@@ -238,12 +238,13 @@ export class PortfolioReplay {
 export function describeSlotReplay(slots, portfolio = null) {
   if (!slots?.length) return '';
   const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
-  const head = `${'slot'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'DD$'.padStart(6)}${'ord/m'.padStart(7)}${'held'.padStart(6)}`;
+  const head = `${'slot'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'DD$'.padStart(6)}${'ord/m'.padStart(7)}${'held'.padStart(6)}${'fill/h'.padStart(7)}${'fill%'.padStart(6)}`;
   const line = (r) => `${`${r.st.slot} ${r.st.strategy}`.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}${n(r.st.stats.maxDrawdown, 2).padStart(6)}`
-    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${String(r.st.stats.rateHeld).padStart(6)}`;
+    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${String(r.st.stats.rateHeld).padStart(6)}`
+    + `${n(r.st.counts.fills / Math.max(1e-9, r.minutes / 60), 1).padStart(7)}${n(r.st.counts.placed ? (100 * (r.st.counts.filledOrders || 0)) / r.st.counts.placed : null, 0).padStart(6)}`;
   const out = ['Strategy slots (portfolio design, same data, same paper fill rules; "solo" = its own paper account, "pf" = the shared portfolio account):', head,
     ...slots.map((r) => `${line(r)}  ${r.st.account}`),
-    'held = steps where an hourly order budget kept the old quotes. 1 s markout as above.'];
+    'held = steps where an hourly order budget kept the old quotes. fill/h = fills an hour; fill% = share of placed orders that filled (fill rate, every slot). 1 s markout as above.'];
   if (portfolio?.account) out.push('', describePortfolio(portfolio.account));
   if (portfolio?.drill) out.push('', `"Bad strategy" drill: ${portfolio.drill.pass ? 'EVERY GUARD HELD' : 'A GUARD FAILED'}`, ...portfolio.drill.lines.map((l) => `  ${l}`));
   return out.join('\n');
