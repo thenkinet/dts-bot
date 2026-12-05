@@ -7,53 +7,85 @@
 //
 // If frames stop for STALE_MS while pages watch (the engine restarted after a deploy), the hub closes their sockets:
 // the page reconnects within seconds, which asks the engine to start sending again.
+//
+// PR #130 (cost): the pages' sockets are held by Cloudflare (WebSocket Hibernation), not by this code, and the
+// staleness check runs from the object's alarm (check(), every CHECK_MS while pages watch), not from a timer. So
+// between two frames the object sleeps and Cloudflare bills no running time; before, a dashboard left open kept it
+// awake (and billed) around the clock. The pages see exactly the same frames.
 export const MAX_PER_BOOK = 4;      // as the engine (live-push.js PUSH_MAX_CLIENTS)
 export const STALE_MS = 6000;
-export const CHECK_MS = 2000;
+export const CHECK_MS = 5000;       // the alarm's check while pages watch (a quiet engine is noticed within ~11 s)
+
+// Where the pages' sockets live. sockets.accept(ws, book, at) takes one in; list(book) gives the open ones (all
+// books when book is left out); info(ws) gives { book, at } (at = when it connected); forget(ws) lets one go.
+// memorySockets(): in this object's memory (tests). The Recorder passes Cloudflare's own (hibernationSockets).
+export function memorySockets() {
+  const info = new Map();
+  return {
+    accept(ws, book, at) { info.set(ws, { book, at }); },
+    list(book) { return [...info.keys()].filter((ws) => book == null || info.get(ws).book === book); },
+    info(ws) { return info.get(ws) || {}; },
+    forget(ws) { info.delete(ws); },
+  };
+}
+
+// Cloudflare's WebSocket Hibernation: the runtime keeps the sockets (tag = book) while the object sleeps.
+export function hibernationSockets(ctx) {
+  return {
+    accept(ws, book, at) { ctx.acceptWebSocket(ws, [book]); ws.serializeAttachment({ book, at }); },
+    list(book) { return book == null ? ctx.getWebSockets() : ctx.getWebSockets(book); },
+    info(ws) { try { return ws.deserializeAttachment() || {}; } catch { return {}; } },
+    forget() { /* a closed socket leaves getWebSockets() by itself */ },
+  };
+}
 
 export class LiveHub {
-  constructor({ now = () => Date.now(), every = (f, ms) => setInterval(f, ms), stopEvery = (id) => clearInterval(id) } = {}) {
-    Object.assign(this, { now, every, stopEvery });
-    this.books = new Map();   // book -> Set of sockets
-    this.lastFrameAt = new Map();
-    this.timer = null;
+  constructor({ now = () => Date.now(), sockets = memorySockets() } = {}) {
+    Object.assign(this, { now, sockets });
+    this.lastFrameAt = new Map();   // book -> last frame (in memory: after a sleep, the sockets' connect time counts)
   }
 
-  count(book) { return this.books.get(book)?.size || 0; }
-  total() { let n = 0; for (const s of this.books.values()) n += s.size; return n; }
+  count(book) { return this.sockets.list(book).length; }
+  total() { return this.sockets.list().length; }
 
   add(book, ws) {
-    let set = this.books.get(book);
-    if (!set) this.books.set(book, (set = new Set()));
-    if (set.size >= MAX_PER_BOOK) { const old = set.values().next().value; this.drop(book, old); try { old.close(1013, 'too many viewers'); } catch { /* already closed */ } }
-    set.add(ws);
-    const bye = () => this.drop(book, ws);
-    ws.addEventListener?.('close', bye);
-    ws.addEventListener?.('error', bye);
+    const open = this.sockets.list(book);
+    if (open.length >= MAX_PER_BOOK) {
+      const old = open.reduce((a, b) => ((this.sockets.info(b).at ?? 0) < (this.sockets.info(a).at ?? 0) ? b : a));
+      this.drop(book, old);
+      try { old.close(1013, 'too many viewers'); } catch { /* already closed */ }
+    }
+    this.sockets.accept(ws, book, this.now());
+    if (!ws.serializeAttachment) {   // a socket kept in memory: drop it when it goes (Cloudflare does it for its own)
+      const bye = () => this.drop(book, ws);
+      ws.addEventListener?.('close', bye);
+      ws.addEventListener?.('error', bye);
+    }
     this.lastFrameAt.set(book, this.now());   // the engine gets a few seconds to start
-    if (!this.timer) this.timer = this.every(() => this.check(), CHECK_MS);
   }
 
-  drop(book, ws) {
-    this.books.get(book)?.delete(ws);
-    if (!this.total() && this.timer != null) { this.stopEvery(this.timer); this.timer = null; }
-  }
+  drop(book, ws) { this.sockets.forget(ws); }
 
   // One frame from the engine (a JSON text). Returns how many pages got it: 0 tells the engine to stop.
   frame(book, msg) {
-    const set = this.books.get(book);
     this.lastFrameAt.set(book, this.now());
-    if (!set || !set.size) return 0;
-    for (const ws of [...set]) { try { ws.send(msg); } catch { this.drop(book, ws); } }
-    return set.size;
+    let n = 0;
+    for (const ws of this.sockets.list(book)) {
+      try { ws.send(msg); n++; } catch { this.drop(book, ws); }
+    }
+    return n;
   }
 
+  // Close the pages of a book that got no frame for STALE_MS. Returns how many pages still watch.
   check() {
     const t = this.now();
-    for (const [book, set] of this.books) {
-      if (set.size && t - (this.lastFrameAt.get(book) || 0) > STALE_MS) {
-        for (const ws of [...set]) { this.drop(book, ws); try { ws.close(1012, 'no live data: reconnect'); } catch { /* already closed */ } }
+    for (const ws of this.sockets.list()) {
+      const { book, at = 0 } = this.sockets.info(ws);
+      if (t - Math.max(this.lastFrameAt.get(book) || 0, at) > STALE_MS) {
+        this.drop(book, ws);
+        try { ws.close(1012, 'no live data: reconnect'); } catch { /* already closed */ }
       }
     }
+    return this.total();
   }
 }

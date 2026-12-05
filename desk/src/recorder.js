@@ -12,7 +12,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { runDataJob, minuteReader, DESK_FILE_MAX, deskCovers } from '../../src/data-run.js';
 import { chartData, chartReads } from '../../src/dashboard.js';
-import { LiveHub } from './live-hub.js';
+import { LiveHub, CHECK_MS, hibernationSockets } from './live-hub.js';
 
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
@@ -128,26 +128,51 @@ export class Recorder extends DurableObject {
     if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
     const book = ['pro', 'rpi', 'nohang', 'rpinohang'].includes(url.searchParams.get('book')) ? url.searchParams.get('book') : 'pro';
     const [client, server] = Object.values(new WebSocketPair());
-    server.accept();
-    server.addEventListener('message', () => {});   // the page sends nothing that matters
-    (this._hub ||= new LiveHub()).add(book, server);
+    this.hub().add(book, server);   // PR #130: held by Cloudflare (hibernation): the object sleeps between frames
+    await this.wakeForCheck();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async frame(book, msg) { return this._hub ? this._hub.frame(book, msg) : 0; }
+  // PR #130: the hub, its sockets held by Cloudflare's WebSocket Hibernation (in memory where the runtime has none).
+  hub() {
+    return (this._hub ||= new LiveHub(this.ctx.getWebSockets ? { sockets: hibernationSockets(this.ctx) } : {}));
+  }
+
+  // The page sends nothing that matters. A closing page: finish the close (Cloudflare then forgets the socket).
+  webSocketMessage() {}
+  webSocketClose(ws, code) { try { ws.close(code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1000, 'bye'); } catch { /* already closed */ } }
+  webSocketError() {}
+
+  async frame(book, msg) { return this.hub().frame(book, msg); }
+
+  // While pages watch, the alarm comes every CHECK_MS for the hub's staleness check (it replaces a timer, which kept
+  // the object awake). Brought forward only, never pushed back past the 10-minute clean-up.
+  async wakeForCheck(now = Date.now()) {
+    const st = this.ctx.storage;
+    const at = await st.getAlarm();
+    if (at == null || at > now + CHECK_MS) await st.setAlarm(now + CHECK_MS);
+  }
 
   // Every 10 minutes: drop what is older than the engine keeps, 128 keys at a time per prefix and round.
+  // PR #130: the same alarm also runs the live hub's check every CHECK_MS while pages watch; the clean-up keeps its
+  // own time (meta:cleanAt), so it still runs every 10 minutes.
   async alarm() {
     const st = this.ctx.storage;
-    const keep = (await st.get('meta:keep')) || {};
     const now = Date.now();
-    let more = false;
-    for (const p of (await st.get('meta:prefixes')) || []) {
-      const ms = keepFor(p, keep);
-      const old = [...(await st.list({ prefix: p, end: keyAt(p, now - ms), limit: MAX_PUT_KEYS })).keys()];
-      if (old.length) await st.delete(old);
-      if (old.length === MAX_PUT_KEYS) more = true;
+    let cleanAt = await st.get('meta:cleanAt');
+    if (cleanAt == null || now >= cleanAt - 100) {
+      const keep = (await st.get('meta:keep')) || {};
+      let more = false;
+      for (const p of (await st.get('meta:prefixes')) || []) {
+        const ms = keepFor(p, keep);
+        const old = [...(await st.list({ prefix: p, end: keyAt(p, now - ms), limit: MAX_PUT_KEYS })).keys()];
+        if (old.length) await st.delete(old);
+        if (old.length === MAX_PUT_KEYS) more = true;
+      }
+      cleanAt = now + (more ? 1000 : CLEAN_EVERY_MS);
+      await st.put('meta:cleanAt', cleanAt);
     }
-    await st.setAlarm(now + (more ? 1000 : CLEAN_EVERY_MS));
+    const watching = this.hub().check() > 0;
+    await st.setAlarm(watching ? Math.min(cleanAt, now + CHECK_MS) : cleanAt);
   }
 }
