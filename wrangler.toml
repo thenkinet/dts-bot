@@ -116,6 +116,7 @@ QUOTE_HANG_FAST_CANCEL = "on"    # a fast cancel pulls exits too (replay: far fe
 QUOTE_RPI_BOOK = "on"            # PR #94 (Thierry): a 2nd paper book side by side, "Pro + RPI" (dashboard switch, /quotes rpi, /replay row). "off" = Pro only
 QUOTE_NOHANG_BOOK = "on"         # PR #100 (Thierry): a 3rd paper book, "No hanging exit" (Pro only quoting, no exit order: positions close only through the ladder; dashboard switch, /quotes nohang). "off" = drop it
 QUOTE_RPI_NOHANG_BOOK = "on"     # PR #107 (Thierry): a 4th paper book, "Pro + RPI, no hanging exit" (the Pro + RPI book with no exit order; dashboard switch, /quotes rpi nohang). "off" = drop it
+SLOT_FSQ = "on"                  # PR #130 (Thierry, portfolio design): strategy slot "fsq", test strategy #1, the fixed-spread quoter (slots.js): 1 lot each side 5 bp from the VAMP fair, own paper account and records (h1r:fsq:), /strategies. PAPER ONLY. "off" = drop it
 QUOTE_RPI_SHARE = "0.5"          # ...half of each side's volume rests as RPI orders in the Retail book (Retail takers only), half on Pro; one MAX_POSITION
 QUOTE_RPI_FEE_BPS = "0.5"        # ...RPI maker fee ASSUMED 0.5 bp (unverified: Paradex has not answered yet)
 QUOTE_RPI_FROM_TOUCH = "on"      # PR #98 (Thierry): the RPI ladder starts at the Retail best bid/ask (the touch). "off" = from the width (PR #94)

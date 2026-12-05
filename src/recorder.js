@@ -87,6 +87,7 @@ export class Observer {
     // channels) and one per paper book (plugged in by the engine). Saved with the minute under h1r:<name>:.
     this.ledgers = new Map();
     this.books = new Map();   // PR #94: extra paper books (name -> BookRecorder), saved under their own keys
+    this.runners = new Set(); // PR #130: strategy slots (runner.js attachRunner), each a tick function; paper only
     this.startedAt = now();
     this.sockets = [
       paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
@@ -156,6 +157,8 @@ export class Observer {
       try { this.qrows.push(this.quoteRow(sec)); } catch { /* the record never breaks the tick */ }
     }
     for (const b of this.books.values()) b.tick(t, sec);   // PR #94: the other paper books, same tick
+    // PR #130: the strategy slots (slots.js), after the books. A failing slot never breaks the tick.
+    for (const f of this.runners) { try { f(t); } catch (e) { console.log(JSON.stringify({ event: 'slot.tick_failed', error: String(e.message || e) })); } }
   }
 
   // PR #94: one more paper book (e.g. 'rpi' = Pro + RPI), recorded beside the main one under its own keys.

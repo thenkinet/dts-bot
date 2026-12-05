@@ -214,6 +214,23 @@ await t('Engine /quotes (PR #60): off unless QUOTING = "shadow"; in shadow it re
   e._h1.stop();
 });
 
+await t('Engine /strategies (PR #130): off unless SLOT_FSQ = "on"; on, the fixed-spread slot ticks on paper and calls no order route', async () => {
+  const off = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on' }));
+  assert.match(await (await off.fetch(new Request('https://engine/strategies'))).text(), /No strategy slot runs/);
+  off._h1.stop();
+  calls.length = 0;
+  const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', SLOT_FSQ: 'on' }));
+  const text = await (await e.fetch(new Request('https://engine/strategies'))).text();
+  assert.match(text, /PAPER ONLY/);
+  assert.equal(e._h1.runners.size, 1, 'the slot is hooked to the 100 ms tick');
+  assert.ok(e._h1.ledgers.has('fsq'), 'its own records');
+  e._h1.tick();   // no market data yet: the gate is closed, nothing placed
+  const [j] = await (await e.fetch(new Request('https://engine/strategies?json=1'))).json();
+  assert.equal(j.slot, 'fsq'); assert.equal(j.last.trading, false); assert.equal(j.counts.placed, 0);
+  assert.equal(calls.filter((c) => /\/v1\/(orders|auth)/.test(c.url)).length, 0, 'no order or login route');
+  e._h1.stop();
+});
+
 await t('Engine /export and /replay (PR #62): files and a table in the owner\'s chat, read-only, replay only while paused', async () => {
   const { gunzipSync } = await import('node:zlib');
   const storage = fakeStorage(), now = Date.now(), m0 = now - (now % 60_000);

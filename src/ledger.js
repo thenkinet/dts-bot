@@ -13,10 +13,12 @@
 // Read-only bookkeeping: nothing here can place, change or cancel an order. It is called from the paper order
 // book (paper-oms.js) and from Paradex's private channels (orders, fills); saved once a minute (recorder.js).
 import { PAPER_BOOKS } from './books.js';
+import { SLOT_IDS } from './slots.js';
 
 export const LEDGER_PREFIX = 'h1r:';
 // The accounts with records: our real Paradex account and each paper book.
-export const LEDGER_NAMES = ['paradex', ...PAPER_BOOKS.map((b) => b.id)];
+// PR #130: plus one per strategy slot (slots.js), so their records are saved, kept and archived the same way.
+export const LEDGER_NAMES = ['paradex', ...PAPER_BOOKS.map((b) => b.id), ...SLOT_IDS];
 export const ledgerPrefix = (name) => `${LEDGER_PREFIX}${name}:`;
 export const ORDER_EVENT_COLS = ['t', 'order_id', 'status', 'side', 'type', 'price', 'size', 'remaining', 'flags', 'reason'];
 export const FILL_EVENT_COLS = ['t', 'fill_id', 'order_id', 'side', 'price', 'size', 'fee', 'liquidity', 'rpi'];

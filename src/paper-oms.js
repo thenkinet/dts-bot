@@ -26,8 +26,9 @@ let seq = 0;
 export class PaperOms {
   // onDone(order, endTime, how): an order leaves the book (PR #66, for the dashboard's order view).
   // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, onFill = null, onDone = null, now = () => Date.now() } = {}) {
-    Object.assign(this, { ackMs, cancelMs, makerFeeBps, rpiFeeBps, onFill, onDone, now });
+  // idPrefix (PR #130): a strategy slot's name, so its order ids say whose they are ("fsq-p12"); none for the books.
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '' } = {}) {
+    Object.assign(this, { ackMs, cancelMs, makerFeeBps, rpiFeeBps, onFill, onDone, now, idPrefix });
     this.orders = new Map();   // id -> { id, side, price, size, remaining, role, sentAt, liveAt, cancelAt, meta }
     this.position = 0;         // BTC, + long
     this.cash = 0;             // USD
@@ -40,7 +41,7 @@ export class PaperOms {
   }
 
   place({ side, price, size, role = 'ladder', meta = null }, t = this.now()) {
-    const id = `p${++seq}`;
+    const id = `${this.idPrefix ? `${this.idPrefix}-` : ''}p${++seq}`;
     this.orders.set(id, { id, side, price, size, remaining: size, role, meta, sentAt: t, liveAt: t + this.ackMs, cancelAt: null });
     this.counts.placed++;
     this.rec('placed', this.orders.get(id));
