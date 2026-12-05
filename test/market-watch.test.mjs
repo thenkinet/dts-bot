@@ -1,6 +1,6 @@
 // Market watch: summaries, Binance fallback, timing and price lines, and the read-only wrapper.
 import assert from 'node:assert/strict';
-import { summarise, binanceBook, _resetBinance, timedClient, timingLine, priceLine, describeNow, pingParadex, binanceSymbol, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, verdict, latencyReport, tickSource, delivery, moduleReport, moduleSplit, fromToolPayload, cloudName } from '../src/market-watch.js';
+import { summarise, binanceBook, _resetBinance, timedClient, timingLine, priceLine, describeNow, pingParadex, binanceSymbol, tickDelays, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport, verdict, latencyReport, tickSource, delivery, moduleReport, moduleSplit, fromToolPayload, cloudName } from '../src/market-watch.js';
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.message}`); } };
@@ -332,6 +332,30 @@ await t('An alert that is off right now is flagged under the headline', () => {
   const ks = Array.from({ length: 5 }, (_, i) => ({ t: c0 + i * 60_000, src: 'openmarket', dry, delays: { closeAt: c0 + i * 60_000, binanceToTv: 600, tvToCloudflare: 700, cloudflareToEngine: 70 } }));
   const txt = moduleReport({ ticks: ks, label: '24h', at: c0 + 20 * 60_000 + 30_000 });
   assert.match(txt, /\nOM\s+[\d.]+\s+[\d.]+\s+100%\n⚠️ OM off since 14:05\n/);
+});
+
+await t('PR #142: liquidity alerts only while live; paused = log only', () => {
+  // Run a sequence of minutes through the step, keeping the state the engine keeps.
+  const run = (mins) => {
+    let alerted = false, quiet = false; const out = [];
+    for (const [wide, paused] of mins) {
+      const r = markWatchStep({ wide, alerted, quiet, paused });
+      if (r.alerted !== undefined) alerted = r.alerted;
+      if (r.quiet !== undefined) quiet = r.quiet;
+      out.push(r.send ? `send:${r.send}` : r.log ? `log:${r.log}` : '-');
+    }
+    return out.join(' ');
+  };
+  // Live: unchanged (one alert wide, one back).
+  assert.equal(run([[false, false], [true, false], [true, false], [false, false], [false, false]]), '- send:wide - send:back -');
+  // Paused: never sent, one log line each way.
+  assert.equal(run([[true, true], [true, true], [false, true], [false, true]]), 'log:wide - log:normal -');
+  // Paused while wide, then resumed while still wide: the alert goes out at the first live minute.
+  assert.equal(run([[true, true], [true, false], [true, false], [false, false]]), 'log:wide send:wide - send:back');
+  // Alert open, then paused: the "back to normal" goes to the log only; nothing left open.
+  assert.equal(run([[true, false], [true, true], [false, true], [false, false]]), 'send:wide - log:normal -');
+  // Paused, gap closes after resume: nothing to send (no alert was sent), the quiet note is cleared.
+  assert.equal(run([[true, true], [false, false], [true, false]]), 'log:wide - send:wide');
 });
 
 if (fails) { console.log(`\n${fails} FAILED`); process.exit(1); } else console.log('\nall market-watch tests passed');
