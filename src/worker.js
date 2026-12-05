@@ -202,6 +202,11 @@ export default {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
       return engine(env).fetch(`https://engine/quotes${url.search}`);
     }
+    // PR #130: the strategy slots (paper only), same token.
+    if (url.pathname === '/strategies') {
+      if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });
+      return engine(env).fetch(`https://engine/strategies${url.search}`);
+    }
 
     if (url.pathname === '/h1/export') {
       if (!safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) return new Response('forbidden', { status: 403 });

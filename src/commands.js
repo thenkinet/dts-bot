@@ -92,6 +92,10 @@ export async function runCommand(env, line, out) {
       // PR #125: computed in the desk Worker when it holds the whole window, so the engine's thread is not used.
       + (r.refused ? '' : r.where === 'desk' ? ' Computed in dts-desk.' : ''));
   }
+  if (cmd === '/strategies') {
+    // PR #130: the strategy slots of the portfolio design (paper only).
+    await out.pre((await (await engine(env).fetch('https://engine/strategies')).text()).slice(0, 3800));
+  }
   if (cmd === '/quotes') {
     // Step 2 in shadow: what the bot would quote now (paper orders only, never sent).
     // PR #94: /quotes rpi = the Pro + RPI book; PR #100: /quotes nohang (or "no hang", "exit") = No hanging exit
@@ -150,7 +154,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {},
+  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -213,6 +217,7 @@ export const COMMANDS = [
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode' },
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
+  { command: 'strategies', description: 'Strategy slots (paper only): what each test strategy does and how it did' },
   { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },
   { command: 'export', description: 'Recorded rows and trades as files, e.g. /export 2h' },
   { command: 'flow', description: 'Binance order-flow study: Retail trend follower + maker alarm (paper), e.g. /flow 12h' },

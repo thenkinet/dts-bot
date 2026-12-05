@@ -19,6 +19,8 @@ import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from
 import { quoteConfig } from './quoter.js';
 import { runningBooks } from './books.js';
 import { PaperOms } from './paper-oms.js';
+import { runningSlots, STRATEGIES } from './slots.js';
+import { StrategyRunner, attachRunner, describeStrategies } from './runner.js';
 import { runDataJob, minuteReader, jobSettings, deskCovers, JOB_PREFIXES } from './data-run.js';
 import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush } from './live-push.js';
@@ -177,6 +179,18 @@ export class Engine extends DurableObject {
         maker.oms.records = paperLedgerHooks(this._h1.ledger(b.id));   // PR #122: its exchange-style records
         this._makers[b.id] = maker;
       }
+    }
+    // PR #130: the strategy slots of the portfolio design (slots.js), PAPER ONLY: each its own paper order book (no
+    // network, no keys) and its own exchange-style records (h1r:<slot>:). Same market view and paper fill rules as the books.
+    this._runners = {};
+    for (const s of runningSlots(env)) {
+      const qc = quoteConfig(env);
+      const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross,
+        log: (e) => console.log(JSON.stringify(e)) });
+      oms.records = paperLedgerHooks(this._h1.ledger(s.id));
+      attachRunner(this._h1, runner);
+      this._runners[s.id] = runner;
     }
     return this._h1;
   }
@@ -463,6 +477,13 @@ export class Engine extends DurableObject {
       if (url.searchParams.get('json')) return Response.json(st);
       const head = describeBooks(BOOKS.map((b) => [BOOK_LABEL[b], this.makerFor(b)?.status() ?? null]));
       return new Response(`${head ? `${head}\n\nDetail: ${BOOK_LABEL[book]} (/quotes, /quotes rpi, /quotes nohang, /quotes rpi nohang for the others)\n` : ''}${describeMaker(st)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+    if (url.pathname === '/strategies') {
+      // PR #130: the strategy slots (paper only): what each wants and how it did. ?json=1 for the raw numbers.
+      this.ensureFeed();
+      const list = Object.values(this._runners || {}).map((r) => r.status());
+      if (url.searchParams.get('json')) return Response.json(list);
+      return new Response(describeStrategies(list), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
     // through the Worker's /app/ws, which checks the sign-in ticket first.

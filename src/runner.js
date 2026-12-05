@@ -1,0 +1,199 @@
+// runner.js: the strategy plug of the portfolio design (architecture/dts-strategy-portfolio.pdf, build step 1).
+// PAPER ONLY: a runner is only ever given a paper order book (paper-oms.js). Nothing here can reach Paradex.
+//
+// Every strategy plugs in the same way. Each step the runner hands it a context:
+//   ctx.t        the time (passed in, never read from the clock, so replays are exact)
+//   ctx.market   the market view: best prices, VAMP fair, Binance reference (marketFromFeed, shared with the books)
+//   ctx.own      its own position, PnL, resting orders (never another strategy's)
+//   ctx.budget   its limits: lot, max position, orders per hour (shrunk by the CRO veto)
+//   ctx.signal   its q*, ω, κ (today the contract defaults; per-strategy signals come with contract v2)
+// every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick.
+// and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
+// The runner then:
+//   1. asks "may I trade?" (the feed-health gate) and the CRO veto: closed or paused -> it wants nothing;
+//   2. trims the wish to the budget (position room per side, daily loss, orders per hour);
+//   3. compares the wish with what rests and does only the difference: keep, cancel, place.
+// A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
+import { contractParams, applyVeto } from './quoter.js';
+
+const EPS = 1e-9;
+const r8 = (x) => Math.round(x * 1e8) / 1e8;
+const DAY = 86_400_000;
+// The cycle time (Thierry, 5 Dec): never faster than the engine's 100 ms tick, never slower than a minute.
+export const CYCLE_MIN_MS = 100, CYCLE_MAX_MS = 60_000;
+export const cycleMs = (slot) => Math.min(CYCLE_MAX_MS, Math.max(CYCLE_MIN_MS, Number(slot?.cycleMs) || CYCLE_MIN_MS));
+
+export class StrategyRunner {
+  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null }) {
+    Object.assign(this, { slot, strategy, market, oms, now, signal, veto, bookCross, log });
+    this.cfg = { ...strategy.defaults, ...(slot.settings || {}) };
+    this.state = strategy.init ? strategy.init(this.cfg) : {};
+    this.lastAt = null;
+    this.placedAt = [];            // send times of the last hour's new orders (the order-rate budget)
+    this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
+    this.last = null;
+    this.startedAt = null;
+    this.stats = { steps: 0, trading: 0, gated: 0, reasons: {}, kept: 0, trimmed: 0, rateHeld: 0, selfCross: 0, lossStops: 0,
+      peak: 0, maxDrawdown: 0, maxAbsPos: 0 };
+  }
+
+  // The price used to value the position: the fair price when there is one.
+  markPx(m) { return m?.apiVamp > 0 ? m.apiVamp : m?.reference?.price > 0 ? m.reference.price : null; }
+
+  tick(t = this.now()) {
+    if (this.startedAt == null) this.startedAt = t;
+    // Paper exchange upkeep, as for the market-making books: cancels that have landed, and book-cross fills.
+    this.oms.sweep?.(t);
+    const m = this.market.snapshot(t);
+    if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
+    if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) return this.last;
+    this.lastAt = t;
+    const s = this.stats;
+    s.steps++;
+    const px = this.markPx(m), pnl = px ? this.oms.pnl(px) : null;
+    if (pnl != null) { s.peak = Math.max(s.peak, pnl); s.maxDrawdown = Math.max(s.maxDrawdown, s.peak - pnl); }
+    s.maxAbsPos = Math.max(s.maxAbsPos, Math.abs(this.oms.position));
+
+    // 1. May it trade at all?
+    const day = Math.floor(t / DAY);
+    if (day !== this.day) { this.day = day; this.dayStartPnl = pnl ?? 0; this.stoppedFor = null; }
+    const p = applyVeto(contractParams(this.signal(), t), this.veto());
+    const b = this.budget(p);
+    const g = this.market.gate(t);
+    let reasons = null;
+    if (!g.ok) reasons = g.reasons;
+    else if (p.paused) reasons = ['CRO pause'];
+    else if (this.stoppedFor === day) reasons = ['daily loss limit'];
+    else if (pnl != null && b.dailyLossUsd > 0 && pnl - this.dayStartPnl <= -b.dailyLossUsd) {
+      this.stoppedFor = day; s.lossStops++; reasons = ['daily loss limit'];
+      this.log?.({ event: 'slot.loss_stop', slot: this.slot.id, pnlDay: pnl - this.dayStartPnl });
+    }
+    if (reasons) {
+      for (const r of reasons) s.reasons[r] = (s.reasons[r] || 0) + 1;
+      s.gated++;
+      this.apply(t, [], 'pull', true);
+      this.last = { t, trading: false, reasons };
+      return this.last;
+    }
+
+    // 2. Ask the strategy, then trim to the budget.
+    const ctx = { t, market: m, signal: p, budget: b, own: this.own(px) };
+    let wish;
+    try { wish = this.strategy.want(ctx, this.cfg, this.state) || { orders: [] }; } catch (e) {
+      this.log?.({ event: 'slot.want_failed', slot: this.slot.id, error: String(e.message || e) });
+      wish = { orders: [], note: 'strategy error' };
+    }
+    const orders = this.trim(wish.orders || [], b);
+    s.trading++;
+    // 3. Do only the difference.
+    const did = this.apply(t, orders, null, false);
+    this.last = { t, trading: true, note: wish.note ?? null, wanted: orders.length, ...did };
+    return this.last;
+  }
+
+  // The budget in force: the slot's, shrunk (never grown) by the CRO veto's size factor.
+  budget(p) {
+    const B = this.slot.budget || {};
+    const lot = B.lot || 0.0002, mult = Math.max(0, Math.min(1, p.sizeMult ?? 1));
+    return { lot, maxPos: r8((B.maxLots ?? 0) * lot * mult), ordersPerHour: B.ordersPerHour ?? 0, dailyLossUsd: B.dailyLossUsd ?? 0 };
+  }
+
+  own(px) {
+    return { position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees,
+      resting: this.oms.resting().map((o) => ({ id: o.id, side: o.side, price: o.price, size: o.size, remaining: o.remaining })) };
+  }
+
+  // Budget layer 1: well-formed orders only; never a bid at or above its own ask (it would trade with itself);
+  // per side, the wanted size never takes the position past maxPos (orders kept in the strategy's order, nearest
+  // first; one that does not fit is dropped).
+  trim(orders, b) {
+    const ok = orders.filter((o) => (o.side === 'BUY' || o.side === 'SELL') && o.price > 0 && o.size > 0);
+    const bids = ok.filter((o) => o.side === 'BUY'), asks = ok.filter((o) => o.side === 'SELL');
+    if (bids.length && asks.length && Math.max(...bids.map((o) => o.price)) >= Math.min(...asks.map((o) => o.price))) {
+      this.stats.selfCross++;
+      return [];
+    }
+    const pos = this.oms.position, out = [];
+    const room = { BUY: b.maxPos - pos, SELL: b.maxPos + pos };
+    for (const o of ok) {
+      if (o.size <= room[o.side] + EPS) { room[o.side] -= o.size; out.push(o); } else this.stats.trimmed++;
+    }
+    return out;
+  }
+
+  // Compare the wish with what rests: keep the same side and price, cancel the rest, place what is missing.
+  // Orders-per-hour: when the new orders would not fit in the hour's budget, nothing changes this step (the
+  // old quotes stay) — except a pull, which is always allowed.
+  apply(t, orders, why, force) {
+    const rest = this.oms.resting(), used = new Set(), toPlace = [];
+    for (const w of orders) {
+      const o = rest.find((r) => !used.has(r.id) && r.side === w.side && Math.abs(r.price - w.price) < EPS && r.remaining > EPS);
+      if (o) used.add(o.id); else toPlace.push(w);
+    }
+    const toCancel = rest.filter((r) => !used.has(r.id));
+    const hourAgo = t - 3_600_000;
+    while (this.placedAt.length && this.placedAt[0] <= hourAgo) this.placedAt.shift();
+    const limit = this.slot.budget?.ordersPerHour ?? 0;
+    if (!force && toPlace.length && limit > 0 && this.placedAt.length + toPlace.length > limit) {
+      this.stats.rateHeld++;
+      return { placed: 0, cancelled: 0, kept: rest.length, held: true };
+    }
+    for (const o of toCancel) this.oms.cancel(o.id, t, why);
+    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); }
+    this.stats.kept += used.size;
+    return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size };
+  }
+
+  status(t = this.now()) {
+    const m = this.market.snapshot(t), px = this.markPx(m);
+    const c = this.oms.counts;
+    return {
+      slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.slot.account,
+      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
+      position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
+      counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0 },
+      resting: this.oms.resting().sort((a, b) => b.price - a.price).map((o) => ({ side: o.side, price: o.price, remaining: o.remaining })),
+      fills: this.oms.fills.slice(-5), stats: { ...this.stats, maxAbsPos: Math.max(this.stats.maxAbsPos, Math.abs(this.oms.position)) }, ordersLastHour: this.placedAt.length, state: this.state,
+    };
+  }
+}
+
+// Wire a runner to the live Observer (recorder.js): the 100 ms tick and every Paradex trade (paper fills).
+// Returns a function that unhooks it.
+export function attachRunner(obs, runner) {
+  const trade = (tr) => runner.oms.onTrade(tr);
+  const tick = (t) => runner.tick(t);
+  obs.feed.tradeListeners.add(trade);
+  obs.runners.add(tick);
+  return () => { obs.feed.tradeListeners.delete(trade); obs.runners.delete(tick); };
+}
+
+// The /strategies answer (fixed-width text, Telegram and the app).
+export function describeStrategies(list) {
+  if (!list.length) return 'No strategy slot runs (slots.js; turn one on in wrangler.toml, e.g. SLOT_FSQ = "on").';
+  const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
+  const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
+  const lines = ['Strategy slots (PAPER ONLY, nothing sent to Paradex), since the last restart', ''];
+  lines.push(`${'slot'.padEnd(6)}${'PnL$'.padStart(8)}${'fills'.padStart(7)}${'pos BTC'.padStart(10)}${'DD$'.padStart(7)}${'orders/h'.padStart(10)}`);
+  for (const st of list) lines.push(`${st.slot.padEnd(6)}${n(st.pnl, 2).padStart(8)}${String(st.counts.fills).padStart(7)}${n(st.position, 4).padStart(10)}${n(st.stats.maxDrawdown, 2).padStart(7)}${String(st.ordersLastHour).padStart(10)}`);
+  for (const st of list) {
+    const s = st.stats, L = st.last, b = st.budget || {};
+    lines.push('', `${st.slot}: ${st.label} (${st.account} paper account), up ${Math.round(st.upMs / 60_000)} min`);
+    if (!L) lines.push('  No step yet.');
+    else if (!L.trading) lines.push(`  Now: NOT trading (${L.reasons.join('; ')})`);
+    else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ' (held: hourly order budget used up, old quotes kept)' : ''}`);
+    if (!st.resting.length) lines.push('  Resting: nothing');
+    for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${o.remaining}${st.mark ? `  ${n(((o.price - st.mark) / st.mark) * 10_000, 1)} bp from fair` : ''}`);
+    lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants`);
+    lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`);
+    lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
+    lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.lossStops} daily-loss stops`);
+    const top = Object.entries(s.reasons).sort((a, b2) => b2[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.steps)}`).join('; ');
+    if (top) lines.push(`  Blocked by: ${top}`);
+    lines.push(`  Position ${n(st.position, 4)} BTC (max ${n(s.maxAbsPos, 4)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
+  }
+  lines.push('', 'Records: each slot keeps its own exchange-style records (orders, fills, position) like the paper books.');
+  lines.push('Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
+  return lines.join('\n');
+}

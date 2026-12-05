@@ -129,7 +129,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           Book <select id="o-book"><option value="">Pro only</option><option value="rpi">Pro + RPI</option><option value="nohang">No hanging exit</option><option value="rpi nohang">Pro + RPI, no hang</option></select></div>
         <div class="grid">
           <button data-cmd="status">Status</button><button data-cmd="feed">Live feed</button>
-          <button data-cmd="quotes">Quotes</button><button data-cmd="spread">Spread</button>
+          <button data-cmd="quotes">Quotes</button><button data-cmd="strategies">Strategies</button><button data-cmd="spread">Spread</button>
           <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
           <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
           <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button>
