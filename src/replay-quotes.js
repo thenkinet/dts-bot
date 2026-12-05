@@ -17,6 +17,7 @@ import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { Indicators } from './indicators.js';
+import { depthToEvents, BookMerge, mergeBooks } from './replay-depth.js';
 import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 import { CancelCheck, cancelCheckLines } from './cancel-check.js';
@@ -135,6 +136,7 @@ export class ReplayMarket {
     const retailMid = p?.rb > 0 && p?.ra > 0 ? (p.rb + p.ra) / 2 : null;
     return marketSnapshot({
       reference: this.reference(t ?? this.now()), apiVamp: p?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
+      apiBid2: this.rpi ? null : p?.bid2 ?? null, apiAsk2: this.rpi ? null : p?.ask2 ?? null,   // PR #150: known when the book was recorded
       retailBid: p?.rb, retailAsk: p?.ra, retailVamp: p?.retailVamp ?? retailMid,   // rows before the Retail VAMP column: its mid
     });
   }
@@ -293,24 +295,39 @@ function slotResults(slotRuns) {
 // in [from, to)). variants: [{ label, env }] run side by side over the same data, read once.
 // pause(): called between slices, so the live feed keeps running while this works.
 // PR #133: slots = strategy slots (slots.js) replayed beside them, each on its own paper account (env: the settings).
-export async function replayStored({ readMinutes, from, to, variants, slots = [], env = {}, sliceMs = 10 * 60_000, pause = async () => {} }) {
+// PR #150: + Paradex's recorded book (h1d:, h1dr:) where there is one: every book change is replayed (replay-depth.js).
+// Slices of 2 minutes (was 10), so a busy book never sits in memory for long; the results do not depend on the slice.
+export async function replayStored({ readMinutes, from, to, variants, slots = [], env = {}, sliceMs = 2 * 60_000, pause = async () => {} }) {
   const runs = variants.map((v) => ({ ...v, r: new QuoteReplay(v.env, v.opts) }));
   const slotRuns = slots.filter((s) => s.account !== 'portfolio').map((s) => new SlotReplay(s, env));
   const pfSlots = slots.filter((s) => s.account === 'portfolio');
   if (pfSlots.length) slotRuns.push(new PortfolioReplay(pfSlots, env));   // build step 3: one shared account
   let rows = 0, trades = 0;
+  const merge = new BookMerge();
   for (let a = from; a < to; a += sliceMs) {
     const b = Math.min(to, a + sliceMs);
-    const [rm, tm] = await Promise.all([readMinutes('rows', a, b), readMinutes('trades', a, b)]);
-    const ev = [];
+    const [rm, tm, dm, drm] = await Promise.all([readMinutes('rows', a, b), readMinutes('trades', a, b), readMinutes('depth', a, b), readMinutes('depthRetail', a, b)]);
+    let ev = [];
     for (const m of rm) { const e = rowsToEvents(m); rows += m.rows?.length || 0; for (const x of e) ev.push(x); }
     for (const m of tm) { const e = tradesToEvents(m); trades += e.length; for (const x of e) ev.push(x); }
     ev.sort(byTime);
+    const books = [];
+    for (const m of dm || []) for (const x of depthToEvents(m, 'api')) books.push(x);
+    for (const m of drm || []) for (const x of depthToEvents(m, 'retail')) books.push(x);
+    ev = mergeBooks(ev, books, merge);   // PR #150: no book recorded here -> the rows' events unchanged
     for (const run of runs) run.r.feed(ev);
     for (const sr of slotRuns) sr.feed(ev);
     await pause();
   }
-  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })), ...slotResults(slotRuns) };
+  return { rows, trades, from, to, book: merge.stats, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })), ...slotResults(slotRuns) };
+}
+
+// PR #150: how much of the window was replayed on every recorded book change.
+export function bookLine(b) {
+  if (!b) return null;
+  const all = b.fromDepth + b.fromRows;
+  if (!b.bookEvents || !all) return 'Paradex book: the 100 ms rows (no book changes recorded in this window; recorded for the last 48 h since 4 Dec)';
+  return `Paradex book: every change replayed where recorded (${b.bookEvents.toLocaleString('en-US')} changes; ${Math.round((100 * b.fromDepth) / all)}% of Paradex updates from the recorded book, the rest from the 100 ms rows)`;
 }
 
 // The /replay answer: one line per setting, then what it means.
@@ -327,6 +344,7 @@ export function describeReplay(out) {
   return [
     `Replay of ${n(hrs, 1)} h recorded (${out.rows.toLocaleString('en-US')} rows, ${out.trades.toLocaleString('en-US')} Paradex trades), paper orders only`,
     `Reference: Binance perp ${Math.round(perpPct)}% of the time, spot otherwise (older rows have no perp)`,
+    bookLine(out.book),
     '',
     head,
     ...out.runs.map(line),

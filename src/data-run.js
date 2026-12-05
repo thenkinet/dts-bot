@@ -14,6 +14,8 @@ import { runningSlots } from './slots.js';
 // Saved-minute prefixes the jobs read (the same as recorder.js H1_SNAP_PREFIX and H1_TRADE_PREFIX; a test checks).
 export const ROWS_PREFIX = 'h1s:';
 export const TRADES_PREFIX = 'h1t:';
+export const DEPTH_PREFIX = 'h1d:';          // depth-rec.js H1_DEPTH_PREFIX (a test checks)
+export const DEPTH_RETAIL_PREFIX = 'h1dr:';  // depth-rec.js H1_DEPTH_RETAIL_PREFIX
 export const JOB_PREFIXES = [ROWS_PREFIX, TRADES_PREFIX];
 export const DESK_FILE_MAX = 30 * 1024 * 1024;   // a file handed back from the desk (Durable Object calls carry at most 32 MB)
 
@@ -30,7 +32,8 @@ const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padS
 // readMinutes(kind, a, b) on a storage-like list() ({ prefix, start, end } -> Map, or [key, value] pairs).
 export function minuteReader(list) {
   return async (kind, a, b) => {
-    const prefix = kind === 'trades' ? TRADES_PREFIX : ROWS_PREFIX;
+    // PR #150: + Paradex's recorded book (depth-rec.js: h1d: Pro/API, h1dr: Retail), read by /replay.
+    const prefix = kind === 'trades' ? TRADES_PREFIX : kind === 'depth' ? DEPTH_PREFIX : kind === 'depthRetail' ? DEPTH_RETAIL_PREFIX : ROWS_PREFIX;
     const got = await list({ prefix, start: keyAt(prefix, a), end: keyAt(prefix, b) });
     return got instanceof Map ? [...got.values()] : got.map(([, v]) => v);
   };

@@ -55,18 +55,24 @@ export class Lob {
   }
 
   // VAMP at `depthUsd` of notional per side. Returns null while either side is empty.
+  // PR #150: the walk is vampOf() below, shared with /replay's recorded book (same math, moved unchanged).
   vamp({ depthUsd = 25_000, own = [] } = {}) {
-    const walk = (levels) => {
-      let usd = 0, qty = 0;
-      for (const [p, s] of levels) {
-        const take = Math.min(s, (depthUsd - usd) / p);
-        usd += take * p; qty += take;
-        if (usd >= depthUsd - 1e-9) break;
-      }
-      return qty > 0 ? { vwap: usd / qty, usd } : null;
-    };
-    const b = walk(this.levels('BUY', own)), a = walk(this.levels('SELL', own));
-    if (!b || !a) return null;
-    return { fair: (b.vwap + a.vwap) / 2, bidVwap: b.vwap, askVwap: a.vwap, filled: Math.min(b.usd, a.usd) >= depthUsd - 1e-6 };
+    return vampOf(this.levels('BUY', own), this.levels('SELL', own), depthUsd);
   }
+}
+
+// The VAMP of two sides given best first ([[price, size], ...]). filled: both sides reached depthUsd.
+export function vampOf(bids, asks, depthUsd = 25_000) {
+  const walk = (levels) => {
+    let usd = 0, qty = 0;
+    for (const [p, s] of levels) {
+      const take = Math.min(s, (depthUsd - usd) / p);
+      usd += take * p; qty += take;
+      if (usd >= depthUsd - 1e-9) break;
+    }
+    return qty > 0 ? { vwap: usd / qty, usd } : null;
+  };
+  const b = walk(bids), a = walk(asks);
+  if (!b || !a) return null;
+  return { fair: (b.vwap + a.vwap) / 2, bidVwap: b.vwap, askVwap: a.vwap, filled: Math.min(b.usd, a.usd) >= depthUsd - 1e-6 };
 }
