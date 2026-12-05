@@ -38,6 +38,7 @@ import { LOGS, LOG_PREFIX, captureConsole, describeLogs } from './logbook.js';
 import { VERSION } from './version.js';
 import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
+import { Indicators, IND_KEY } from './indicators.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
 // in the alarm handler (alarms never overlap). Latest signal wins: older queued signals are
@@ -196,11 +197,24 @@ export class Engine extends DurableObject {
     const slots = runningSlots(env);
     const log = (e) => console.log(JSON.stringify(e));
     if (slots.some((s) => s.account === 'portfolio')) this._portfolio = new Portfolio(undefined, { log });
+    // PR #148: the shared indicators (indicators.js), fed once for all slots: the Binance reference at every tick
+    // (added before the slots' ticks, so a slot sees this tick's close) and every Paradex trade. The minute closes
+    // saved before a restart are read back in the background (alarm() saves them once a minute).
+    this._ind = null;
+    if (slots.length) {
+      const ind = this._ind = new Indicators(), f = this._h1.feed;
+      this._h1.runners.add((t) => ind.onRef(t, f.reference(t)?.price));
+      f.tradeListeners.add((tr) => ind.onTrade(tr));
+      this.ctx.storage.get(IND_KEY).then((saved) => {
+        const n = ind.load(saved, Date.now());
+        if (n) console.log(JSON.stringify({ event: 'ind.loaded', closes: n }));
+      }).catch(() => {});
+    }
     for (const s of slots) {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
       const pf = s.account === 'portfolio' ? this._portfolio : null;
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec });
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec, ind: this._ind });
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
@@ -520,7 +534,7 @@ export class Engine extends DurableObject {
       const runners = Object.values(this._runners || {}), list = runners.map((r) => r.status());
       const pfRunner = runners.find((r) => r.account), account = pfRunner ? this._portfolio.status(Date.now(), list[runners.indexOf(pfRunner)].mark) : null;
       if (url.searchParams.get('json')) return Response.json(account ? { slots: list, account } : list);
-      return new Response(describeStrategies(list, account), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      return new Response(describeStrategies(list, account, this._ind?.describe(Date.now())), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
     // through the Worker's /app/ws, which checks the sign-in ticket first.
@@ -649,6 +663,8 @@ export class Engine extends DurableObject {
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
     // PR #147: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
     if (this._spec && !this._specReading && (this._spec.readAt == null || Date.now() - this._spec.readAt >= SPEC_REFRESH_MS)) this.refreshSpec();
+    // PR #148: the shared indicators' minute closes, so a restart does not start them from nothing (~4 KB).
+    if (this._ind?.count()) this.ctx.storage.put(IND_KEY, this._ind.save()).catch(() => {});
     // Dashboard (PR #63): minutes saved before it get their one-row summary, 20 minutes of history per call.
     if (this._h1) {
       try { await backfillSummaries(this.ctx.storage, { snapPrefix: H1_SNAP_PREFIX, keepMs: h1Config(this.env).keepMs }); }

@@ -53,6 +53,7 @@ src/quoter.js           step 2's rules as pure functions: contract and CRO veto,
 src/profile.js          the scaled-beta order profile: Beta CDF, lots per level (Jerome, Palmer & Savani 2022)
 src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
 src/market-spec.js      PR #147: the one rounding rule for paper orders (bid down, ask up, size down to the step) from Paradex's market settings, read hourly
+src/indicators.js       PR #148: shared indicators for every strategy slot (ctx.ind): 1-min closes of the Binance reference, EMA/SMA, move, volatility, Paradex trade flow and imbalance; saved once a minute, read back after a restart
 src/order-budget.js     Paradex profile rules for paper accounts: order limits, fees and (PR #144) delays; Retail orders wait ~315 ms, cancels ~11 ms
 src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
 src/market-view.js      PR #129: what the quoting sees of the market (Binance reference, snapshot, gate), one set of rules for the live paper books and /replay
