@@ -1,25 +1,14 @@
-// paper-oms.js: a pretend order book for step 2's shadow mode and replays. NOTHING HERE TALKS TO PARADEX.
+// paper-oms.js: the paper order book (OMS) of paper and replay mode. NOTHING HERE TALKS TO PARADEX.
 //
-// Like quantpylib's design (one agent, two order managers: a real one live and a mock one in replays),
-// maker.js only ever sees an "oms" with place / cancel / resting / position. In this PR the only oms that
-// exists is this paper one: it has no network access, no keys and no client. A real one is a later PR,
-// on Thierry's decision.
+// Like quantpylib's design (one agent, two order managers: a real one live and a mock one in replays), a strategy
+// only ever sees an "oms" with place / cancel / resting / position / pnl and an onFill hook. The only oms that exists
+// today is this paper one: no network, no keys, no client. A live one is a later step, on Thierry's go-live decision.
 //
-// How a paper order fills (an assumption, unverified, to be checked against real fills later):
-//   - An order rests ackMs after it is "sent" (Tokyo: place -> ack ~14 ms) and a cancel takes effect
-//     cancelMs after it is "sent" (~11 ms); a trade in between still fills it.
-//   - Our quotes would usually be the best price in Paradex's thin API book, so a recorded trade whose
-//     taker sold at or below our bid would have hit our bid first (and a taker buy at or above our ask our
-//     ask). Fill size: up to the trade's size. Fill price: our price. Fee: the Pro maker fee.
-//   - PR #92 (Thierry): book cross. When Paradex's best ask reaches our resting bid (ask <= our bid), or the
-//     best bid reaches our ask, someone's order would have matched ours: it fills in full at our price, as a
-//     maker (our order was there first, theirs arrived and took it), Pro maker fee. Only orders already live
-//     before that book; see onBook().
-//   - PR #94 (Thierry): RPI orders (role 'rpi', the "Pro + RPI" book). They rest only in the Retail book and
-//     only Retail takers can fill them, so: only a trade Paradex marks RPI fills them, and only when it goes
-//     THROUGH our price (strict: RPI orders are last in line at their price). Never a book cross: the Retail best
-//     price can cross our quote with no trade at all. Fee: QUOTE_RPI_FEE_BPS (0.5 bp assumed, unverified).
-//   - It ignores that our order would have changed what others did.
+// PR #134 (build step 2, quantpylib gap 3): this file now only KEEPS our orders, position, cash, fees and records.
+// WHEN the market would have filled an order is decided by the paper exchange (paper-exchange.js: delays, trade
+// through, book cross, RPI rules), passed in as `exchange`. Same rules as before, so the same fills.
+
+import { PaperExchange } from './paper-exchange.js';
 
 let seq = 0;
 
@@ -27,8 +16,10 @@ export class PaperOms {
   // onDone(order, endTime, how): an order leaves the book (PR #66, for the dashboard's order view).
   // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
   // idPrefix (PR #130): a strategy slot's name, so its order ids say whose they are ("fsq-p12"); none for the books.
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '' } = {}) {
-    Object.assign(this, { ackMs, cancelMs, makerFeeBps, rpiFeeBps, onFill, onDone, now, idPrefix });
+  // exchange (PR #134): who decides fills (paper-exchange.js); by default one with the measured delays ackMs / cancelMs.
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
+    Object.assign(this, { makerFeeBps, rpiFeeBps, onFill, onDone, now, idPrefix });
+    this.exchange = exchange || new PaperExchange({ ackMs, cancelMs });
     this.orders = new Map();   // id -> { id, side, price, size, remaining, role, sentAt, liveAt, cancelAt, meta }
     this.position = 0;         // BTC, + long
     this.cash = 0;             // USD
@@ -42,7 +33,7 @@ export class PaperOms {
 
   place({ side, price, size, role = 'ladder', meta = null }, t = this.now()) {
     const id = `${this.idPrefix ? `${this.idPrefix}-` : ''}p${++seq}`;
-    this.orders.set(id, { id, side, price, size, remaining: size, role, meta, sentAt: t, liveAt: t + this.ackMs, cancelAt: null });
+    this.orders.set(id, { id, side, price, size, remaining: size, role, meta, sentAt: t, liveAt: this.exchange.liveAt(t), cancelAt: null });
     this.counts.placed++;
     this.rec('placed', this.orders.get(id));
     return id;
@@ -52,7 +43,7 @@ export class PaperOms {
   cancel(id, t = this.now(), why = null) {
     const o = this.orders.get(id);
     if (!o || o.cancelAt != null) return false;
-    o.cancelAt = t + this.cancelMs;
+    o.cancelAt = this.exchange.cancelAt(t);
     o.why = why;
     this.counts.cancelled++;
     this.counts.cancelBy[why === 'fast' || why === 'flow' ? 'toxic' : why === 'pull' ? 'pull' : 'cycle']++;
@@ -76,49 +67,24 @@ export class PaperOms {
   // PR #122: the exchange-style records (ledger.js paperLedgerHooks), when the engine plugs them in. Never breaks the book.
   rec(kind, ...a) { if (this.records) { try { this.records[kind](...a); } catch { /* a record never breaks the book */ } } }
 
-  // One Paradex trade: { at, px, sz, side } with side = the taker's side (BUY = someone bought).
+  // One Paradex trade: { at, px, sz, side } with side = the taker's side (BUY = someone bought). The paper exchange
+  // says which of our orders it fills (paper-exchange.js); this book books the fills.
   onTrade(tr) {
     const t = tr.at;
     this.sweep(t);
-    let left = tr.sz;
-    const side = String(tr.side).toUpperCase();
-    // PR #94: an RPI order meets only an RPI trade (a Retail taker), and only through its price.
-    const rpiTrade = tr.rpi === true || String(tr.kind ?? '').toUpperCase() === 'RPI';
-    const ok = (o) => (o.role === 'rpi' ? rpiTrade : true);
-    const strict = (o) => tr.strict || o.role === 'rpi';
-    // Best price first: the highest bids for a taker sell, the lowest asks for a taker buy.
-    const hit = [...this.orders.values()]
-      .filter((o) => t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt) && ok(o)
-        && ((side === 'SELL' && o.side === 'BUY' && (strict(o) ? tr.px < o.price : tr.px <= o.price))
-          || (side === 'BUY' && o.side === 'SELL' && (strict(o) ? tr.px > o.price : tr.px >= o.price))))
-      .sort((a, b) => (side === 'SELL' ? b.price - a.price : a.price - b.price));
-    const out = [];
-    for (const o of hit) {
-      if (left <= 1e-12) break;
-      const q = Math.min(o.remaining, left);
-      left -= q;
-      out.push(this.fill(o, q, t, 'trade'));
-    }
+    const out = this.exchange.matchTrade(this.orders.values(), tr).map(({ o, q }) => this.fill(o, q, t, 'trade'));
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
     return out;
   }
 
-  // PR #92: Paradex's best bid / ask at time t. A live order that the opposite best price has reached
-  // (bid: ask <= our price; ask: bid >= our price) would have matched: it fills in full at our price.
-  // An order that was already crossed when it went live is left alone (a post-only order would have been
-  // refused; the next re-quote moves it).
+  // PR #92: Paradex's best bid / ask at time t; the paper exchange says which orders the opposite best price reached.
   onBook(t, bid, ask) {
     if (!(bid > 0) || !(ask > 0) || ask < bid) return [];
     this.sweep(t);
-    const out = [];
-    for (const o of [...this.orders.values()]) {
-      if (o.role === 'rpi' || t < o.liveAt || (o.cancelAt != null && t >= o.cancelAt)) continue;   // PR #94: never an RPI order
-      const crossed = o.side === 'BUY' ? ask <= o.price : bid >= o.price;
-      if (!crossed) { o.clear = true; continue; }
-      if (!o.clear) continue;   // never seen uncrossed since it went live
+    const out = this.exchange.matchBook(this.orders.values(), t, bid, ask).map(({ o, q }) => {
       this.counts.crossFills = (this.counts.crossFills || 0) + 1;
-      out.push(this.fill(o, o.remaining, t, 'book'));
-    }
+      return this.fill(o, q, t, 'book');
+    });
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
     return out;
   }
