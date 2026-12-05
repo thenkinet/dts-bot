@@ -59,12 +59,13 @@ t('live: the reference is the same number as before, through perp drops, spot dr
 });
 
 t('live: the snapshot fields are the ones maker.js built before (spread, Retail mid, missing values null)', () => {
+  assert.equal(marketSnapshot({ apiBid: 99_995, apiBid2: 99_990, apiAsk2: 0 }).apiBid2, 99_990);   // qmm: Paradex's 2nd level
   const ref = { src: 'perp', price: 100_000 };
   const m = marketSnapshot({ reference: ref, apiVamp: 100_001, apiBid: 99_995, apiAsk: 100_005, retailBid: 99_999.5, retailAsk: 100_000.5, retailVamp: 100_000.2 });
-  assert.deepEqual(m, { reference: ref, apiVamp: 100_001, apiBid: 99_995, apiAsk: 100_005, apiSpreadBps: (10 / 100_000) * 10_000,
+  assert.deepEqual(m, { reference: ref, apiVamp: 100_001, apiBid: 99_995, apiAsk: 100_005, apiBid2: null, apiAsk2: null, apiSpreadBps: (10 / 100_000) * 10_000,
     retailBid: 99_999.5, retailAsk: 100_000.5, retailMid: 100_000, retailVamp: 100_000.2 });
   const none = marketSnapshot({ reference: null, apiBid: null, apiAsk: 100, retailBid: 0, retailAsk: undefined });
-  assert.deepEqual(none, { reference: null, apiVamp: null, apiBid: null, apiAsk: 100, apiSpreadBps: null, retailBid: null, retailAsk: null, retailMid: null, retailVamp: null });
+  assert.deepEqual(none, { reference: null, apiVamp: null, apiBid: null, apiAsk: 100, apiBid2: null, apiAsk2: null, apiSpreadBps: null, retailBid: null, retailAsk: null, retailMid: null, retailVamp: null });
 });
 
 t('the gate over recorded data uses the live limit (3 s) and the live reason texts', () => {
