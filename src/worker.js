@@ -36,6 +36,8 @@ import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
+import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
+import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
@@ -357,6 +359,17 @@ export default {
         save: (st) => env.ARCHIVE.put(WATCH_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
         alert: (level, text) => alert(env, level, text),
       }).then((r) => console.log(JSON.stringify({ event: 'engine.watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'engine.watch_failed', error: String(e?.message || e) })));
+    }
+    // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.
+    if (env.ARCHIVE && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
+      const market = env.MARKET || 'BTC-USD-PERP';
+      await paradexRulesWatch({
+        market,
+        read: () => readRules(httpGetJson(BASES[env.PARADEX_ENV] || BASES.prod), market),
+        load: () => env.ARCHIVE.get(RULES_KEY).then((o) => (o ? o.json() : null)),
+        save: (st) => env.ARCHIVE.put(RULES_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
+        alert: (level, text) => alert(env, level, text),
+      }).then((r) => console.log(JSON.stringify({ event: 'paradex.rules_watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'paradex.rules_watch_failed', error: String(e?.message || e) })));
     }
     if (!env.ARCHIVE && !env.RESEARCH) return;   // no bucket bound yet: nothing to do
     const engineRead = async (prefix, from, to) => {
