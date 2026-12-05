@@ -32,7 +32,7 @@ import { makeTicket, checkTicket } from './live-push.js';
 import { checkInitData, parseBook } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink } from './app/routes.js';
-import { runArchive, LAST_RUN_KEY } from './archive/archive.js';
+import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { captureConsole, shipLogs } from './logbook.js';
@@ -353,7 +353,11 @@ export default {
     const writeRun = (report, extra) => (env.ARCHIVE
       ? env.ARCHIVE.put(LAST_RUN_KEY, JSON.stringify({ at: Date.now(), startedAt, report, ...extra }), { httpMetadata: { contentType: 'application/json' } }).catch(() => {})
       : null);
-    ctx.waitUntil(runArchive({ sources: SOURCES, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION,
+    // PR #127: a source the previous run was stopped in goes last (archive.js orderAfterStop), and the log says so.
+    const lastRun = env.ARCHIVE ? await env.ARCHIVE.get(LAST_RUN_KEY).then((o) => (o ? o.json() : null)).catch(() => null) : null;
+    const { sources, stuck } = orderAfterStop(SOURCES, lastRun);
+    if (stuck) console.warn(JSON.stringify({ event: 'archive.run_stopped', level: 'warning', source: stuck, startedAt: lastRun.startedAt ?? null }));
+    ctx.waitUntil(runArchive({ sources, env, readRange, readAccount, now: event?.scheduledTime || Date.now(), version: VERSION,
       onProgress: (report, current) => writeRun(report, { done: false, current }) })
       .then(async (report) => {
         console.log(JSON.stringify({ event: 'archive.run', ms: Date.now() - startedAt, report, reads: readRange.counts }));   // PR #125: reads = desk / engine

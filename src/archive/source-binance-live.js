@@ -37,17 +37,26 @@ export const binanceLiveSource = {
   enabled: (env) => env.H1_BINANCE_TRADES === 'on',
   market: (env) => env.BINANCE_SYMBOL || `${String(env.MARKET || 'BTC').split('-')[0]}USDT`,
   keepHours: (env) => Math.max(2, Number(env.H1_BINANCE_TRADES_KEEP_HOURS) || 48),
+  // PR #127: each file is written 10 minutes at a time (archive.js stream), so only one slice of trades and the
+  // compressed file sit in memory. Before, a whole hour of both files was held at once (several times ~30 MB of
+  // text), which can pass the Worker's 128 MB and stop the archive run with no message.
   async collect(hour, { readRange, market }) {
     const out = {};
     for (const [name, prefix, mkt] of [['spot-trades', H1_BIN_SPOT_PREFIX, market], ['perp-trades', H1_BIN_PERP_PREFIX, `${market}-PERP`]]) {
-      const items = [];
-      for (let a = hour; a < hour + HOUR; a += SLICE) for (const x of await readRange(prefix, a, a + SLICE)) items.push(x);
-      const { lines, minutes } = binanceTradeLines(items, mkt);
-      if (lines.length) out[name] = { venue: 'binance', market: mkt, dataset: 'trades', cols: TRADES, lines, minutes };
+      out[name] = { venue: 'binance', market: mkt, dataset: 'trades', cols: TRADES,
+        async stream(write) {
+          let lines = 0, minutes = 0;
+          for (let a = hour; a < hour + HOUR; a += SLICE) {
+            const got = binanceTradeLines(await readRange(prefix, a, a + SLICE), mkt);
+            if (got.lines.length) await write(`${got.lines.join('\n')}\n`);
+            lines += got.lines.length; minutes += got.minutes;
+          }
+          return { lines, minutes };
+        } };
     }
     return out;
   },
   quality(out) {
-    return { spotTrades: out['spot-trades']?.lines.length || 0, perpTrades: out['perp-trades']?.lines.length || 0 };
+    return { spotTrades: out['spot-trades']?.count || 0, perpTrades: out['perp-trades']?.count || 0 };
   },
 };

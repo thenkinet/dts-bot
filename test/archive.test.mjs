@@ -1,6 +1,6 @@
 // PR #114: the long-term archive (src/archive). A fake R2 bucket and a fake engine store; nothing touches the network.
 import assert from 'node:assert/strict';
-import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN, LAST_RUN_KEY } from '../src/archive/archive.js';
+import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN, LAST_RUN_KEY, orderAfterStop, gzipPieces } from '../src/archive/archive.js';
 import { SOURCES } from '../src/archive/sources.js';
 import { dtsSource, DTS_PREFIXES, minuteDatasets } from '../src/archive/source-dts.js';
 import { TRADES, CANDLES, FUNDING } from '../src/archive/schemas.js';
@@ -213,8 +213,24 @@ await t('PR #126: a run stops starting new hours after its time budget, reports 
   await bucket.put(LAST_RUN_KEY, JSON.stringify({ at: now - 50 * 60_000, startedAt: now - 52 * 60_000, done: false, current: 'paradex-history',
     report: [{ source: 'dts', saved: [], due: 3, error: 'engine read h1s: -> HTTP 500' }] }));
   const text = await archiveStatus({ sources: [], env: { ...env, ARCHIVE: bucket }, now });
-  assert.match(text, /Last run started 52 min ago and has not finished: it was stopped during paradex-history\./);
+  assert.match(text, /Last run: stopped in paradex-history \(started 52 min ago, not finished\)\./);
   assert.match(text, /\n  dts failed: engine read h1s: -> HTTP 500/);
+});
+
+await t('PR #127: the source a run was stopped in goes last next time; Binance trades are written slice by slice', async () => {
+  const ids = (x) => x.sources.map((s) => s.id);
+  assert.deepEqual(ids(orderAfterStop(SOURCES, { done: false, current: 'binance-live' })).slice(-1), ['binance-live']);
+  assert.equal(orderAfterStop(SOURCES, { done: false, current: 'binance-live' }).stuck, 'binance-live');
+  assert.deepEqual(ids(orderAfterStop(SOURCES, { done: true, current: 'binance-live' })), SOURCES.map((s) => s.id));
+  assert.deepEqual(ids(orderAfterStop(SOURCES, null)), SOURCES.map((s) => s.id));
+  const pieces = [];
+  const { bytes, extra } = await gzipPieces(async (write) => { for (const p of ['a,b\n', '1,2\n', '', '3,4\n']) { pieces.push(p); await write(p); } return { lines: 2 }; });
+  assert.equal(await gunzip(bytes), 'a,b\n1,2\n3,4\n');
+  assert.equal(extra.lines, 2);
+  // An hour with no Binance trades: no file, the hour is still marked done.
+  const bucket = new FakeBucket();
+  const rec = await archiveHour({ bucket, source: binanceLiveSource, market: 'BTCUSDT', hour: Date.parse('2026-12-04T10:00:00Z'), env: { H1_BINANCE_TRADES: 'on' }, readRange: async () => [], now: Date.parse('2026-12-04T12:00:00Z'), version: 'x' });
+  assert.deepEqual(rec.files, {}); assert.equal(rec.spotTrades, 0);
 });
 
 await t('sources: each has the shared shape (id, kind, keepHours or range, collect); ids are unique', () => {
