@@ -21,10 +21,10 @@
 //   from the centre, or with everything else when the gate closes.
 import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor, PriceRange } from './quoter.js';
 import { profileLots } from './profile.js';
-import { spreadBps } from './feed.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS, LIVE_HORIZONS_S } from './dashboard.js';
 import { MarkoutBook } from './markout.js';
 import { InternalOmega } from './internal-omega.js';
+import { marketSnapshot } from './market-view.js';
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
@@ -440,12 +440,11 @@ export function marketFromFeed(obs) {
       const bid = bbo?.bid ?? lb?.bid, ask = bbo?.ask ?? lb?.ask;
       const rb = fresh(f.lobRetail.receivedAt, 5000) ? f.lobRetail.best() : null;
       const rv = rb ? f.lobRetail.vamp({ depthUsd: f.depthUsd }) : null;
-      return {
-        retailBid: rb?.bid > 0 ? rb.bid : null, retailAsk: rb?.ask > 0 ? rb.ask : null,   // PR #94: where RPI orders rest
+      // PR #129: the snapshot is built by market-view.js, the same builder /replay uses.
+      return marketSnapshot({
         reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null,
-        apiSpreadBps: spreadBps(bid && ask ? { bid, ask } : null),
-        retailMid: rb?.bid > 0 && rb?.ask > 0 ? (rb.bid + rb.ask) / 2 : null, retailVamp: rv?.fair ?? null,
-      };
+        retailBid: rb?.bid, retailAsk: rb?.ask, retailVamp: rv?.fair ?? null,   // PR #94: where RPI orders rest
+      });
     },
   };
 }

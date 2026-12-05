@@ -8,6 +8,7 @@ import { ReadOnlyOms } from './oms.js';
 import { Series } from './leadlag.js';
 import { FEEDS } from './health.js';
 import { TradeBookRace } from './race.js';
+import { nextBasis, pickReference } from './market-view.js';
 
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -61,8 +62,7 @@ export function lobFromRest(market, ob, at = 0) {
   return lob;
 }
 
-const BASIS_TAU_MS = 60_000;           // the perp-spot gap is smoothed over about a minute
-const BASIS_KEEP_MS = 3_600_000;       // and trusted for an hour after the perp was last seen
+// PR #129: the perp-spot gap and the reference rule live in market-view.js, shared with /replay.
 
 class Age {
   constructor(n = 500) { this.a = []; this.n = n; }
@@ -232,10 +232,7 @@ export class Feed {
   trackBasis(at) {
     const p = this.binancePerpUsd(), sp = this.binanceUsd();
     if (!(p > 0 && sp > 0) || at - this.binance.at > 1000) return;
-    const b = p / sp - 1;
-    if (!this.basis) { this.basis = { v: b, at }; return; }
-    const w = 1 - Math.exp(-Math.max(0, at - this.basis.at) / BASIS_TAU_MS);
-    this.basis = { v: this.basis.v + w * (b - this.basis.v), at };
+    this.basis = nextBasis(this.basis, p / sp - 1, at);
   }
 
   // When each feed last spoke (our clock, ms), for health.js. null = never.
@@ -251,15 +248,11 @@ export class Feed {
   // The Binance reference price in USD: the perp while it is fresh; else spot plus the last smoothed
   // perp-spot gap (kept up to an hour); else plain spot; null when neither is fresh. PR #59.
   reference(now) {
-    const fresh = (x, k) => x && now - x.at <= FEEDS[k].staleMs;
-    if (fresh(this.binancePerp, 'perp')) { const price = this.binancePerpUsd(); if (price > 0) return { src: 'perp', price }; }
-    if (fresh(this.binance, 'spot')) {
-      const spot = this.binanceUsd();
-      if (!(spot > 0)) return null;
-      if (this.basis && now - this.basis.at <= BASIS_KEEP_MS) return { src: 'spot', price: spot * (1 + this.basis.v), basisBps: this.basis.v * 10_000 };
-      return { src: 'spot-raw', price: spot };
-    }
-    return null;
+    return pickReference({
+      perp: this.binancePerp && { price: this.binancePerpUsd(), at: this.binancePerp.at },
+      spot: this.binance && { price: this.binanceUsd(), at: this.binance.at },
+      basis: this.basis,
+    }, now);
   }
 
   // Binance perp mid. PR #64 (Thierry's rule): 1 USD = 1 USDT = 1 USDC, so the USDT price is used as is,
