@@ -439,6 +439,15 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   assert.equal(relay2.sockets[0].url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1');
   relay2.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT loc=JP' });
   assert.deepEqual(withRelay.feed.perpRelay, { slot: 'relay-0', where: 'colo=NRT loc=JP', at: 1000 });
+  // PR #136: the next connection tells dts-probe which slot to ask first.
+  const relay3 = fakeFetch();
+  const sock3 = binancePerpSocket({ relayFetch: relay3, slot: 'auto', onEvent: () => {}, now: () => clock, setTimer: (fn) => setTimeout(fn, 5) });
+  await sock3.start();
+  relay3.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT' });
+  relay3.sockets[0].drop();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(relay3.inits.at(-1).url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1&last=relay-0');
+  sock3.stop?.();
   assert.equal(withRelay.feed.binancePerpUsd(), 2, 'a hello is not a price');
   assert.match(describeFeed(withRelay.status(), withRelay.leadLag()), /Binance perp best 10 ms, trades \? \(via relay relay-0, colo=NRT loc=JP\)/);
 });

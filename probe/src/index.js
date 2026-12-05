@@ -109,7 +109,8 @@ export async function slots(env, names = SLOTS) {
 // that answered. The choice is kept for 60 s, so a reconnect burst asks once.
 // PR #136 (cost): asking a slot starts its container (1 GiB, billed while it runs, 10 min at least), so
 // asking all 5 at every reconnect kept ~4 containers running for nothing. Now the slot picked last time
-// (kept in this colo's cache, so it survives a redeploy) is asked alone first; only if it is not in Tokyo
+// (the engine says it, ?last=, as it remembers the relay's hello; else this colo's cache, or this
+// Worker's memory) is asked alone first; only if it is not in Tokyo
 // any more are the other 4 asked, together, as before.
 const PREFER = ['NRT', 'KIX', 'HKG'];
 const MEMO_URL = 'https://dts-probe.internal/relay-pick';
@@ -130,9 +131,9 @@ async function whereOf(env, slot) {
     return /colo=[A-Z]{3}/.test(where) ? { slot, where } : null;
   } catch { return null; }
 }
-export async function pickSlot(env, { now = Date.now, names = SLOTS, keepMs = 60_000, memo = cacheMemo } = {}) {
+export async function pickSlot(env, { now = Date.now, names = SLOTS, keepMs = 60_000, memo = cacheMemo, hint = null } = {}) {
   if (picked && now() - picked.at < keepMs) return picked;
-  const last = picked?.slot || await memo.get();
+  const last = (names.includes(hint) && hint) || picked?.slot || await memo.get();
   let ok = [];
   if (last && names.includes(last)) {
     const r = await whereOf(env, last);
@@ -165,7 +166,7 @@ export default {
       if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
       if (slot === 'auto') {
-        const p = await pickSlot(env);
+        const p = await pickSlot(env, { hint: url.searchParams.get('last') });
         if (!p) return new Response('no relay slot answered', { status: 503 });
         slot = p.slot;
         url.searchParams.set('slot', slot);   // the container names itself in its hello message

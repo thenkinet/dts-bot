@@ -97,6 +97,14 @@ assert.deepEqual(m3.sets, ['relay-3']);
 forgetPick();
 let m4 = memo('relay-0'), e4 = autoEnv({ 'relay-0': 'down', 'relay-1': 'BLR', 'relay-2': 'HKG', 'relay-3': 'down', 'relay-4': 'BOM' });
 assert.equal((await pickSlot(e4, { memo: m4 })).slot, 'relay-2');
+// The engine's hint (?last=) comes first, even over this Worker's memory.
+forgetPick();
+const e5 = autoEnv({ 'relay-0': 'NRT', 'relay-1': 'NRT', 'relay-2': 'NRT', 'relay-3': 'NRT', 'relay-4': 'NRT' });
+res = await worker.fetch(up('https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1&last=relay-4'), e5);
+assert.equal(res.headers.get('x-box'), 'relay-4');
+assert.deepEqual(e5.asked.map(([n]) => n), ['relay-4']);
+forgetPick();
+assert.equal((await pickSlot(e5, { hint: 'evil', memo: memo(null) })).slot, 'relay-0', 'an unknown hint is ignored');
 // No Cache API (tests, or an odd runtime): the memo says nothing and never throws.
 const { cacheMemo } = await import('./src/index.js');
 assert.equal(await cacheMemo.get(), null); await cacheMemo.set('relay-1');

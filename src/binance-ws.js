@@ -37,13 +37,18 @@ export const PERP_RELAY_URL = 'https://dts-probe/perp';
 export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEvent, now, setTimer }) {
   // PR #136: pack=1 = the relay may send [best bid/ask, trade] as one message (fewer billed messages, no wait).
   const url = `${PERP_RELAY_URL}?slot=${encodeURIComponent(slot)}&symbol=${symbol.toLowerCase()}&pack=1`;
+  // PR #136: on a reconnect, "auto" is told the slot the relay's hello named (last=), so dts-probe asks that
+  // container first instead of starting all 5 (each start is billed).
+  let last = null;
+  const fetchLast = (u, i) => relayFetch(slot === 'auto' && last ? `${u}&last=${encodeURIComponent(last)}` : u, i);
+  const seen = (e) => { if (e.kind === 'perpRelay' && /^relay-\d$/.test(e.slot)) last = e.slot; onEvent(e); };
   return new Socket({
     // silentMs (PR #59): the relay sends ~200 messages a second, so 10 s of silence means the container
     // or its Binance link is stuck: drop and reconnect (a restarted container is picked again by "auto").
-    name: `binance perp (relay ${slot})`, url, fetchFn: relayFetch, now, setTimer, silentMs: 10_000,
+    name: `binance perp (relay ${slot})`, url, fetchFn: fetchLast, now, setTimer, silentMs: 10_000,
     onText(text, at) {
       let m; try { m = JSON.parse(text); } catch { return; }
-      for (const one of Array.isArray(m) ? m : [m]) perpMessage(one, at, onEvent);   // PR #136: a packed list, in order
+      for (const one of Array.isArray(m) ? m : [m]) perpMessage(one, at, seen);   // PR #136: a packed list, in order
     },
   });
 }
