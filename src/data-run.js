@@ -9,6 +9,7 @@
 import { gzipCsv } from './data-jobs.js';
 import { replayStored, replayVariants, describeReplay, QuoteReplay, rowsToEvents, tradesToEvents } from './replay-quotes.js';
 import { flowStored, makerFlowVariants, describeFlow } from './flow.js';
+import { runningSlots } from './slots.js';
 
 // Saved-minute prefixes the jobs read (the same as recorder.js H1_SNAP_PREFIX and H1_TRADE_PREFIX; a test checks).
 export const ROWS_PREFIX = 'h1s:';
@@ -17,7 +18,7 @@ export const JOB_PREFIXES = [ROWS_PREFIX, TRADES_PREFIX];
 export const DESK_FILE_MAX = 30 * 1024 * 1024;   // a file handed back from the desk (Durable Object calls carry at most 32 MB)
 
 // The wrangler.toml settings the replay and the flow study use (never a secret): the desk has none of its own.
-const SETTING = /^(QUOTE_|QUOTING$|FLOW_|MAX_POSITION$|ORDER_SIZE$|MARKET$)/;
+const SETTING = /^(QUOTE_|QUOTING$|FLOW_|MAX_POSITION$|ORDER_SIZE$|MARKET$|SLOT_)/;   // PR #133: SLOT_ = which strategy slots run
 const SECRETISH = /KEY|TOKEN|SECRET|ACCOUNT|PASSWORD|CHAT|USER_ID/;
 export function jobSettings(env) {
   const out = {};
@@ -46,7 +47,7 @@ export async function runDataJob({ kind, fileKind = 'rows', from, to, settings =
     return { text: `${describeFlow(out)}\n${secs()}` };
   }
   if (kind === 'replay') {
-    const out = await replayStored({ readMinutes, from, to, variants: replayVariants(settings), pause });
+    const out = await replayStored({ readMinutes, from, to, variants: replayVariants(settings), slots: runningSlots(settings), env: settings, pause });   // PR #133: + the strategy slots
     return { text: `${describeReplay(out)}\n${secs()}` };
   }
   const kinds = kind === 'file' ? [fileKind === 'trades' ? 'trades' : 'rows'] : ['rows', 'trades'];

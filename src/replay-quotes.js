@@ -22,6 +22,8 @@ import { CancelCheck, cancelCheckLines } from './cancel-check.js';
 import { IOMEGA_LABEL } from './internal-omega.js';
 import { FEEDS } from './health.js';
 import { pickReference, nextBasis, marketSnapshot, replayGate, RecordedPrices } from './market-view.js';
+import { StrategyRunner } from './runner.js';
+import { STRATEGIES } from './slots.js';
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
@@ -32,25 +34,13 @@ export class QuoteReplay {
     if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
     this.cfg = cfg;
     this.clock = null;
-    // PR #129: the market as the maker sees it is built by market-view.js, by the same rules as the live paper books:
-    // the reference (perp while fresh, else spot + the smoothed perp-spot gap), the Paradex limit and the reason texts.
-    const s = this.s = { ref: null, px: null, pxAt: null, basis: null, binance: new RecordedPrices() };
+    // PR #129: the market as the maker sees it is built by market-view.js, by the same rules as the live paper books.
+    // PR #133: in its own class (ReplayMarket below), shared with the strategy slots' replay (SlotReplay).
     const rpi = this.rpi = env.QUOTE_VENUE === 'rpi';
     this.rpiStrict = rpi && env.QUOTE_RPI_FILL === 'strict';
-    const bookOf = (p) => (!p ? null : rpi ? (p.rb > 0 && p.ra > p.rb ? { bid: p.rb, ask: p.ra } : null) : { bid: p.bid, ask: p.ask });
-    const market = {
-      gate: (t) => replayGate({ t, paradexAt: s.pxAt, reference: this.reference(t),
-        extra: [rpi && s.pxAt != null && t - s.pxAt <= FEEDS.paradex.staleMs && !bookOf(s.px) ? 'no Retail book (RPI orders rest there)' : null] }),
-      // For the RPI maker the "book we post into" is the Retail one: clamp and spread come from it.
-      snapshot: (t) => {
-        const p = s.px, b = bookOf(p);
-        const retailMid = p?.rb > 0 && p?.ra > 0 ? (p.rb + p.ra) / 2 : null;
-        return marketSnapshot({
-          reference: this.reference(t ?? this.clock), apiVamp: p?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
-          retailBid: p?.rb, retailAsk: p?.ra, retailVamp: p?.retailVamp ?? retailMid,   // rows before the Retail VAMP column: its mid
-        });
-      },
-    };
+    const mkt = this.mkt = new ReplayMarket({ rpi, now: () => this.clock });
+    const s = this.s = mkt.s;
+    const market = { gate: (t) => mkt.gate(t), snapshot: (t) => mkt.snapshot(t) };
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
     this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
     this.fills = [];                        // the last 200 only (hours of data must not pile up)
@@ -80,7 +70,7 @@ export class QuoteReplay {
   }
 
   // The Binance reference at t, by the live rule (market-view.js pickReference).
-  reference(t) { const b = this.s.binance; return pickReference({ perp: b.view('perp', t), spot: b.view('spot', t), basis: this.s.basis }, t); }
+  reference(t) { return this.mkt.reference(t); }
 
   feed(events) {
     for (const e of events) {
@@ -89,20 +79,13 @@ export class QuoteReplay {
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') {
-        // PR #129: each Binance price as recorded; the reference is then picked by the live rule (market-view.js).
-        const perp = e.perp !== undefined ? e.perp : e.src === 'spot' ? null : e.px;   // older events: one price
-        const spot = e.spot !== undefined ? e.spot : e.src === 'spot' ? e.px : null;
-        this.s.binance.update(perp, spot, e.at);
-        const pv = this.s.binance.view('perp', e.at), sv = this.s.binance.view('spot', e.at);
-        const fresh = (v, k) => v && e.at - v.at <= FEEDS[k].staleMs;   // the gap is followed while both prices are live
-        if (fresh(pv, 'perp') && fresh(sv, 'spot')) this.s.basis = nextBasis(this.s.basis, pv.price / sv.price - 1, e.at);
-        const r = this.reference(e.at);
+        const r = this.mkt.onRef(e);
         if (!r) continue;
         this.marks.onRef(e.at, r.price);   // markouts that are due, measured on the reference just before this one
         this.cc?.onRef(e.at, r.price);
         this.s.ref = r; this.refs[r.src === 'perp' ? 'perp' : 'spot']++;
         this.maker.onReference(e.at, r.price);
-      } else if (e.kind === 'paradex') { this.s.px = e; this.s.pxAt = e.at; }
+      } else if (e.kind === 'paradex') this.mkt.onParadex(e);
       else if (e.kind === 'flow') { this.maker.onFlow(e.at, e.buy, e.sell); const side = this.flow?.onRow(e.at, e.net); if (side) this.maker.onFlowAlarm(e.at, side); }
       else if (e.kind === 'trade') {
         if (e.rpi) this.rpiTrades++;
@@ -128,6 +111,92 @@ export class QuoteReplay {
 }
 
 export function runSession(events, env = {}, opts = {}) { return new QuoteReplay(env, opts).feed(events).result(); }
+
+// PR #133: the recorded market, as any strategy sees it in a replay (moved out of QuoteReplay, no change in behaviour).
+// PR #129: built by market-view.js by the same rules as the live paper books: the reference (perp while fresh, else spot
+// + the smoothed perp-spot gap), the Paradex limit and the reason texts. rpi: the RPI maker posts into the Retail book.
+export class ReplayMarket {
+  constructor({ rpi = false, now = () => null } = {}) {
+    this.rpi = rpi; this.now = now;
+    this.s = { ref: null, px: null, pxAt: null, basis: null, binance: new RecordedPrices() };
+  }
+  bookOf(p) { return !p ? null : this.rpi ? (p.rb > 0 && p.ra > p.rb ? { bid: p.rb, ask: p.ra } : null) : { bid: p.bid, ask: p.ask }; }
+  reference(t) { const s = this.s, b = s.binance; return pickReference({ perp: b.view('perp', t), spot: b.view('spot', t), basis: s.basis }, t); }
+  gate(t) {
+    const s = this.s;
+    return replayGate({ t, paradexAt: s.pxAt, reference: this.reference(t),
+      extra: [this.rpi && s.pxAt != null && t - s.pxAt <= FEEDS.paradex.staleMs && !this.bookOf(s.px) ? 'no Retail book (RPI orders rest there)' : null] });
+  }
+  // For the RPI maker the "book we post into" is the Retail one: clamp and spread come from it.
+  snapshot(t) {
+    const p = this.s.px, b = this.bookOf(p);
+    const retailMid = p?.rb > 0 && p?.ra > 0 ? (p.rb + p.ra) / 2 : null;
+    return marketSnapshot({
+      reference: this.reference(t ?? this.now()), apiVamp: p?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
+      retailBid: p?.rb, retailAsk: p?.ra, retailVamp: p?.retailVamp ?? retailMid,   // rows before the Retail VAMP column: its mid
+    });
+  }
+  // One Binance event: each price as recorded; the reference is then picked by the live rule. Returns it (or null).
+  onRef(e) {
+    const s = this.s;
+    const perp = e.perp !== undefined ? e.perp : e.src === 'spot' ? null : e.px;   // older events: one price
+    const spot = e.spot !== undefined ? e.spot : e.src === 'spot' ? e.px : null;
+    s.binance.update(perp, spot, e.at);
+    const pv = s.binance.view('perp', e.at), sv = s.binance.view('spot', e.at);
+    const fresh = (v, k) => v && e.at - v.at <= FEEDS[k].staleMs;   // the gap is followed while both prices are live
+    if (fresh(pv, 'perp') && fresh(sv, 'spot')) s.basis = nextBasis(s.basis, pv.price / sv.price - 1, e.at);
+    return this.reference(e.at);
+  }
+  onParadex(e) { this.s.px = e; this.s.pxAt = e.at; }
+}
+
+// PR #133: a strategy slot (slots.js, runner.js) over the same recorded events: the same market view, the same paper
+// fill rules (trades through its price; book cross unless QUOTE_BOOK_CROSS = "off"), the same 100 ms clock.
+export class SlotReplay {
+  constructor(slot, env = {}) {
+    const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
+    this.slot = slot; this.clock = null; this.firstAt = null; this.nextTick = null; this.events = 0;
+    this.mkt = new ReplayMarket({ now: () => this.clock });
+    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
+    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross });
+    this.marks = new MarkoutBook();
+    this.fills = [];
+    this.oms.onFill = (f) => {
+      this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
+      const m = this.mkt.snapshot(f.at);
+      this.marks.add(f, this.runner.markPx(m), this.mkt.s.ref?.price ?? null);
+    };
+  }
+  feed(events) {
+    for (const e of events) {
+      if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.runner.tick(this.clock); this.nextTick += 100; }
+      this.clock = Math.max(this.clock, e.at);
+      this.events++;
+      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { this.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
+      else if (e.kind === 'paradex') this.mkt.onParadex(e);
+      else if (e.kind === 'trade') this.oms.onTrade(e);
+    }
+    return this;
+  }
+  result() {
+    const st = this.runner.status(this.clock ?? 0), mk = this.marks.result();
+    return { label: this.slot.id, st, mk, fills: this.fills, markoutBps: mk.all.mv[MARKOUT_MS / 1000],
+      split: { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: (st.pnl ?? 0) - mk.spreadUsd + st.fees },
+      minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000 };
+  }
+}
+
+// PR #133: the strategy slots' part of the /replay answer.
+export function describeSlotReplay(slots) {
+  if (!slots?.length) return '';
+  const n = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
+  const head = `${'slot'.padEnd(17)}${'fills'.padStart(6)}${'mkout'.padStart(7)}${'PnL$'.padStart(8)}${'DD$'.padStart(6)}${'ord/m'.padStart(7)}${'held'.padStart(6)}`;
+  const line = (r) => `${`${r.st.slot} ${r.st.strategy}`.slice(0, 16).padEnd(17)}${String(r.st.counts.fills).padStart(6)}${n(r.markoutBps, 2).padStart(7)}${n(r.st.pnl, 2).padStart(8)}${n(r.st.stats.maxDrawdown, 2).padStart(6)}`
+    + `${n((r.st.counts.placed + r.st.counts.cancelled) / Math.max(1e-9, r.minutes), 0).padStart(7)}${String(r.st.stats.rateHeld).padStart(6)}`;
+  return ['Strategy slots (portfolio design, same data, same paper fill rules; each its own paper account):', head, ...slots.map(line),
+    'held = steps where the hourly order budget kept the old quotes. 1 s markout as above.'].join('\n');
+}
 
 // One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
 export function rowsToEvents(minute) {
@@ -159,8 +228,10 @@ const byTime = (a, b) => a.at - b.at;
 // Replay the engine's own saved hours. readMinutes(prefix, from, to) -> [{ cols, rows }] (saved minutes
 // in [from, to)). variants: [{ label, env }] run side by side over the same data, read once.
 // pause(): called between slices, so the live feed keeps running while this works.
-export async function replayStored({ readMinutes, from, to, variants, sliceMs = 10 * 60_000, pause = async () => {} }) {
+// PR #133: slots = strategy slots (slots.js) replayed beside them, each on its own paper account (env: the settings).
+export async function replayStored({ readMinutes, from, to, variants, slots = [], env = {}, sliceMs = 10 * 60_000, pause = async () => {} }) {
   const runs = variants.map((v) => ({ ...v, r: new QuoteReplay(v.env, v.opts) }));
+  const slotRuns = slots.map((s) => new SlotReplay(s, env));
   let rows = 0, trades = 0;
   for (let a = from; a < to; a += sliceMs) {
     const b = Math.min(to, a + sliceMs);
@@ -170,9 +241,10 @@ export async function replayStored({ readMinutes, from, to, variants, sliceMs = 
     for (const m of tm) { const e = tradesToEvents(m); trades += e.length; for (const x of e) ev.push(x); }
     ev.sort(byTime);
     for (const run of runs) run.r.feed(ev);
+    for (const sr of slotRuns) sr.feed(ev);
     await pause();
   }
-  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })) };
+  return { rows, trades, from, to, runs: runs.map((x) => ({ label: x.label, ...x.r.result() })), slots: slotRuns.map((x) => x.result()) };
 }
 
 // The /replay answer: one line per setting, then what it means.
@@ -207,6 +279,7 @@ export function describeReplay(out) {
     'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
     '',
     qualityTable(out.runs),
+    ...(out.slots?.length ? ['', describeSlotReplay(out.slots)] : []),
   ].join('\n');
 }
 
