@@ -19,7 +19,7 @@
 //   - Watch: every step it checks that no two of its strategies' orders cross; "crossed" should always stay 0.
 // Light on purpose (the engine's tick, 5 Dec): a few additions per strategy step, nothing per market message.
 import { PORTFOLIO } from './slots.js';
-import { OrderBudget, PROFILE_NOTE, RETAIL_FEES } from './order-budget.js';
+import { OrderBudget, PROFILE_NOTE, applyProfile } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -42,7 +42,7 @@ export class Portfolio {
   // A runner joins the account (runner.js calls the account's guards when runner.account is set).
   join(runner) {
     this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange;
-    if (this.orders.profile === 'retail' && 'takerFeeBps' in runner.oms) Object.assign(runner.oms, RETAIL_FEES);   // Paradex: Retail 0% maker and taker
+    applyProfile(runner.oms, this.orders.profile);   // Retail: 0% maker and taker, and the ~315 ms speed bump (PR #144)
     return runner;
   }
 

@@ -10,6 +10,7 @@ import { fixedSpread } from '../src/strategies/fixed-spread.js';
 import { twapWanted, catchUp } from '../src/twap.js';
 import { STRATEGY_SLOTS, runningSlots, PORTFOLIO } from '../src/slots.js';
 import { PaperOms } from '../src/paper-oms.js';
+import { PROFILE_DELAYS } from '../src/order-budget.js';
 import { Ledger, LEDGER_NAMES, paperLedgerHooks } from '../src/ledger.js';
 import { SlotReplay, rowsToEvents, tradesToEvents } from '../src/replay-quotes.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
@@ -58,13 +59,44 @@ t('a taker order fills at Paradex\'s best price after the 14 ms delay, with the 
 
 t('Retail profile: taker orders pay 0 (Paradex: Retail 0%), Pro 4.5 bp (PR #140)', () => {
   const r = setup(take('BUY', LOT), { ...byId('tkr'), profile: 'retail' });
-  r.r.tick(1000); r.r.tick(1100);
+  r.r.tick(1000); r.r.tick(1400);   // PR #144: a Retail order reaches Paradex ~315 ms after it is sent
   assert.equal(r.oms.position, LOT); assert.equal(r.oms.fees, 0);
   const pf = new Portfolio({ ...PORTFOLIO, profile: 'retail' }), mk = fakeMarket();
   const k = new StrategyRunner({ ...byId('tkr'), account: 'portfolio' }, { strategy: take('BUY', LOT), market: mk.view, oms: new PaperOms({ idPrefix: 'tkr' }), account: pf });
   assert.equal(k.oms.takerFeeBps, 0); assert.equal(k.oms.makerFeeBps, 0);
   const pro = setup(take('BUY', LOT)).oms;
   assert.equal(pro.takerFeeBps, 4.5); assert.equal(pro.makerFeeBps, 0.5);   // Paradex fee page: Pro 0 tier
+});
+
+t('PR #144: a Retail-profile account waits the ~315 ms speed bump; cancels and Pro stay fast', () => {
+  const ret = setup(take('BUY', LOT), { ...byId('tkr'), profile: 'retail' });
+  assert.deepEqual([ret.oms.exchange.ackMs, ret.oms.exchange.cancelMs], [PROFILE_DELAYS.retail.ackMs, PROFILE_DELAYS.retail.cancelMs]);
+  assert.equal(PROFILE_DELAYS.retail.ackMs, 315); assert.equal(PROFILE_DELAYS.retail.cancelMs, 11);
+  ret.r.tick(1000);
+  ret.mk.ask = 60_020; ret.r.tick(1300);
+  assert.equal(ret.oms.position, 0, '300 ms after it was sent: still in the speed bump');
+  ret.mk.ask = 60_040; ret.r.tick(1315);
+  assert.equal(ret.oms.position, LOT);
+  assert.equal(ret.oms.fills.at(-1).price, 60_040, 'fills at the price Paradex shows when it arrives, after the bump');
+  // A resting Retail order: in the book only 315 ms after it is sent; a cancel lands 11 ms after.
+  const q = setup(fixedSpread, { ...byId('fsq'), profile: 'retail' });
+  q.r.tick(5000);
+  const o = q.oms.resting()[0];
+  assert.equal(o.liveAt - o.sentAt, 315);
+  q.oms.cancel(o.id, 6000);
+  assert.equal(q.oms.orders.get(o.id).cancelAt, 6011);
+  // Pro keeps the measured 14 / 11 ms.
+  const pro = setup(take('BUY', LOT)).oms;
+  assert.deepEqual([pro.exchange.ackMs, pro.exchange.cancelMs], [14, 11]);
+  // In the shared account the ACCOUNT's profile counts: a slot marked retail in a Pro account stays Pro (fees and delays).
+  const pf = new Portfolio({ ...PORTFOLIO, profile: 'pro' }), mk = fakeMarket();
+  const k = new StrategyRunner({ ...byId('tkr'), account: 'portfolio', profile: 'retail' }, { strategy: take('BUY', LOT), market: mk.view, oms: new PaperOms({ idPrefix: 'tkr' }), account: pf });
+  assert.equal(k.oms.takerFeeBps, 4.5); assert.equal(k.oms.exchange.ackMs, 14);
+  const pr = new Portfolio({ ...PORTFOLIO, profile: 'retail' });
+  const k2 = new StrategyRunner({ ...byId('pfa') }, { strategy: fixedSpread, market: mk.view, oms: new PaperOms({ idPrefix: 'pfa' }), account: pr });
+  assert.equal(k2.oms.exchange.ackMs, 315);
+  // /strategies says it.
+  assert.match(describeStrategies([ret.r.status(2000)]), /Paper delays \(retail profile, measured\): an order rests 315 ms after it is sent, a cancel lands after 11 ms/);
 });
 
 t('IOC: past its price limit nothing fills, and the order is gone', () => {
