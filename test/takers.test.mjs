@@ -62,8 +62,9 @@ t('Retail profile: taker orders pay 0 (Paradex: Retail 0%), Pro 4.5 bp (PR #140)
   assert.equal(r.oms.position, LOT); assert.equal(r.oms.fees, 0);
   const pf = new Portfolio({ ...PORTFOLIO, profile: 'retail' }), mk = fakeMarket();
   const k = new StrategyRunner({ ...byId('tkr'), account: 'portfolio' }, { strategy: take('BUY', LOT), market: mk.view, oms: new PaperOms({ idPrefix: 'tkr' }), account: pf });
-  assert.equal(k.oms.takerFeeBps, 0);
-  assert.equal(setup(take('BUY', LOT)).oms.takerFeeBps, 4.5);
+  assert.equal(k.oms.takerFeeBps, 0); assert.equal(k.oms.makerFeeBps, 0);
+  const pro = setup(take('BUY', LOT)).oms;
+  assert.equal(pro.takerFeeBps, 4.5); assert.equal(pro.makerFeeBps, 0.5);   // Paradex fee page: Pro 0 tier
 });
 
 t('IOC: past its price limit nothing fills, and the order is gone', () => {

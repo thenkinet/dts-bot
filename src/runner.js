@@ -22,7 +22,7 @@
 // A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
 import { contractParams, applyVeto } from './quoter.js';
 import { describePortfolio } from './portfolio.js';
-import { OrderBudget } from './order-budget.js';
+import { OrderBudget, RETAIL_FEES } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -43,8 +43,8 @@ export class StrategyRunner {
     // PR #140: a solo slot's own paper account also has its Paradex profile's order limits (order-budget.js); a
     // portfolio slot uses its account's instead.
     this.venue = new OrderBudget(slot.profile || 'pro');
-    // Paradex fees by profile (fee docs read 30 Nov): Pro taker 4.5 bp base (paper-oms default), Retail 0.
-    if (this.venue.profile === 'retail' && 'takerFeeBps' in oms) oms.takerFeeBps = 0;
+    // Paradex fees by profile (its fee page, read 5 Dec): Pro maker 0.5 / taker 4.5 bp (paper-oms defaults), Retail 0 / 0.
+    if (this.venue.profile === 'retail' && 'takerFeeBps' in oms) Object.assign(oms, RETAIL_FEES);
     this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
     this.last = null;
     this.startedAt = null;

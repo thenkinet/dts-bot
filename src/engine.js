@@ -6,7 +6,7 @@ import { warmPedersen } from './paradex-sign.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
-import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
+import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
 import { BusyGauge, describeBusy } from './busy.js';
 import { DeskLink, describeDesk } from './desk-link.js';
 import { HubViewer } from './hub-viewer.js';
@@ -830,8 +830,13 @@ export class Engine extends DurableObject {
     return lines.join('\n');
   }
 
-  // Liquidity watch, every minute: Paradex mid vs mark. One Telegram alert when the gap passes
-  // MAX_MARK_GAP_BPS (signals would be refused), one when it is back.
+  // Liquidity watch, every minute: Paradex mid vs mark. One alert when the gap passes MAX_MARK_GAP_BPS
+  // (signals would be refused), one when it is back.
+  // PR #142: only while the bot is live (not paused). Paused, nothing can trade, so the alert would be noise:
+  // the event is written to the technical log only (liquidity.wide / liquidity.normal, muted: 'paused').
+  // Pausing while an alert is open: the "back to normal" goes to the log too. Resuming while the gap is still
+  // wide: the next minute's check sends the alert. The pause is read only when the gap is wide or an alert is
+  // open (one Control read a minute at most, off the trading path).
   async markWatch(s) {
     const st = this.ctx.storage, env = this.env;
     const g = markGaps(s);
@@ -839,13 +844,17 @@ export class Engine extends DurableObject {
     const limit = Number(env.MAX_MARK_GAP_BPS || 50);
     const wide = Math.abs(g.mid) > limit;
     const was = await st.get('markAlerted');
-    if (wide && !was) {
-      await st.put('markAlerted', Date.now());
-      await alert(env, 'warning', `LIQUIDITY: Paradex mid is ${g.mid.toFixed(1)} bp from the mark price (limit ${limit}). Signals are refused until it narrows. Spread ${g.spread.toFixed(1)} bp, last trade ${g.last == null ? '?' : g.last.toFixed(1)} bp from mark.`);
-    } else if (!wide && was) {
-      await st.delete('markAlerted');
-      await alert(env, 'info', `LIQUIDITY: back to normal, Paradex mid ${g.mid.toFixed(1)} bp from the mark price.`);
-    }
+    const quietWas = await st.get('markQuiet');
+    if (!wide && !was && !quietWas) return;
+    const paused = await controlCall(env, '').then((c) => Boolean(c?.halted)).catch(() => false);  // unknown = treat as live
+    const r = markWatchStep({ wide, alerted: Boolean(was), quiet: Boolean(quietWas), paused });
+    const wideText = `LIQUIDITY: Paradex mid is ${g.mid.toFixed(1)} bp from the mark price (limit ${limit}). Signals are refused until it narrows. Spread ${g.spread.toFixed(1)} bp, last trade ${g.last == null ? '?' : g.last.toFixed(1)} bp from mark.`;
+    const backText = `LIQUIDITY: back to normal, Paradex mid ${g.mid.toFixed(1)} bp from the mark price.`;
+    if (r.log) console.log(JSON.stringify({ event: r.log === 'wide' ? 'liquidity.wide' : 'liquidity.normal', muted: 'paused', mid_bps: Number(g.mid.toFixed(1)), limit_bps: limit, spread_bps: Number(g.spread.toFixed(1)) }));
+    if (r.alerted === true) await st.put('markAlerted', Date.now()); else if (r.alerted === false && was) await st.delete('markAlerted');
+    if (r.quiet === true) await st.put('markQuiet', Date.now()); else if (r.quiet === false && quietWas) await st.delete('markQuiet');
+    if (r.send === 'wide') await alert(env, 'warning', wideText);
+    else if (r.send === 'back') await alert(env, 'info', backText);
   }
 
   // Checked before every order. Returns null to allow it, or the reason to stop.
