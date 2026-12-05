@@ -20,6 +20,7 @@ import { quoteConfig } from './quoter.js';
 import { runningBooks } from './books.js';
 import { PaperOms } from './paper-oms.js';
 import { runningSlots, STRATEGIES } from './slots.js';
+import { Portfolio } from './portfolio.js';
 import { StrategyRunner, attachRunner, describeStrategies } from './runner.js';
 import { runDataJob, minuteReader, jobSettings, deskCovers, JOB_PREFIXES } from './data-run.js';
 import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
@@ -31,7 +32,7 @@ import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
 import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo, timed } from './common.js';
 import { binanceFromHere, probeFromHere, whereAmI } from './probes.js';
 import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
-import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
+import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, fanOutHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
 import { LOGS, LOG_PREFIX, captureConsole, describeLogs } from './logbook.js';
 import { VERSION } from './version.js';
 import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
@@ -182,13 +183,19 @@ export class Engine extends DurableObject {
     }
     // PR #130: the strategy slots of the portfolio design (slots.js), PAPER ONLY: each its own paper order book (no
     // network, no keys) and its own exchange-style records (h1r:<slot>:). Same market view and paper fill rules as the books.
+    // Build step 3: the slots marked account 'portfolio' share one paper account (portfolio.js: shared trades, account
+    // limits, self-trade guard) and write into its records too (h1r:pf:). Drill slots never run here (slots.js).
     this._runners = {};
-    for (const s of runningSlots(env)) {
+    this._portfolio = null;
+    const slots = runningSlots(env);
+    const log = (e) => console.log(JSON.stringify(e));
+    if (slots.some((s) => s.account === 'portfolio')) this._portfolio = new Portfolio(undefined, { log });
+    for (const s of slots) {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross,
-        log: (e) => console.log(JSON.stringify(e)) });
-      oms.records = paperLedgerHooks(this._h1.ledger(s.id));
+      const pf = s.account === 'portfolio' ? this._portfolio : null;
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf });
+      oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
     }
@@ -482,9 +489,10 @@ export class Engine extends DurableObject {
     if (url.pathname === '/strategies') {
       // PR #130: the strategy slots (paper only): what each wants and how it did. ?json=1 for the raw numbers.
       this.ensureFeed();
-      const list = Object.values(this._runners || {}).map((r) => r.status());
-      if (url.searchParams.get('json')) return Response.json(list);
-      return new Response(describeStrategies(list), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      const runners = Object.values(this._runners || {}), list = runners.map((r) => r.status());
+      const pfRunner = runners.find((r) => r.account), account = pfRunner ? this._portfolio.status(Date.now(), list[runners.indexOf(pfRunner)].mark) : null;
+      if (url.searchParams.get('json')) return Response.json(account ? { slots: list, account } : list);
+      return new Response(describeStrategies(list, account), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
     // through the Worker's /app/ws, which checks the sign-in ticket first.
