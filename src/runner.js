@@ -23,7 +23,7 @@
 // A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
 import { contractParams, applyVeto } from './quoter.js';
 import { describePortfolio } from './portfolio.js';
-import { OrderBudget, RETAIL_FEES } from './order-budget.js';
+import { OrderBudget, applyProfile } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -52,7 +52,8 @@ export class StrategyRunner {
     // portfolio slot uses its account's instead.
     this.venue = new OrderBudget(slot.profile || 'pro');
     // Paradex fees by profile (its fee page, read 5 Dec): Pro maker 0.5 / taker 4.5 bp (paper-oms defaults), Retail 0 / 0.
-    if (this.venue.profile === 'retail' && 'takerFeeBps' in oms) Object.assign(oms, RETAIL_FEES);
+    // PR #144: and Paradex's delays by profile (Retail: ~315 ms speed bump on placing, order-budget.js PROFILE_DELAYS).
+    if (!account) applyProfile(oms, this.venue.profile);
     this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
     this.last = null;
     this.startedAt = null;
@@ -236,7 +237,7 @@ export class StrategyRunner {
     const c = this.oms.counts;
     return {
       slot: this.slot.id, profile: this.account ? this.account.orders.profile : this.venue.profile, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
-      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), moveBps: moveBps(this.slot), fillRate: this.fillRate(t), last: this.last, cfg: this.cfg, budget: this.slot.budget,
+      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), moveBps: moveBps(this.slot), fillRate: this.fillRate(t), delays: { ackMs: this.oms.exchange?.ackMs ?? null, cancelMs: this.oms.exchange?.cancelMs ?? null }, last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
       counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0,
         takes: c.takes || 0, takesFilled: c.takesFilled || 0, takesMissed: c.takesMissed || 0, takerVolume: c.takerVolume || 0 },
@@ -279,6 +280,8 @@ export function describeStrategies(list, account = null) {
     if (fr) lines.push(`  Fill rate: ${fr.perHour == null ? '? (under a minute up)' : `${n(fr.perHour, 1)} fills/h since the start`}, ${fr.capped ? '200+' : fr.lastHour} in the last hour; ${fr.ofOrders == null ? 'no order placed yet' : `${n(100 * fr.ofOrders, 1)}% of the orders it placed got filled`}`);
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day (${st.profile} profile)`);
+    // PR #144: the paper delays of its Paradex profile (Retail: the ~315 ms speed bump on placing)
+    if (st.delays?.ackMs != null) lines.push(`  Paper delays (${st.profile} profile, measured): an order rests ${st.delays.ackMs} ms after it is sent, a cancel lands after ${st.delays.cancelMs} ms`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
     if (st.counts.takes) lines.push(`  Taker orders: ${st.counts.takes} sent, ${st.counts.takesFilled} filled, ${st.counts.takesMissed} found no price within their limit; $${n(st.counts.takerVolume, 0)} taken`);
     lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.postOnly || 0} orders through Paradex's book, ${s.lossStops} daily-loss stops`);
