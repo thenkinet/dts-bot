@@ -14,6 +14,9 @@
 //   cycleMs   the cycle time (Thierry, 5 Dec): how often the strategy is asked what it wants, so how often its
 //             quotes can change. Kept between 100 ms (the engine's tick) and 60 s; the hourly order budget still
 //             caps how many orders that can send. Each slot (each sub-strategy) has its own.
+//   moveBps   (Thierry, 5 Dec) a new cycle also starts, before cycleMs is up, once the fair price has moved this many
+//             bp since the last cycle (runner.js MOVE_BPS = 2 when not set; 0 = time only). Volatile market = faster
+//             cycles; the order budgets still cap what can be sent.
 //   budget    maxLots: its largest position, in lots of `lot` BTC; ordersPerHour: new orders it may send in any
 //             hour (its own budget); dailyLossUsd: it stops for the rest of the UTC day past this loss
 //   profile   PR #140, solo slots: the Paradex profile of its paper account, 'pro' (default) or 'retail' (Paradex's
