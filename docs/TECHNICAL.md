@@ -30,6 +30,7 @@ src/latency-test.js     /latencytest: place, rest, cancel with real tiny orders,
 src/executor.js         Track A: one signal -> orders (taker or maker method), flips split into reduce-only + open
 src/worker.js           the Worker's front door: routes (/health, /setup, /probe, /check, /alert, /signal, /telegram, /app...) (PR #118)
 src/engine.js           the Engine Durable Object: feeds, paper books, Track A executor, risk guard, reconcile (PR #118)
+src/engine-routes.js    PR #149: the Engine's HTTP routes, one function each (moved word for word from Engine.fetch(), which now only looks the path up)
 src/control.js          the Control Durable Object: the pause flag read before every order (PR #118)
 src/commands.js         the bot's commands (Telegram and the DTS app), /killall, /flatten (PR #118)
 src/telegram.js         sending to the owner's Telegram chat (PR #118)
