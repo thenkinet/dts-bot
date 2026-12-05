@@ -215,6 +215,8 @@ await t('PR #126: a run stops starting new hours after its time budget, reports 
     report: [{ source: 'dts', saved: [], due: 3, error: 'engine read h1s: -> HTTP 500' }] }));
   const text = await archiveStatus({ sources: [], env: { ...env, ARCHIVE: bucket }, now });
   assert.match(text, /Last run: stopped in paradex-history \(started 52 min ago, not finished\)\./);
+  await bucket.put(LAST_RUN_KEY, JSON.stringify({ at: now - 60_000, startedAt: now - 2 * 60_000, done: false, current: 'paradex-book', report: [] }));
+  assert.match(await archiveStatus({ sources: [], env: { ...env, ARCHIVE: bucket }, now }), /Last run: still running, now at paradex-book \(started 2 min ago\)\./);
   assert.match(text, /\n  dts failed: engine read h1s: -> HTTP 500/);
 });
 
@@ -298,7 +300,7 @@ await t('PR #132: Paradex history: a busy answer is retried, a refused day keeps
   const bucket1 = new FakeBucket();
   const r1 = await runArchive({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket1 }, now, version: 'x', maxHours: 1,
     fetchFn: async (u) => { const q = new URL(u); if (q.pathname.endsWith('/trades') && !n429++) return new Response('slow down', { status: 429 }); return ok(q); } });
-  assert.equal(r1[0].error, null); assert.equal(r1[0].saved.length, 1); assert.equal(n429, 2, 'asked again after the 429');
+  assert.equal(r1[0].error, null); assert.equal(r1[0].saved.length, 1); assert.equal(n429, 25, 'asked again after the 429 (then the other 23 hours)');
   // 2. Trades refused (400) for the day: candles saved, the day is done, the reason is kept.
   const bucket2 = new FakeBucket();
   const r2 = await runArchive({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket2 }, now, version: 'x', maxHours: 1,
@@ -318,6 +320,26 @@ await t('PR #132: Paradex history: a busy answer is retried, a refused day keeps
   // 4. Long errors are cut into short lines for the phone.
   const w = wrap('paradex-history failed: 2026-02-27: Paradex /trades HTTP 400: {"error":"start_at is too far in the past"}', 44);
   assert.ok(w.every((l) => l.length <= 44)); assert.equal(w.join(' '), 'paradex-history failed: 2026-02-27: Paradex /trades HTTP 400: {"error":"start_at is too far in the past"}');
+});
+
+await t('PR #135: Paradex history trades are asked and written one hour at a time (24 asks a day), oldest first', async () => {
+  const day = Date.parse('2026-02-27T00:00:00Z');
+  const asks = [];
+  const fetchFn = async (u) => {
+    const q = new URL(u);
+    if (q.pathname.endsWith('/trades')) {
+      const a = Number(q.searchParams.get('start_at')), b = Number(q.searchParams.get('end_at'));
+      asks.push(b - a + 1);
+      return Response.json({ results: [{ id: `x${a}`, created_at: a + 10, price: '1', size: '1', side: 'BUY' }, { id: `y${a}`, created_at: a + 5, price: '1', size: '1', side: 'SELL' }], next: null });
+    }
+    return Response.json({ results: [], next: null });
+  };
+  const bucket = new FakeBucket();
+  const rec = await archiveHour({ bucket, source: paradexHistorySource, market: 'BTC-USD-PERP', hour: day, env: { PARADEX_ENV: 'prod' }, fetchFn, now: day + 3 * 86_400_000, version: 'x' });
+  assert.equal(asks.length, 24); assert.ok(asks.every((ms) => ms === 3_600_000));
+  assert.equal(rec.trades, 48);
+  const tr = (await gunzip((await bucket.get(rec.files['trades-history'].key)).bytes)).trim().split('\n').slice(1).map((l) => Number(l.split(',')[2]));
+  assert.deepEqual(tr, [...tr].sort((a, b) => a - b), 'oldest first across hours');
 });
 
 await t('Binance research (PR #115): own bucket, off unless on; zips kept as published after the checksum; one file in memory at a time', async () => {
