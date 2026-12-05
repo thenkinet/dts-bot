@@ -7,6 +7,7 @@
 //   ctx.own      its own position, PnL, resting orders (never another strategy's)
 //   ctx.budget   its limits: lot, max position, orders per hour (shrunk by the CRO veto)
 //   ctx.signal   its q*, ω, κ (today the contract defaults; per-strategy signals come with contract v2)
+//   ctx.ind      the shared indicators (indicators.js, PR #148): minute closes, averages, volatility, trade flow
 // every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick, OR sooner when the fair price has moved
 // slot.moveBps or more since the last cycle (Thierry, 5 Dec: cycles follow volatility; default MOVE_BPS, 0 = time only).
 // and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
@@ -40,10 +41,12 @@ export const moveBps = (slot) => { const v = Number(slot?.moveBps ?? MOVE_BPS); 
 const HOUR = 3_600_000;
 
 export class StrategyRunner {
-  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null, spec = null }) {
+  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null, spec = null, ind = null }) {
     Object.assign(this, { slot, strategy, market, oms, now, signal, veto, bookCross, log });
     // PR #147: the market's tick, size step and minimum order value (market-spec.js), shared by the engine's slots.
     this.spec = spec || new MarketSpec();
+    // PR #148: the shared indicators (indicators.js), fed by the engine or /replay, never by the runner.
+    this.ind = ind;
     this.account = null;
     if (account) account.join(this);   // sets this.account
     this.cfg = { ...strategy.defaults, ...(slot.settings || {}) };
@@ -113,7 +116,7 @@ export class StrategyRunner {
     }
 
     // 2. Ask the strategy, then trim to the budget.
-    const ctx = { t, market: m, signal: p, budget: b, own: this.own(px), spec: this.spec };
+    const ctx = { t, market: m, signal: p, budget: b, own: this.own(px), spec: this.spec, ind: this.ind };
     let wish;
     try { wish = this.strategy.want(ctx, this.cfg, this.state) || { orders: [] }; } catch (e) {
       s.errors++;
@@ -272,7 +275,7 @@ export function attachRunner(obs, runner) {
 }
 
 // The /strategies answer (fixed-width text, Telegram and the app).
-export function describeStrategies(list, account = null) {
+export function describeStrategies(list, account = null, indLine = null) {
   if (!list.length) return 'No strategy slot runs (slots.js; turn one on in wrangler.toml, e.g. SLOT_FSQ = "on").';
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '?' : x.toFixed(d));
   const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
@@ -304,6 +307,7 @@ export function describeStrategies(list, account = null) {
     lines.push(`  Position ${n(st.position, 4)} BTC (max ${n(s.maxAbsPos, 4)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
   }
   if (list[0]?.spec) lines.push('', `Market rules used for every paper order (PR #147): ${list[0].spec}`);
+  if (indLine) lines.push('', `${indLine} (PR #148)`);
   if (account) lines.push('', describePortfolio(account));
   lines.push('', 'Records: each slot keeps its own exchange-style records (orders, fills, position) like the paper books; the portfolio account keeps one more set with all its strategies together (h1r:pf:).');
   lines.push('Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');

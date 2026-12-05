@@ -16,6 +16,7 @@
 import { Maker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
+import { Indicators } from './indicators.js';
 import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 import { CancelCheck, cancelCheckLines } from './cancel-check.js';
@@ -159,7 +160,8 @@ export class SlotReplay {
     this.slot = slot; this.clock = null; this.firstAt = null; this.nextTick = null; this.events = 0;
     this.mkt = new ReplayMarket({ now: () => this.clock });
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
-    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross });
+    this.ind = new Indicators();   // PR #148: the shared indicators, fed by the same rule as live
+    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross, ind: this.ind });
     this.marks = new MarkoutBook();
     this.fills = [];
     this.oms.onFill = (f) => {
@@ -171,12 +173,12 @@ export class SlotReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.runner.tick(this.clock); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); this.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { this.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
       else if (e.kind === 'paradex') this.mkt.onParadex(e);
-      else if (e.kind === 'trade') this.oms.onTrade(e);
+      else if (e.kind === 'trade') { this.ind.onTrade(e); this.oms.onTrade(e); }
     }
     return this;
   }
@@ -197,9 +199,10 @@ export class PortfolioReplay {
     this.clock = null; this.firstAt = null; this.nextTick = null; this.events = 0;
     this.mkt = new ReplayMarket({ now: () => this.clock });
     this.account = new Portfolio();
+    this.ind = new Indicators();   // PR #148: one set of shared indicators for the account's slots, as live
     this.members = slots.map((slot) => {
       const oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
-      const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account });
+      const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account, ind: this.ind });
       const x = { slot, oms, runner, marks: new MarkoutBook(), fills: [] };
       oms.onFill = (f) => {
         x.fills.push(f); if (x.fills.length > 200) x.fills.shift();
@@ -211,12 +214,12 @@ export class PortfolioReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { for (const x of this.members) x.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
       else if (e.kind === 'paradex') this.mkt.onParadex(e);
-      else if (e.kind === 'trade') this.account.onTrade(e);
+      else if (e.kind === 'trade') { this.ind.onTrade(e); this.account.onTrade(e); }
     }
     return this;
   }

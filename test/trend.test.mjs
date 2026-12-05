@@ -11,6 +11,7 @@ import { PaperOms } from '../src/paper-oms.js';
 import { Ledger, LEDGER_NAMES, paperLedgerHooks } from '../src/ledger.js';
 import { PortfolioReplay, rowsToEvents, tradesToEvents } from '../src/replay-quotes.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
+import { Indicators } from '../src/indicators.js';
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -32,11 +33,12 @@ t('slot table: trd (#4) in the portfolio account beside pfa and pfb, on by its f
 });
 
 t('warms up for 20 minute closes, then follows: up-trend -> long 4 lots in 5 slices, gap closes -> flat, down-trend -> short', () => {
-  const mk = fakeMarket(), oms = new PaperOms({ idPrefix: 'trd' });
-  const r = new StrategyRunner({ ...byId('trd'), account: 'solo' }, { strategy: trendEma, market: mk.view, oms });
+  const mk = fakeMarket(), oms = new PaperOms({ idPrefix: 'trd' }), ind = new Indicators();
+  const r = new StrategyRunner({ ...byId('trd'), account: 'solo' }, { strategy: trendEma, market: mk.view, oms, ind });
   const at = {};
   let tt = 0;
-  const run = (minutes, slope) => { for (let i = 0; i < minutes * 60; i++, tt += 1000) { mk.ref += slope / 60; r.tick(tt); } };
+  // PR #148: the shared indicators are fed before the slot's tick, as the engine does.
+  const run = (minutes, slope) => { for (let i = 0; i < minutes * 60; i++, tt += 1000) { mk.ref += slope / 60; ind.onRef(tt, mk.ref); r.tick(tt); } };
   run(21, 0);                       // flat market, warm-up
   at.warm = { trading: r.last?.note, pos: oms.position };
   run(15, 6);                       // +6 USD a minute (~1 bp/min): fast average pulls 3 bp above the slow
@@ -55,8 +57,8 @@ t('warms up for 20 minute closes, then follows: up-trend -> long 4 lots in 5 sli
 });
 
 t('note before the warm-up ends says so', () => {
-  const mk = fakeMarket(), r = new StrategyRunner({ ...byId('trd'), account: 'solo' }, { strategy: trendEma, market: mk.view, oms: new PaperOms() });
-  for (let tt = 0; tt < 3 * MIN; tt += 1000) r.tick(tt);
+  const mk = fakeMarket(), ind = new Indicators(), r = new StrategyRunner({ ...byId('trd'), account: 'solo' }, { strategy: trendEma, market: mk.view, oms: new PaperOms(), ind });
+  for (let tt = 0; tt < 3 * MIN; tt += 1000) { ind.onRef(tt, mk.ref); r.tick(tt); }
   assert.match(r.last.note, /warming up: 2 of 20 minute closes/);
 });
 

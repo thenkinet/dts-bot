@@ -1,15 +1,17 @@
 // strategies/trend-ema.js: test strategy #4 of the portfolio design (build step 5), a simple trend follower. PAPER ONLY.
 // A strategy file holds only its rules: no network, no keys, no storage, no clock of its own.
 //
-// What it does: it keeps two averages of the 1-minute closes of the Binance reference (the perp, else spot + gap): a
-// fast one (`fastMin` minutes) and a slow one (`slowMin`). When the fast average is more than `enterBps` above the
+// What it does: it reads two averages of the 1-minute closes of the Binance reference (the perp, else spot + gap) from
+// the shared indicators (ctx.ind, indicators.js, PR #148): a fast one (`fastMin` minutes) and a slow one (`slowMin`).
+// When the fast average is more than `enterBps` above the
 // slow one, it wants to be long `targetLots`; more than `enterBps` below, short; when the gap shrinks back under
 // `exitBps` it wants to be flat. It moves to what it wants in TWAP slices (twap.js: `slices` taker orders over `durationMin`
-// minutes, limit `limitBps` beyond Paradex's best price, one try per slice). Until it has `slowMin` minutes of closes it does nothing.
+// minutes, limit `limitBps` beyond Paradex's best price, one try per slice). Until there are `slowMin` minute closes it does nothing.
 //
 // Beside the quoter in the shared account (build step 5): its taker orders ask the exchange to EXPIRE our own resting
 // order in the way (stp 'expire-maker', portfolio.js), so it can still trade when our own quoter is the best price.
-// After a restart it warms up again (its averages are not saved).
+// PR #148: the closes are the shared indicators' (sampled every 100 ms tick, saved once a minute by the engine), so
+// after a restart of under 10 minutes it does not warm up again.
 import { twapWanted, twapSlice, catchUp } from '../twap.js';
 
 const MIN = 60_000;
@@ -19,22 +21,15 @@ export const trendEma = {
   name: 'trend-ema',
   label: 'Trend follower (EMA)',
   defaults: { fastMin: 5, slowMin: 20, enterBps: 3, exitBps: 1, targetLots: 4, durationMin: 5, slices: 5, limitBps: 10 },
-  init: () => ({ minute: null, lastPx: null, fast: null, slow: null, closes: 0, side: 0, gapBps: null, goal: 0, start: 0, from: 0, tried: 0, flips: 0 }),
+  init: () => ({ fast: null, slow: null, closes: 0, side: 0, gapBps: null, goal: 0, start: 0, from: 0, tried: 0, flips: 0 }),
 
   want(ctx, cfg, st) {
-    const px = ctx.market.reference?.price, lot = ctx.budget.lot, own = ctx.own;
-    // 1. The averages, on 1-minute closes.
-    if (px > 0) {
-      const minute = Math.floor(ctx.t / MIN);
-      if (st.minute != null && minute !== st.minute && st.lastPx > 0) {
-        const a = (n) => 2 / (n + 1);
-        st.fast = st.fast == null ? st.lastPx : st.fast + a(cfg.fastMin) * (st.lastPx - st.fast);
-        st.slow = st.slow == null ? st.lastPx : st.slow + a(cfg.slowMin) * (st.lastPx - st.slow);
-        st.closes++;
-      }
-      st.minute = minute; st.lastPx = px;
-    }
+    const lot = ctx.budget.lot, own = ctx.own, ind = ctx.ind;
+    if (!ind) return { orders: [], note: 'no shared indicators' };
+    // 1. The averages, on 1-minute closes (shared indicators).
+    st.closes = ind.count();
     if (st.closes < cfg.slowMin) return { orders: [], note: `warming up: ${st.closes} of ${cfg.slowMin} minute closes` };
+    st.fast = ind.ema(cfg.fastMin); st.slow = ind.ema(cfg.slowMin);
     // 2. Which way: enter past ±enterBps, back to flat when the gap shrinks under exitBps.
     const gap = st.gapBps = ((st.fast - st.slow) / st.slow) * 10_000;
     let side = st.side;

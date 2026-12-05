@@ -225,13 +225,35 @@ await t('Engine /strategies (PR #130): off unless SLOT_FSQ = "on"; on, the fixed
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', SLOT_FSQ: 'on' }));
   const text = await (await e.fetch(new Request('https://engine/strategies'))).text();
   assert.match(text, /PAPER ONLY/);
-  assert.equal(e._h1.runners.size, 1, 'the slot is hooked to the 100 ms tick');
+  assert.equal(e._h1.runners.size, 2, 'the slot and the shared indicators (PR #148) are hooked to the 100 ms tick');
+  assert.ok(e._ind && e._runners.fsq.ind === e._ind, 'the slot gets the shared indicators');
   assert.ok(e._h1.ledgers.has('fsq'), 'its own records');
   e._h1.tick();   // no market data yet: the gate is closed, nothing placed
   const [j] = await (await e.fetch(new Request('https://engine/strategies?json=1'))).json();
   assert.equal(j.slot, 'fsq'); assert.equal(j.last.trading, false); assert.equal(j.counts.placed, 0);
   assert.equal(calls.filter((c) => /\/v1\/(orders|auth)/.test(c.url)).length, 0, 'no order or login route');
   e._h1.stop();
+});
+
+await t('Engine shared indicators (PR #148): minute closes saved before a restart are read back; too old ones are not', async () => {
+  const { IND_KEY } = await import('../src/indicators.js');
+  const nowMin = Math.floor(Date.now() / 60_000);
+  const storage = fakeStorage();
+  storage.m.set(IND_KEY, { v: 1, minutes: [nowMin - 3, nowMin - 2, nowMin - 1], closes: [60_000, 60_010, 60_020] });
+  const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ H1_FEED: 'on', SLOT_TRD: 'on' }));
+  e.ensureFeed();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(e._ind.count(), 3, 'three closes read back');
+  const text = await (await e.fetch(new Request('https://engine/strategies'))).text();
+  assert.match(text, /Shared indicators: 3 minute closes/);
+  e._h1.stop();
+  const old = fakeStorage();
+  old.m.set(IND_KEY, { v: 1, minutes: [nowMin - 30], closes: [60_000] });
+  const e2 = new Engine({ storage: old, id: { toString: () => 'x' } }, env({ H1_FEED: 'on', SLOT_TRD: 'on' }));
+  e2.ensureFeed();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(e2._ind.count(), 0, 'engine down 30 min: starts again from nothing');
+  e2._h1.stop();
 });
 
 await t('Engine /export and /replay (PR #62): files and a table in the owner\'s chat, read-only, replay only while paused', async () => {
