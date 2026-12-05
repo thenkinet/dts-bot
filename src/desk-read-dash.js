@@ -12,6 +12,10 @@ import { chartReads } from './dashboard.js';
 import { engine } from './common.js';
 
 export const DESK_MIN_SPAN_MS = 15 * 60_000;
+// PR #137: the engine builds a long view (12 h of 1-minute candles or the Stats screen) on the trading thread, and the
+// page asks again every 15 s. So when the desk cannot answer, the engine answers only windows up to this long; a longer
+// one gets "not available now" (the page keeps what it shows) instead of loading the engine.
+export const ENGINE_MAX_SPAN_MS = 2 * 3_600_000;
 
 export const deskDashboard = (env) => env.DESK_DASHBOARD === 'on' && Boolean(env.DESK_RECORDER);
 export const deskStub = (env, name = 'recorder') => env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName(name), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
@@ -25,19 +29,22 @@ export async function dashboardRead(env, q, { now = Date.now() } = {}) {
   const p = Object.fromEntries(['view', 'tf', 'from', 'to', 'step', 'book'].map((k) => [k, q.get(k)]));
   const need = chartReads(p, now);
   if (need.to - need.from <= DESK_MIN_SPAN_MS) return viaEngine();
+  const span = need.to - need.from;
+  const notNow = (why) => Response.json({ error: `This window (${Math.round(span / 3_600_000)} h) is read in the desk, which cannot answer it right now (${why}). Try a window of 2 h or less, or again in a minute.` }, { status: 503, headers: { 'x-read-by': 'none' } });
+  const fallback = (why) => (span <= ENGINE_MAX_SPAN_MS ? viaEngine() : notNow(why));
   try {
     const lq = new URLSearchParams(q); lq.set('part', 'live');
     const lr = await ask(`/chart?${lq}`);
-    if (!lr.ok) return viaEngine();
+    if (!lr.ok) return lr.status === 400 ? viaEngine() : fallback(`engine HTTP ${lr.status}`);
     const L = await lr.json();
     const got = await deskStub(env).chart({ q: p, now: L.now, live: L.live, cfg: L.cfg, resting: L.resting, since: L.since });
-    if (!got?.covered) return viaEngine();
+    if (!got?.covered) return fallback('its copy does not hold the whole window yet');
     const body = p.view === 'orders' ? { ...got.out, lot: L.lot } : { ...got.out, live: L.panel };
     return Response.json(body, { headers: { 'x-read-by': 'desk' } });
   } catch (e) {
     // A bad range answers 400 from the engine, as before; anything else from the desk: the engine too.
     console.log(JSON.stringify({ event: 'dashboard.desk_read_failed', error: String(e?.message || e).slice(0, 160) }));
-    return viaEngine();
+    return fallback('desk error');
   }
 }
 

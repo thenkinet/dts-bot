@@ -35,6 +35,7 @@ import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
+import { engineWatch, WATCH_KEY } from './watchdog.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
@@ -348,6 +349,15 @@ export default {
   // still keeps go to the private R2 bucket, oldest first. The engine only answers short read calls; the compressing
   // and uploading happen here, off the trading thread.
   async scheduled(event, env, ctx) {
+    // PR #137: first, is the engine answering? (a stuck engine is told to the phone, not found by chance)
+    if (env.ARCHIVE) {
+      await engineWatch({
+        ping: () => engine(env).fetch('https://engine/state').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); }),
+        load: () => env.ARCHIVE.get(WATCH_KEY).then((o) => (o ? o.json() : null)),
+        save: (st) => env.ARCHIVE.put(WATCH_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
+        alert: (level, text) => alert(env, level, text),
+      }).then((r) => console.log(JSON.stringify({ event: 'engine.watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'engine.watch_failed', error: String(e?.message || e) })));
+    }
     if (!env.ARCHIVE && !env.RESEARCH) return;   // no bucket bound yet: nothing to do
     const engineRead = async (prefix, from, to) => {
       const r = await engine(env).fetch(`https://engine/archive/read?prefix=${encodeURIComponent(prefix)}&from=${from}&to=${to}`);

@@ -33,6 +33,13 @@ export const MAX_ALERT_AGE_MS = 30_000;
 export const slot = (v) => (v && /^[0-9]{1,2}$/.test(String(v)) ? `~${v}` : '');
 export const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.ENGINE_SLOT)}`;
 export const engineId = (env) => env.ENGINE.idFromName(engineName(env));
+// PR #137: a promise with a time limit. A call to a stuck object would otherwise wait forever (no error, no answer).
+export function timed(p, ms, what) {
+  let id;
+  const limit = new Promise((_, reject) => { id = setTimeout(() => reject(new Error(`${what}: no answer in ${Math.round(ms / 1000)} s`)), ms); });
+  return Promise.race([p, limit]).finally(() => clearTimeout(id));
+}
+export const ENGINE_WAIT_MS = 10_000;   // /status, /feed: the engine answers in well under a second when it is fine
 export const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
 
 // The pause flag sits in the engine's region: one per account and region, created there by the hint.
