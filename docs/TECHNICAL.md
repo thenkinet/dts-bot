@@ -53,6 +53,7 @@ src/quoter.js           step 2's rules as pure functions: contract and CRO veto,
 src/profile.js          the scaled-beta order profile: Beta CDF, lots per level (Jerome, Palmer & Savani 2022)
 src/paper-oms.js        a pretend order book for shadow mode and replays: paper fills from real trades, no network
 src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
+src/market-view.js      PR #129: what the quoting sees of the market (Binance reference, snapshot, gate), one set of rules for the live paper books and /replay
 src/data-jobs.js        /export and /replay from Telegram: hours, windows, gzip CSV files
 src/data-run.js         PR #125: the heavy part of /replay, /flow, /export and Downloads, shared by the engine and dts-desk
 src/desk-link.js        PR #123: the engine hands each saved minute to dts-desk (PR #125: gap flag, idle)
@@ -340,6 +341,9 @@ would have reacted. A rough guide, not a forecast.
 Replays: `npm run quote-replay` runs a synthetic 30-minute session; `npm run quote-replay rows.csv trades.csv`
 replays rows saved by `/h1/export` (and `/h1/export?trades=1`). From this PR the saved rows carry `perpUsd`
 (older rows fall back to Binance spot). The replay reads `wrangler.toml`'s settings; `KEY=VALUE` overrides one.
+PR #129: the replay builds the market by the live rules (src/market-view.js): the reference is the perp while it
+moves, else spot plus the smoothed perp-spot gap (a recorded perp that stays still for 5 s while spot moves counts
+as stopped), quoting stops after 3 s without Paradex, and the "why not quoting" texts are the live ones.
 
 ## The recorded data from Telegram, no Terminal (`/replay`, `/export`, PR #62)
 
