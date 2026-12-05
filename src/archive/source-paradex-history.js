@@ -12,8 +12,9 @@ import { TRADES, CANDLES, FUNDING } from './schemas.js';
 import { BASES } from '../paradex-client.js';
 
 const DAY = 86_400_000;
-const KLINE_SPLIT = 6 * 3_600_000;   // klines asked 6 h at a time (360 rows), in case Paradex caps a reply
-const MAX_PAGES = 400;               // safety: at most 400 pages of trades (400,000) or funding per day
+const KLINE_SPLIT = 6 * 3_600_000;
+const TRADE_SPLIT = 3_600_000;     // trades asked (and written) one hour at a time (PR #135)   // klines asked 6 h at a time (360 rows), in case Paradex caps a reply
+const MAX_PAGES = 400;               // safety: at most 400 pages (400,000 trades an hour, or funding a day)
 const cell = (v) => (v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v));
 const sideOf = (s) => (String(s).toUpperCase() === 'BUY' ? 1 : String(s).toUpperCase() === 'SELL' ? -1 : '');
 
@@ -75,18 +76,32 @@ export const paradexHistorySource = {
     const m = encodeURIComponent(market);
     const out = {};
 
-    // PR #132: if Paradex refuses the trades of this day for good (a 4xx such as "too far back"), the day is still
-    // saved with its candles and funding, and the progress file says why its trades are missing.
-    let trades = [];
-    try {
-      trades = await pages(fetchFn, `${base}/trades?market=${m}&start_at=${from}&end_at=${to}&page_size=1000`);
-    } catch (e) {
-      if (!(e instanceof ParadexRefused)) throw e;   // busy or down: the whole day is retried next run
-      out.refused = { trades: e.message };
-    }
-    trades.sort((a, b) => Number(a.created_at) - Number(b.created_at));
-    if (trades.length) out['trades-history'] = { venue: 'paradex', dataset: 'trades-history', cols: TRADES, minutes: null,
-      lines: trades.map((x) => ['paradex', market, cell(Number(x.created_at)), '', cell(x.price), cell(x.size), sideOf(x.side), x.trade_type === 'RPI' ? 1 : '', cell(x.id)].join(',')) };
+    // PR #135: the day's trades are fetched one hour at a time and written to the file hour by hour (archive.js
+    // stream), so only one hour of trades sits in memory. A whole busy day at once (hundreds of thousands of trades)
+    // passed the Worker's 128 MB and Cloudflare stopped the run with no message: the day was never saved.
+    // PR #132: if Paradex refuses the trades for good (a 4xx such as "too far back"), the hours already written are
+    // kept, the day is still saved with its candles and funding, and the progress file says why trades are missing.
+    out['trades-history'] = { venue: 'paradex', dataset: 'trades-history', cols: TRADES, minutes: null,
+      async stream(write) {
+        let lines = 0;
+        for (let a = from; a < day + DAY; a += TRADE_SPLIT) {
+          let got;
+          try {
+            got = await pages(fetchFn, `${base}/trades?market=${m}&start_at=${a}&end_at=${a + TRADE_SPLIT - 1}&page_size=1000`);
+          } catch (e) {
+            if (!(e instanceof ParadexRefused)) throw e;   // busy or down: the whole day is retried next run
+            out.refused = { trades: e.message };
+            break;
+          }
+          const rows = got.filter((x) => Number(x.created_at) >= a && Number(x.created_at) < a + TRADE_SPLIT)
+            .sort((x, y) => Number(x.created_at) - Number(y.created_at))
+            .map((x) => ['paradex', market, cell(Number(x.created_at)), '', cell(x.price), cell(x.size), sideOf(x.side), x.trade_type === 'RPI' ? 1 : '', cell(x.id)].join(','));
+          got = null;
+          if (rows.length) await write(`${rows.join('\n')}\n`);
+          lines += rows.length;
+        }
+        return { lines };
+      } };
 
     const candles = [];
     for (const kind of ['last', 'mark', 'underlying']) {
@@ -111,7 +126,7 @@ export const paradexHistorySource = {
     return out;
   },
   quality(out) {
-    return { trades: out['trades-history']?.lines.length || 0, candles: out['candles-1m']?.lines.length || 0, funding: out.funding?.lines.length || 0,
+    return { trades: out['trades-history']?.count || 0, candles: out['candles-1m']?.lines.length || 0, funding: out.funding?.lines.length || 0,
       ...(out.refused ? { refused: out.refused } : {}) };
   },
 };
