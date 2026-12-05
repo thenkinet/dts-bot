@@ -395,13 +395,22 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   const feed = new Feed({ market: 'BTC-USD-PERP' });
   const sock = binancePerpSocket({ relayFetch: relay, slot: 'relay-2', onEvent: (e) => feed.onBinance(e), now: () => clock });
   await sock.start();
-  assert.equal(relay.sockets[0].url, 'https://dts-probe/perp?slot=relay-2&symbol=btcusdt');
+  assert.equal(relay.sockets[0].url, 'https://dts-probe/perp?slot=relay-2&symbol=btcusdt&pack=1');
   assert.equal(sock.name, 'binance perp (relay relay-2)');
   relay.sockets[0].emit({ e: 'bookTicker', u: 1, s: 'BTCUSDT', b: '100010', B: '2', a: '100012', A: '3', T: 985, E: 988 });
   assert.equal(feed.binancePerpUsd(), 100011);
   assert.equal(feed.status(1000).ageMs.binancePerp, 12);
   relay.sockets[0].emit({ e: 'aggTrade', s: 'BTCUSDT', p: '100011', q: '0.1', T: 990, E: 991, m: false });   // read, not a bbo
   assert.equal(feed.series.binancePerp.length, 1);
+  // PR #136: a packed list [best bid/ask, trade] is read in order, as two messages would be.
+  const seenKinds = [], feedP = new Feed({ market: 'BTC-USD-PERP' });
+  const packedFetch = fakeFetch(); const sockQ = binancePerpSocket({ relayFetch: packedFetch, slot: 'relay-2', onEvent: (e) => { seenKinds.push(e.kind); feedP.onBinance(e); }, now: () => clock });
+  await sockQ.start();
+  packedFetch.sockets[0].emit([{ e: 'bookTicker', u: 2, s: 'BTCUSDT', b: '100020', B: '2', a: '100022', A: '3', T: 995, E: 996 }, { e: 'aggTrade', s: 'BTCUSDT', p: '100021', q: '0.1', T: 996, E: 997, m: true }]);
+  assert.deepEqual(seenKinds, ['perpBbo', 'perpTrade']);
+  assert.equal(feedP.binancePerpUsd(), 100021);
+  packedFetch.sockets[0].emit([null, 7, 'x']);   // junk inside a list: ignored
+  assert.equal(seenKinds.length, 2);
   for (const s of binanceSockets({ fetchFn: spot, onEvent: (e) => feed.onBinance(e), now: () => clock })) await s.start();
   spot.sockets[0].emit({ u: 1, s: 'BTCUSDT', b: '100000', B: '1', a: '100002', A: '1' });
   const st = feed.status(1000);
@@ -427,9 +436,18 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   const relay2 = fakeFetch();
   const sock2 = binancePerpSocket({ relayFetch: relay2, slot: 'auto', onEvent: (e) => withRelay.feed.onBinance(e), now: () => clock });
   await sock2.start();
-  assert.equal(relay2.sockets[0].url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt');
+  assert.equal(relay2.sockets[0].url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1');
   relay2.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT loc=JP' });
   assert.deepEqual(withRelay.feed.perpRelay, { slot: 'relay-0', where: 'colo=NRT loc=JP', at: 1000 });
+  // PR #136: the next connection tells dts-probe which slot to ask first.
+  const relay3 = fakeFetch();
+  const sock3 = binancePerpSocket({ relayFetch: relay3, slot: 'auto', onEvent: () => {}, now: () => clock, setTimer: (fn) => setTimeout(fn, 5) });
+  await sock3.start();
+  relay3.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT' });
+  relay3.sockets[0].drop();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(relay3.inits.at(-1).url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1&last=relay-0');
+  sock3.stop?.();
   assert.equal(withRelay.feed.binancePerpUsd(), 2, 'a hello is not a price');
   assert.match(describeFeed(withRelay.status(), withRelay.leadLag()), /Binance perp best 10 ms, trades \? \(via relay relay-0, colo=NRT loc=JP\)/);
 });

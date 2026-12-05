@@ -103,26 +103,48 @@ export async function slots(env, names = SLOTS) {
   return Object.fromEntries(rows);
 }
 
-// PR #58: slot "auto". Cloudflare can move a container to another city whenever dts-probe redeploys
-// (each merge to main does), so instead of a fixed slot name the engine asks for "auto": each slot says
-// where it runs (quick: no Binance ping), and the first in Tokyo (NRT) wins, then Osaka (KIX), then
-// Hong Kong (HKG), then any that answered. The choice is kept for 60 s, so a reconnect burst asks once.
-// When the container moves, its connection drops, the engine reconnects, and auto picks again.
+// PR #58: slot "auto". Cloudflare can move a container to another city whenever dts-probe redeploys,
+// so instead of a fixed slot name the engine asks for "auto": each slot says where it runs (quick: no
+// Binance ping), and the first in Tokyo (NRT) wins, then Osaka (KIX), then Hong Kong (HKG), then any
+// that answered. The choice is kept for 60 s, so a reconnect burst asks once.
+// PR #136 (cost): asking a slot starts its container (1 GiB, billed while it runs, 10 min at least), so
+// asking all 5 at every reconnect kept ~4 containers running for nothing. Now the slot picked last time
+// (the engine says it, ?last=, as it remembers the relay's hello; else this colo's cache, or this
+// Worker's memory) is asked alone first; only if it is not in Tokyo
+// any more are the other 4 asked, together, as before.
 const PREFER = ['NRT', 'KIX', 'HKG'];
+const MEMO_URL = 'https://dts-probe.internal/relay-pick';
+export const cacheMemo = {
+  async get() {
+    try { const r = await globalThis.caches?.default?.match(MEMO_URL); return r ? (await r.json()).slot ?? null : null; } catch { return null; }
+  },
+  async set(slot) {
+    try { await globalThis.caches?.default?.put(MEMO_URL, Response.json({ slot }, { headers: { 'cache-control': 'max-age=2592000' } })); } catch { /* best effort */ }
+  },
+};
 let picked = null;   // { slot, where, at }
-export async function pickSlot(env, { now = Date.now, names = SLOTS, keepMs = 60_000 } = {}) {
+const colo = (r) => /colo=([A-Z]{3})/.exec(r.where)?.[1] ?? null;
+async function whereOf(env, slot) {
+  try {
+    const r = await box(env, slot).fetch('http://container/where?quick=1');
+    const where = r.ok ? (await r.json()).where || '' : '';
+    return /colo=[A-Z]{3}/.test(where) ? { slot, where } : null;
+  } catch { return null; }
+}
+export async function pickSlot(env, { now = Date.now, names = SLOTS, keepMs = 60_000, memo = cacheMemo, hint = null } = {}) {
   if (picked && now() - picked.at < keepMs) return picked;
-  const rows = await Promise.all(names.map(async (slot) => {
-    try {
-      const r = await box(env, slot).fetch('http://container/where?quick=1');
-      return r.ok ? { slot, where: (await r.json()).where || '' } : null;
-    } catch { return null; }
-  }));
-  const ok = rows.filter((r) => r && /colo=[A-Z]{3}/.test(r.where));
-  const colo = (r) => /colo=([A-Z]{3})/.exec(r.where)[1];
+  const last = (names.includes(hint) && hint) || picked?.slot || await memo.get();
+  let ok = [];
+  if (last && names.includes(last)) {
+    const r = await whereOf(env, last);
+    if (r && colo(r) === PREFER[0]) { picked = { ...r, at: now() }; return picked; }   // still in Tokyo: nobody else woken
+    if (r) ok.push(r);
+  }
+  ok = ok.concat((await Promise.all(names.filter((n) => n !== last).map((n) => whereOf(env, n)))).filter(Boolean));
   const best = PREFER.map((c) => ok.find((r) => colo(r) === c)).find(Boolean) || ok[0];
   if (!best) return null;
   picked = { ...best, at: now() };
+  if (best.slot !== last) await memo.set(best.slot);
   return picked;
 }
 export function forgetPick() { picked = null; }
@@ -130,7 +152,7 @@ export function forgetPick() { picked = null; }
 export function describeSlots(rows) {
   const L = ['Relay container slots (each runs somewhere in Asia-Pacific). With PERP_RELAY_SLOT = "auto" the engine uses the one in Tokyo (colo=NRT) by itself:'];
   for (const [slot, r] of Object.entries(rows)) {
-    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.rest?.calls || r.rest?.refused || r.rest?.limited ? `\n      REST (PR #70): ${r.rest.calls} calls to Binance, ${r.rest.refused} refused (not allowed), ${r.rest.limited} over the limit, Binance weight used ${r.rest.lastWeight ?? '?'}/min` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
+    L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, packed with a trade ${r.relay.packed ?? 0}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.rest?.calls || r.rest?.refused || r.rest?.limited ? `\n      REST (PR #70): ${r.rest.calls} calls to Binance, ${r.rest.refused} refused (not allowed), ${r.rest.limited} over the limit, Binance weight used ${r.rest.lastWeight ?? '?'}/min` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
   }
   return L.join('\n');
 }
@@ -144,7 +166,7 @@ export default {
       if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
       if (slot === 'auto') {
-        const p = await pickSlot(env);
+        const p = await pickSlot(env, { hint: url.searchParams.get('last') });
         if (!p) return new Response('no relay slot answered', { status: 503 });
         slot = p.slot;
         url.searchParams.set('slot', slot);   // the container names itself in its hello message

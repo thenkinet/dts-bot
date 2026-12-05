@@ -99,7 +99,7 @@ const FSTREAM = process.env.BINANCE_FSTREAM || 'wss://fstream.binance.com';   //
 const PERP_HOSTS = { bookTicker: `${FSTREAM}/public/ws/`, aggTrade: `${FSTREAM}/market/ws/` };
 const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
 const MAX_BUFFER = 4096;
-const relay = { clients: 0, messages: 0, sent: 0, merged: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
+const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
 // PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
 // one core (a "lite" container gets 1/16 of a core, about 6%); loopLagMs = the worst delay of a 100 ms
 // timer (a busy or throttled CPU shows here); ratePerS = Binance messages read a second; ageMs = our
@@ -118,6 +118,10 @@ wss.on('connection', (client, req) => {
   const q = new URL(req.url, 'http://x').searchParams;
   const sym = (q.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
   const gap = Math.min(Math.max(Number(q.get('gap')) || GAP_MS, 0), 1000);
+  // PR #136 (cost): with pack=1 (an engine that reads lists), a trade takes the waiting best bid/ask along in
+  // the same message, as a JSON list [best, trade]: one message instead of two (Cloudflare bills messages),
+  // and the best bid/ask leaves earlier than it would have, never later. Nothing ever waits for a partner.
+  const pack = q.get('pack') === '1';
   relay.clients++;
   // PR #58: first message to the engine says which slot and city it is talking to.
   const slot = (q.get('slot') || '').replace(/[^a-z0-9-]/g, '').slice(0, 20);
@@ -144,6 +148,11 @@ wss.on('connection', (client, req) => {
   };
   const onTrade = (text) => {
     if (!room()) { relay.skipped++; return; }
+    if (pack && latest != null) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      client.send(`[${latest},${text}]`); latest = null; lastSent = Date.now(); relay.sent++; relay.packed++;
+      return;
+    }
     client.send(text); relay.sent++;
   };
   const ups = Object.entries(PERP_HOSTS).map(([stream, host]) => {
