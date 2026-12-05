@@ -31,6 +31,19 @@ assert.equal(best.at(-1).u, 49, 'the newest best bid/ask is delivered');
 const stats = await (await fetch('http://127.0.0.1:8080/where')).json().catch(() => null);
 assert.equal(stats?.relay?.messages, 55);
 assert.ok(stats.relay.merged >= 47);
+// PR #136: pack=1: a trade takes the waiting best bid/ask along as [best, trade]; nothing is lost, the newest
+// best bid/ask still arrives, every trade arrives once, in Binance's order.
+const gotP = [];
+const cp = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt&pack=1');
+cp.onmessage = (ev) => gotP.push(JSON.parse(ev.data));
+await new Promise((r) => setTimeout(r, 500));
+const flat = gotP.flatMap((m) => (Array.isArray(m) ? m : [m]));
+assert.equal(flat.filter((m) => m.e === 'aggTrade').length, 5);
+assert.equal(flat.filter((m) => m.e === 'bookTicker').at(-1).u, 49, 'the newest best bid/ask is delivered');
+for (const m of gotP) if (Array.isArray(m)) { assert.equal(m.length, 2); assert.equal(m[0].e, 'bookTicker'); assert.equal(m[1].e, 'aggTrade'); }
+assert.ok(gotP.length <= flat.length);
+cp.close();
+await new Promise((r) => setTimeout(r, 100));
 // Binance closes: the client is closed too, so the engine reconnects.
 let closed = null; c.onclose = (ev) => { closed = ev.code; };
 for (const ws of fake.clients) ws.close();

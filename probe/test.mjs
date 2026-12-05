@@ -75,6 +75,33 @@ assert.equal((await worker.fetch(new Request('https://dts-probe/perp?slot=auto')
 forgetPick();
 assert.equal(sl.split('\n').length, 6);
 
+// PR #136: the slot picked last time is asked alone first; still in Tokyo = nobody else is woken.
+const memo = (slot) => { const m = { slot, sets: [], get: async () => m.slot, set: async (x) => { m.sets.push(x); m.slot = x; } }; return m; };
+forgetPick();
+let m1 = memo('relay-3'), e1 = autoEnv({ 'relay-0': 'NRT', 'relay-1': 'HKG', 'relay-2': 'KIX', 'relay-3': 'NRT', 'relay-4': 'NRT' });
+assert.equal((await pickSlot(e1, { memo: m1 })).slot, 'relay-3');
+assert.deepEqual(e1.asked.map(([n]) => n), ['relay-3'], 'only the remembered slot started');
+assert.deepEqual(m1.sets, [], 'nothing new to remember');
+// It moved to Mumbai after a redeploy: the 4 others are asked (together) and the new Tokyo slot is remembered.
+forgetPick();
+let m2 = memo('relay-3'), e2 = autoEnv({ 'relay-0': 'HKG', 'relay-1': 'NRT', 'relay-2': 'down', 'relay-3': 'BOM', 'relay-4': 'KIX' });
+assert.equal((await pickSlot(e2, { memo: m2 })).slot, 'relay-1');
+assert.equal(e2.asked.length, 5); assert.equal(e2.asked[0][0], 'relay-3');
+assert.deepEqual(m2.sets, ['relay-1']);
+// Nothing remembered (first run): all 5 at once, as before; the choice is remembered.
+forgetPick();
+let m3 = memo(null), e3 = autoEnv({ 'relay-0': 'BOM', 'relay-1': 'HKG', 'relay-2': 'MAA', 'relay-3': 'KIX', 'relay-4': 'BLR' });
+assert.equal((await pickSlot(e3, { memo: m3 })).slot, 'relay-3');
+assert.deepEqual(m3.sets, ['relay-3']);
+// The remembered slot is down and nobody is in Tokyo: the best of the others.
+forgetPick();
+let m4 = memo('relay-0'), e4 = autoEnv({ 'relay-0': 'down', 'relay-1': 'BLR', 'relay-2': 'HKG', 'relay-3': 'down', 'relay-4': 'BOM' });
+assert.equal((await pickSlot(e4, { memo: m4 })).slot, 'relay-2');
+// No Cache API (tests, or an odd runtime): the memo says nothing and never throws.
+const { cacheMemo } = await import('./src/index.js');
+assert.equal(await cacheMemo.get(), null); await cacheMemo.set('relay-1');
+forgetPick();
+
 // PR #70: /rest goes to the chosen container, without the slot in the query; GET only.
 const restEnv = autoEnv({ 'relay-0': 'BOM', 'relay-1': 'NRT', 'relay-2': 'down', 'relay-3': 'HKG', 'relay-4': 'KIX' });
 const restBox = []; const realGet = restEnv.BOX.getByName;
