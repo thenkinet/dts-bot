@@ -19,13 +19,21 @@
 // On every fill (hanging orders): a reduce-only exit is left resting where the opposite quote of the pair
 //   was (2 x the half-width past the fill price, + QUOTE_HANG_EDGE_BPS); the ladder does not move it. It goes after QUOTE_HANG_MAX_S, or once it is QUOTE_HANG_MAX_BPS
 //   from the centre, or with everything else when the gate closes.
-import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor, PriceRange } from './quoter.js';
+import { contractParams, applyVeto, Premium, centre, Volatility, widths, quoteBook, diffOrders, FillRate, fillTargetMult, CONTRACT, restFor, PriceRange, quoteConfig } from './quoter.js';
 import { profileLots } from './profile.js';
 import { quoteRow, fillRow, orderRow, markRow, ACT_COLS, LIVE_HORIZONS_S } from './dashboard.js';
 import { MarkoutBook } from './markout.js';
 import { InternalOmega } from './internal-omega.js';
 import { marketSnapshot } from './market-view.js';
 import { onTick } from './market-spec.js';
+
+// PR #152: the Maker's settings from wrangler.toml-style settings, in shadow (paper) mode: the one rule /replay's rows and
+// the maker slots (strategies/maker-slot.js) both use. QUOTE_FAST_CANCEL_BPS = "off" turns the fast cancel off.
+export function makerConfig(env = {}) {
+  const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
+  if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
+  return cfg;
+}
 
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
