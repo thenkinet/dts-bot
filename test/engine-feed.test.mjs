@@ -367,6 +367,15 @@ await t('Engine (PR #123): each saved minute also goes to the desk Recorder, in 
   assert.deepEqual(got[0].opts, { locationHint: 'apac-ne' });
   assert.equal(got[0].keep.keepMs, 7 * 86_400_000);
   assert.equal(e.deskLink().status().sent, 1);
+  // PR #155: the minute's account row (dailyLoss) goes with the next saved minute, then not again
+  e._acctToDesk = { 'h1a:000001796000000000': [1_796_000_000_000, 250, 1, 0.5, 249] };
+  const key2 = `h1s:${String(1_796_000_060_000).padStart(15, '0')}`;
+  await h.save({ [key2]: { rows: [[2]] } });
+  await e.deskLink().flushing;
+  assert.deepEqual(Object.keys(got[1].entries).sort(), ['h1a:000001796000000000', key2].sort());
+  await h.save({ [`h1s:${String(1_796_000_120_000).padStart(15, '0')}`]: { rows: [[3]] } });
+  await e.deskLink().flushing;
+  assert.equal(Object.keys(got[2].entries).length, 1, 'sent once');
   h.stop();
   const off = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_RECORDER }));
   assert.equal(off.deskLink(), null, 'DESK_COPY not "on" = no copy');

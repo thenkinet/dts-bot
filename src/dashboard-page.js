@@ -450,10 +450,14 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     // PR #154 (Thierry): measured against the account's margin = the real Paradex account value (equity) at the start of the
     // window (the latest reading if none then); "–" when it has not been read. Daily profit = PnL per 24 h over the window,
     // in $ and % of it. The risk taken for it = the Max leverage tile (largest paper position value ÷ that margin).
-    var RK = P && P.risk, eqA = RK && ((RK.start && RK.start.value) || (RK.now && RK.now.value)), mg = eqA > 0 ? eqA : null;
+    // PR #155: the window's account rows are read in the desk, which had none before PR #155: then the engine's latest
+    // reading (the side panel, also shown in Risk) is used.
+    var RK = P && P.risk, LA = L && L.risk && L.risk.account;
+    var eqA = (RK && ((RK.start && RK.start.value) || (RK.now && RK.now.value))) || (LA && LA.value), mg = eqA > 0 ? eqA : null;
     var pc = function (x) { return x == null || !mg ? '' : ' <small>' + sgn(100 * x / mg, 1) + '%</small>'; };
     k('Daily profit', perDay == null ? '–' : sgn(perDay) + ' $' + pc(perDay), perDay == null ? '' : perDay >= 0 ? 'ok' : 'bad');
     var lev = P && P.risk ? P.risk.leverage.max : null;
+    if (lev == null && RK && RK.marginMax > 0 && mg) lev = RK.marginMax / mg;   // PR #155: largest position value ÷ margin
     // PR #154: with the largest position used, in $ (paper book, max |position| × price in the window)
     var pk = RK && RK.marginMax > 0 ? RK.marginMax : null;
     k('Max leverage', lev == null ? (pk ? '<small>$' + n(pk, 0) + '</small>' : '–') : n(lev, 2) + '×' + (pk ? ' <small>$' + n(pk, 0) + '</small>' : ''));

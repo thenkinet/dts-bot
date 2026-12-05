@@ -378,7 +378,9 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
 
 await t('PR #96 tiles: volume traded and fees out of gross, instead of position and per month', () => {
   assert.match(DASHBOARD_HTML, /k\('Daily volume'/, 'PR #154: daily volume in $ and × margin');
-  assert.ok(DASHBOARD_HTML.includes("eqA = RK && ((RK.start && RK.start.value) || (RK.now && RK.now.value)), mg = eqA > 0 ? eqA : null"), 'PR #154: margin = the account value, – when not read');
+  assert.ok(DASHBOARD_HTML.includes("var eqA = (RK && ((RK.start && RK.start.value) || (RK.now && RK.now.value))) || (LA && LA.value), mg = eqA > 0 ? eqA : null;"), 'PR #154: margin = the account value, – when not read');
+  assert.ok(DASHBOARD_HTML.includes("|| (LA && LA.value)"), 'PR #155: else the engine\'s latest account reading');
+  assert.ok(DASHBOARD_HTML.includes('lev = RK.marginMax / mg'), 'PR #155: leverage from the largest position when the desk has no account rows');
   assert.match(DASHBOARD_HTML, /k\('Daily profit'/, 'PR #153: instead of APR');
   assert.doesNotMatch(DASHBOARD_HTML, /k\('APR/);
   assert.match(DASHBOARD_HTML, /' · % of gross'/);
