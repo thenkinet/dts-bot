@@ -115,6 +115,7 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
   const out = await source.collect(hour, { readRange, readAccount, market, env, fetch: fetchFn, now });
   const files = {}, missing = [];
   for (const [name, d0] of Object.entries(out)) {
+    if (!d0 || typeof d0 !== 'object' || !d0.dataset) continue;   // not a file (e.g. a source's own note, PR #132)
     let d = d0;
     if (typeof d0.stream === 'function') {   // PR #127: written piece by piece (d0.stream(write) -> { lines, minutes })
       const key = filePath({ venue: d0.venue, market: d0.market || market, dataset: d0.dataset, hour, step });
@@ -188,13 +189,37 @@ export async function runArchive({ sources, env, readRange, readAccount, fetchFn
       r.due = due.length;
       for (const hour of due.slice(0, maxHours ?? source.perRun ?? MAX_HOURS_PER_RUN)) {
         if (clock() - started > budgetMs) { r.paused = true; break; }   // out of time: the next run goes on
-        const rec = await archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version });
-        r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null, ...(rec.alert ? { alert: rec.alert } : {}) });
+        try {
+          const rec = await archiveHour({ bucket, source, market, hour, env, readRange, readAccount, fetchFn, now, version });
+          r.saved.push({ hour, files: Object.keys(rec.files).length, rowsPct: rec.rowsPct ?? null, ...(rec.alert ? { alert: rec.alert } : {}) });
+        } catch (e) {
+          // PR #132: a history day that fails (Paradex busy) no longer blocks the older days behind it: noted, and the
+          // run goes on to the next one; the failed day is tried again next run. Our own recording still stops here
+          // (oldest first: its hours must not be skipped).
+          r.error = `${new Date(hour).toISOString().slice(0, source.kind === 'history' && stepOf(source) >= DAY ? 10 : 13).replace('T', ' ')}: ${String(e?.message || e).slice(0, 300)}`;
+          if (source.kind !== 'history') break;
+        }
       }
     } catch (e) { r.error = String(e?.message || e).slice(0, 300); }
     report.push(r);
   }
   return report;
+}
+
+// Text cut into lines of at most n characters, at spaces where possible.
+export function wrap(text, n) {
+  const out = [];
+  let line = '';
+  for (const word of String(text).split(' ')) {
+    for (let w = word; w.length; ) {
+      const room = line ? n - line.length - 1 : n;
+      if (w.length <= room) { line = line ? `${line} ${w}` : w; w = ''; }
+      else if (line) { out.push(line); line = ''; }
+      else { out.push(w.slice(0, n)); w = w.slice(n); }
+    }
+  }
+  if (line) out.push(line);
+  return out;
 }
 
 export const LAST_RUN_KEY = `${LAYOUT}/_index/last-run.json`;   // the cron's last report (worker.js)
@@ -229,7 +254,7 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
       const rec = obj ? await obj.json().catch(() => null) : null;
       if (rec) {
         const bytes = Object.values(rec.files || {}).reduce((s, f) => s + (f.bytes || 0), 0);
-        lines.push(`  Last ${unit} (${iso(newest)}): ${Object.keys(rec.files || {}).length} files, ${mb(bytes)}${rec.rowsPct != null ? `, 100 ms rows ${rec.rowsPct}% complete` : ''}${rec.missing?.length ? `, not published: ${rec.missing.join(', ')}` : ''}.`);
+        lines.push(`  Last ${unit} (${iso(newest)}): ${Object.keys(rec.files || {}).length} files, ${mb(bytes)}${rec.rowsPct != null ? `, 100 ms rows ${rec.rowsPct}% complete` : ''}${rec.missing?.length ? `, not published: ${rec.missing.join(', ')}` : ''}${rec.refused ? `, refused by the venue: ${Object.keys(rec.refused).join(', ')}` : ''}.`);
       }
     }
   }
@@ -242,7 +267,8 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
     if (last.done === false) {
       lines.push(`Last run: stopped in ${last.current || '?'} (started ${ago(last.startedAt ?? last.at)} min ago, not finished).`);
     } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);
-    for (const r of errs) lines.push(`  ${r.source} failed: ${r.error}`);
+    // PR #132: the error in full, cut into short lines so it fits on a phone (it was cut off at the screen's edge).
+    for (const r of errs) lines.push(...wrap(`${r.source} failed: ${r.error}`, 44).map((l, i) => `${i ? '    ' : '  '}${l}`));
   }
   return `Archive (Cloudflare R2, private)\n${lines.join('\n')}`;
 }

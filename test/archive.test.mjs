@@ -1,10 +1,11 @@
 // PR #114: the long-term archive (src/archive). A fake R2 bucket and a fake engine store; nothing touches the network.
 import assert from 'node:assert/strict';
-import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN, LAST_RUN_KEY, orderAfterStop, gzipPieces } from '../src/archive/archive.js';
+import { runArchive, archiveHour, hoursDue, filePath, indexPath, hourOfIndex, settingsSnapshot, archiveStatus, gzip, MAX_HOURS_PER_RUN, LAST_RUN_KEY, orderAfterStop, gzipPieces, wrap } from '../src/archive/archive.js';
 import { SOURCES } from '../src/archive/sources.js';
 import { dtsSource, DTS_PREFIXES, minuteDatasets } from '../src/archive/source-dts.js';
 import { TRADES, CANDLES, FUNDING } from '../src/archive/schemas.js';
-import { paradexHistorySource, klineRow } from '../src/archive/source-paradex-history.js';
+import { paradexHistorySource, klineRow, HISTORY_TIMING } from '../src/archive/source-paradex-history.js';
+HISTORY_TIMING.pageMs = 0; HISTORY_TIMING.retryMs = 0;   // no real waits in tests
 import { binanceResearchSource, BINANCE_DAILY } from '../src/archive/source-binance-research.js';
 import { createHash } from 'node:crypto';
 import { binanceLiveSource, BINANCE_LIVE_PREFIXES } from '../src/archive/source-binance-live.js';
@@ -286,6 +287,37 @@ await t('Paradex history (PR #115): one day of trades (all pages), candles last/
   const r = await runArchive({ sources: [paradexHistorySource], env: e, fetchFn: async () => new Response('busy', { status: 429 }), now, version: 'x' });
   assert.match(r[0].error, /HTTP 429/);
   assert.equal(klineRow([1, '2', 3, 4, 5, 6])[1], 2);
+});
+
+await t('PR #132: Paradex history: a busy answer is retried, a refused day keeps its candles, a failed day does not block older days; errors wrap', async () => {
+  const e = { MARKET: 'BTC-USD-PERP', PARADEX_ENV: 'prod', ARCHIVE_PARADEX_FROM: '2026-11-30' };
+  const now = Date.parse('2026-12-04T09:00:00Z');
+  const ok = (q) => (q.pathname.endsWith('/klines') ? Response.json({ results: [[Number(q.searchParams.get('start_at')), 1, 1, 1, 1, 0]] }) : Response.json({ results: [], next: null }));
+  // 1. One 429, then fine: the day is saved.
+  let n429 = 0;
+  const bucket1 = new FakeBucket();
+  const r1 = await runArchive({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket1 }, now, version: 'x', maxHours: 1,
+    fetchFn: async (u) => { const q = new URL(u); if (q.pathname.endsWith('/trades') && !n429++) return new Response('slow down', { status: 429 }); return ok(q); } });
+  assert.equal(r1[0].error, null); assert.equal(r1[0].saved.length, 1); assert.equal(n429, 2, 'asked again after the 429');
+  // 2. Trades refused (400) for the day: candles saved, the day is done, the reason is kept.
+  const bucket2 = new FakeBucket();
+  const r2 = await runArchive({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket2 }, now, version: 'x', maxHours: 1,
+    fetchFn: async (u) => { const q = new URL(u); if (q.pathname.endsWith('/trades')) return new Response('{"error":"start_at too old"}', { status: 400 }); return ok(q); } });
+  assert.equal(r2[0].error, null);
+  const rec = await (await bucket2.get('v1/_index/source=paradex-history/market=BTC-USD-PERP/date=2026-12-03/day.json')).json();
+  assert.match(rec.refused.trades, /HTTP 400: \{"error":"start_at too old"\}/);
+  assert.ok(rec.files['candles-1m'] && !rec.files['trades-history'] && !rec.files.refused);
+  assert.match(await archiveStatus({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket2 }, now }), /refused by the venue: trades/);
+  // 3. The newest day keeps failing (500): the older day behind it is still saved in the same run.
+  const bucket3 = new FakeBucket();
+  const bad = Date.parse('2026-12-03T00:00:00Z');
+  const r3 = await runArchive({ sources: [paradexHistorySource], env: { ...e, ARCHIVE: bucket3 }, now, version: 'x', maxHours: 2,
+    fetchFn: async (u) => { const q = new URL(u); if (Number(q.searchParams.get('start_at')) === bad && q.pathname.endsWith('/trades')) return new Response('oops', { status: 502 }); return ok(q); } });
+  assert.match(r3[0].error, /^2026-12-03: Paradex \/trades HTTP 502/);
+  assert.deepEqual(r3[0].saved.map((x) => new Date(x.hour).toISOString().slice(0, 10)), ['2026-12-02']);
+  // 4. Long errors are cut into short lines for the phone.
+  const w = wrap('paradex-history failed: 2026-02-27: Paradex /trades HTTP 400: {"error":"start_at is too far in the past"}', 44);
+  assert.ok(w.every((l) => l.length <= 44)); assert.equal(w.join(' '), 'paradex-history failed: 2026-02-27: Paradex /trades HTTP 400: {"error":"start_at is too far in the past"}');
 });
 
 await t('Binance research (PR #115): own bucket, off unless on; zips kept as published after the checksum; one file in memory at a time', async () => {
