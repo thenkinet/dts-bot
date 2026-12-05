@@ -1,4 +1,4 @@
-// market-spec.js (PR #145, quantpylib review item 2): ONE rounding rule for every paper order, from Paradex's own
+// market-spec.js (PR #147, quantpylib review item 2): ONE rounding rule for every paper order, from Paradex's own
 // market settings. Like quantpylib's OMS (orders rounded to the market's specs in one place), and the rule the live
 // order manager will use too.
 //

@@ -1,4 +1,4 @@
-// market-spec.test.mjs (PR #145): one rounding rule for every paper order, from Paradex's market settings.
+// market-spec.test.mjs (PR #147): one rounding rule for every paper order, from Paradex's market settings.
 import assert from 'node:assert/strict';
 import { onTick, MarketSpec, specFromEnv, DEFAULT_SPEC } from '../src/market-spec.js';
 import { StrategyRunner } from '../src/runner.js';
@@ -13,7 +13,7 @@ const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); 
 const byId = (id) => STRATEGY_SLOTS.find((s) => s.id === id);
 const LOT = 0.0002;
 
-// The rounding each file had before PR #145 (copied here to compare against).
+// The rounding each file had before PR #147 (copied here to compare against).
 const oldFloorCeil = (p, tick, side) => Number((side === 'SELL' ? Math.ceil(p / tick - 1e-9) * tick : Math.floor(p / tick + 1e-9) * tick).toFixed(6));
 
 await t('the rule: a bid rounds down, an ask up, a price on the tick stays; same numbers as the old maker.js rounding', () => {

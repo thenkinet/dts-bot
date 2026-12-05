@@ -310,7 +310,7 @@ export function sideModes(L, modeBase = 0.5) {
 }
 
 // ---- Ladder -------------------------------------------------------------------------------------
-// PR #145: prices go onto the tick by the one rounding rule (market-spec.js onTick: bids down, asks up).
+// PR #147: prices go onto the tick by the one rounding rule (market-spec.js onTick: bids down, asks up).
 
 // n prices for one side, nearest first, evenly spread in bp over [half, half + depth], on the tick grid,
 // never crossing Paradex's best price on the other side (so each would rest as post-only).
@@ -363,7 +363,7 @@ export function quoteBook(cfg, s) {
       const lim = onTick(s.noLossEntry, cfg.tick, side);
       const step = (s.depthBps / Math.max(1, cfg.levels - 1)) / 10_000;
       // levels that would sit past the entry move to the entry and beyond, keeping their spacing
-      // PR #145: each floor rounded toward no loss (an ask up, a bid down); before, to the nearest tick (could be 1 tick short).
+      // PR #147: each floor rounded toward no loss (an ask up, a bid down); before, to the nearest tick (could be 1 tick short).
       prices = prices.map((p, i) => (side === 'SELL' ? Math.max(p, onTick(lim * (1 + step * i), cfg.tick, 'SELL')) : Math.min(p, onTick(lim * (1 - step * i), cfg.tick, 'BUY'))));
     }
     const per = profileLots({ levels: prices.length, mode: side === 'BUY' ? modes.bid : modes.ask, kappa: kappas[side], lots });

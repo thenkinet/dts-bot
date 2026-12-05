@@ -170,7 +170,7 @@ export class Engine extends DurableObject {
     // PR #118: the paper books come from one table (books.js): Pro only, Pro + RPI, No hanging exit, Pro + RPI no
     // hanging exit. Each is the same quoting with a few settings changed, on its own paper order book.
     this._makers = {};
-    // PR #145: one market spec (tick, size step, minimum order value) for every paper order of this engine
+    // PR #147: one market spec (tick, size step, minimum order value) for every paper order of this engine
     // (market-spec.js). Starts from QUOTE_TICK; refreshSpec() reads Paradex's own at start and once an hour. When
     // Paradex changes its tick, the books follow it at once (their cfg.tick), the slots read it on every step.
     const spec = this._spec = specFromEnv(env);
@@ -208,7 +208,7 @@ export class Engine extends DurableObject {
     return this._h1;
   }
 
-  // PR #145: read Paradex's market settings (GET /v1/markets, public: no key, no account) into the engine's spec.
+  // PR #147: read Paradex's market settings (GET /v1/markets, public: no key, no account) into the engine's spec.
   // A failed read keeps the values in force; it is tried again at the next minute's alarm.
   async refreshSpec(fetchFn = fetch) {
     const sp = this._spec;
@@ -647,7 +647,7 @@ export class Engine extends DurableObject {
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
-    // PR #145: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
+    // PR #147: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
     if (this._spec && !this._specReading && (this._spec.readAt == null || Date.now() - this._spec.readAt >= SPEC_REFRESH_MS)) this.refreshSpec();
     // Dashboard (PR #63): minutes saved before it get their one-row summary, 20 minutes of history per call.
     if (this._h1) {

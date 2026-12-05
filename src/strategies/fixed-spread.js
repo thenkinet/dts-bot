@@ -12,7 +12,7 @@ import { onTick as specOnTick } from '../market-spec.js';
 export const fixedSpread = {
   name: 'fixed-spread',
   label: 'Fixed-spread quoter',
-  // PR #145: the tick is Paradex's (ctx.spec, market-spec.js); a `tick` setting would override it (tests only).
+  // PR #147: the tick is Paradex's (ctx.spec, market-spec.js); a `tick` setting would override it (tests only).
   defaults: { halfBps: 5, requoteBps: 2, lots: 1 },
   init: () => ({ anchor: null, requotes: 0 }),
 
@@ -36,6 +36,6 @@ export const fixedSpread = {
   },
 };
 
-// A price on Paradex's tick: rounded down (bids) or up (asks), without float noise. PR #145: the one rule in
+// A price on Paradex's tick: rounded down (bids) or up (asks), without float noise. PR #147: the one rule in
 // market-spec.js; 'down' / 'up' kept for this file's callers.
 export function onTick(p, tick, way) { return specOnTick(p, tick, way === 'up' ? 'SELL' : 'BUY'); }
