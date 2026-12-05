@@ -1,7 +1,7 @@
 // strategies.test.mjs: the strategy plug (runner.js), the slot table (slots.js) and test strategy #1, the
 // fixed-spread quoter (strategies/fixed-spread.js). PR #130, build step 1 of the portfolio design. Paper only.
 import assert from 'node:assert/strict';
-import { StrategyRunner, describeStrategies } from '../src/runner.js';
+import { StrategyRunner, describeStrategies, cycleMs } from '../src/runner.js';
 import { fixedSpread, onTick } from '../src/strategies/fixed-spread.js';
 import { STRATEGY_SLOTS, runningSlots, STRATEGIES } from '../src/slots.js';
 import { PaperOms } from '../src/paper-oms.js';
@@ -64,10 +64,16 @@ t('fair moves 1 bp: nothing changes; 3 bp: both quotes move', () => {
   assert.equal(oms.counts.cancelled, 2);
 });
 
-t('asked every everyMs only (100 ms)', () => {
+t('cycle time: asked every cycleMs only; kept between 100 ms and 60 s', () => {
   const { r } = setup();
   r.tick(1000); r.tick(1050); r.tick(1100);
   assert.equal(r.stats.steps, 2);
+  const slow = setup({ cycleMs: 1000 }).r;
+  for (let tt = 1000; tt < 3000; tt += 100) slow.tick(tt);
+  assert.equal(slow.stats.steps, 2);
+  assert.equal(cycleMs({ cycleMs: 10 }), 100);
+  assert.equal(cycleMs({ cycleMs: 3_600_000 }), 60_000);
+  assert.equal(cycleMs({}), 100);
 });
 
 t('post-only: a bid never at or above Paradex best ask', () => {
@@ -193,6 +199,7 @@ t('/strategies text: the table and the plain-words detail', () => {
   oms.onTrade({ at: 1100, px: 59_960, sz: 0.001, side: 'SELL' });
   const txt = describeStrategies([r.status(1200)]);
   assert.match(txt, /PAPER ONLY/);
+  assert.match(txt, /Cycle time: asked every 100 ms/);
   assert.match(txt, /fsq: Fixed-spread quoter \(solo paper account\)/);
   assert.match(txt, /ask +60030\.0  0\.0002  5\.0 bp from fair/);
   assert.match(txt, /Position 0\.0002 BTC \(max 0\.0002\)/);

@@ -7,6 +7,7 @@
 //   ctx.own      its own position, PnL, resting orders (never another strategy's)
 //   ctx.budget   its limits: lot, max position, orders per hour (shrunk by the CRO veto)
 //   ctx.signal   its q*, ω, κ (today the contract defaults; per-strategy signals come with contract v2)
+// every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick.
 // and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
 // The runner then:
 //   1. asks "may I trade?" (the feed-health gate) and the CRO veto: closed or paused -> it wants nothing;
@@ -18,6 +19,9 @@ import { contractParams, applyVeto } from './quoter.js';
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
 const DAY = 86_400_000;
+// The cycle time (Thierry, 5 Dec): never faster than the engine's 100 ms tick, never slower than a minute.
+export const CYCLE_MIN_MS = 100, CYCLE_MAX_MS = 60_000;
+export const cycleMs = (slot) => Math.min(CYCLE_MAX_MS, Math.max(CYCLE_MIN_MS, Number(slot?.cycleMs) || CYCLE_MIN_MS));
 
 export class StrategyRunner {
   constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null }) {
@@ -42,7 +46,7 @@ export class StrategyRunner {
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
     if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
-    if (this.lastAt != null && t - this.lastAt < (this.slot.everyMs || 100)) return this.last;
+    if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) return this.last;
     this.lastAt = t;
     const s = this.stats;
     s.steps++;
@@ -145,7 +149,7 @@ export class StrategyRunner {
     const c = this.oms.counts;
     return {
       slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.slot.account,
-      upMs: this.startedAt == null ? 0 : t - this.startedAt, last: this.last, cfg: this.cfg, budget: this.slot.budget,
+      upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
       counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0 },
       resting: this.oms.resting().sort((a, b) => b.price - a.price).map((o) => ({ side: o.side, price: o.price, remaining: o.remaining })),
@@ -180,6 +184,7 @@ export function describeStrategies(list) {
     else lines.push(`  Now: ${L.note ?? 'trading'}${L.held ? ' (held: hourly order budget used up, old quotes kept)' : ''}`);
     if (!st.resting.length) lines.push('  Resting: nothing');
     for (const o of st.resting) lines.push(`  ${o.side === 'BUY' ? 'bid' : 'ask'} ${n(o.price, 1).padStart(9)}  ${o.remaining}${st.mark ? `  ${n(((o.price - st.mark) / st.mark) * 10_000, 1)} bp from fair` : ''}`);
+    lines.push(`  Cycle time: asked every ${st.cycleMs < 1000 ? `${st.cycleMs} ms` : `${st.cycleMs / 1000} s`} what it wants`);
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
