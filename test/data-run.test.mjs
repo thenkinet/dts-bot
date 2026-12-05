@@ -51,4 +51,32 @@ await t('archive reads an hour from the desk when it holds it, else from the eng
   assert.deepEqual(logs, ['archive.desk_read_failed']);
   assert.deepEqual(await deskRangeReader({ desk: null, engineRead })('h1s:', 10 * H, 11 * H), [['k', 'engine']]);
 });
+await t('PR #128: HubViewer never waits, skips beyond 8 in flight, leaves when nobody watches or after 3 failures', async () => {
+  const { HubViewer, MAX_PENDING } = await import('../src/hub-viewer.js');
+  const waits = [];
+  let dropped = 0;
+  const v = new HubViewer({ send: () => new Promise((r) => waits.push(r)), drop: () => { dropped++; }, log: () => {} });
+  for (let i = 0; i < MAX_PENDING + 3; i++) v.send('f');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(v.pending, MAX_PENDING); assert.equal(v.skipped, 3);
+  waits.forEach((r) => r(2)); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(v.pending, 0); assert.equal(dropped, 0);
+  const v0 = new HubViewer({ send: async () => 0, drop: () => { dropped++; }, log: () => {} });
+  v0.send('f'); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(dropped, 1); assert.equal(v0.gone, true);
+  v0.send('f'); assert.equal(v0.pending, 0, 'gone: sends nothing');
+  const vf = new HubViewer({ send: async () => { throw new Error('down'); }, drop: () => { dropped++; }, log: () => {} });
+  vf.send('a'); vf.send('b'); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(dropped, 1, 'two failures: still trying');
+  vf.send('c'); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(dropped, 2);
+});
+await t('PR #128: chartReads names every prefix the views read, from a little before the window', async () => {
+  const { chartReads, TF_WINDOW } = await import('../src/dashboard.js');
+  const now = 1_796_000_000_000;
+  const r = chartReads({ book: 'rpi', from: String(now - 3_600_000), to: String(now) }, now);
+  assert.deepEqual(r.prefixes, ['h1s:', 'h1qr:', 'h1mr:', 'h1m:']);
+  assert.ok(r.from <= now - 3_600_000 - 60_000);
+  assert.ok(chartReads({ tf: '1h' }, now).from <= now - TF_WINDOW['1h']);
+});
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

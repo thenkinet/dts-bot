@@ -10,7 +10,9 @@
 //
 // Read-only for the market: no network, no key, no order. Methods are called over Durable Object RPC.
 import { DurableObject } from 'cloudflare:workers';
-import { runDataJob, minuteReader, DESK_FILE_MAX } from '../../src/data-run.js';
+import { runDataJob, minuteReader, DESK_FILE_MAX, deskCovers } from '../../src/data-run.js';
+import { chartData, chartReads } from '../../src/dashboard.js';
+import { LiveHub } from './live-hub.js';
 
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
@@ -105,6 +107,34 @@ export class Recorder extends DurableObject {
     this._job = runDataJob({ kind, fileKind, from, to, settings, readMinutes, maxBytes: DESK_FILE_MAX });
     try { return { ...(await this._job), where: 'desk' }; } finally { this._job = null; }
   }
+
+  // PR #128: one dashboard view (chart, candles, orders, tuning screen) read from this copy. a: the page's ask q, and
+  // from the engine: now, live (the minute not saved yet, small form), cfg, resting, since. Returns { covered: false }
+  // when this copy does not hold the window or the engine's last saved minute has not arrived yet; the Worker then
+  // asks the engine as before.
+  async chart({ q = {}, now = Date.now(), live = null, cfg = null, resting = [], since = null } = {}) {
+    const need = chartReads(q, now);
+    const lastSaved = live?.minute != null ? live.minute - 60_000 : null;
+    if (!deskCovers(await this.coverage(), need.prefixes, need.from, lastSaved)) return { covered: false };
+    const out = await chartData({ list: (o) => this.ctx.storage.list(o), q, now, live, cfg, resting, since });
+    return { covered: true, out };
+  }
+
+  // PR #128: the live hub (only on the object named "live"). The bot Worker hands over a page's WebSocket here
+  // (GET /live?book=, after its own sign-in check); the engine calls frame(). No other request is answered.
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/live') return new Response('not found', { status: 404 });
+    if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
+    const book = ['pro', 'rpi', 'nohang', 'rpinohang'].includes(url.searchParams.get('book')) ? url.searchParams.get('book') : 'pro';
+    const [client, server] = Object.values(new WebSocketPair());
+    server.accept();
+    server.addEventListener('message', () => {});   // the page sends nothing that matters
+    (this._hub ||= new LiveHub()).add(book, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async frame(book, msg) { return this._hub ? this._hub.frame(book, msg) : 0; }
 
   // Every 10 minutes: drop what is older than the engine keeps, 128 keys at a time per prefix and round.
   async alarm() {

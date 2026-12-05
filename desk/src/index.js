@@ -1,4 +1,5 @@
-// dts-desk (PR #121): the Worker for everything off the trading path. Today: the Recorder only.
+// dts-desk (PR #121): the Worker for everything off the trading path: the Recorder (recording copy, /replay, /flow,
+// /export, dashboard reads, PR #125, #128) and its "live" object, the dashboard live hub (PR #128).
 //   GET /health   which code runs here (no data, no key)
 // The engine reaches the Recorder directly over a Durable Object binding (PR #122), not through this page.
 import { VERSION } from '../../src/version.js';
