@@ -95,7 +95,7 @@ export async function runCommand(env, line, out) {
   }
   if (cmd === '/strategies') {
     // PR #130: the strategy slots of the portfolio design (paper only).
-    // PR #141: 7 slots + the account no longer fit one Telegram message: sent whole (Telegram gets it in pieces).
+    // PR #143: 7 slots + the account no longer fit one Telegram message: sent whole (Telegram gets it in pieces).
     await out.pre(await (await engine(env).fetch('https://engine/strategies')).text());
   }
   if (cmd === '/quotes') {

@@ -328,7 +328,7 @@ export default {
           if (!store) await telegram(env, 'The app is not deployed yet (APP binding missing).');
           else await telegram(env, `Set up the DTS app on your iPhone (works once, for 10 minutes):\n${await createEnrolLink(store, url.origin)}\n\nOpen it in Safari (in Telegram: tap ⋯ then Open in Safari), tap "Set up with Face ID", then Share → Add to Home Screen. Telegram keeps working as before.`);
         }
-        await runCommand(env, msg.text || '', { text: (t) => telegram(env, t), pre: (t) => telegramPre(env, t) });   // PR #141: a long answer goes in pieces under Telegram's 4,096 limit
+        await runCommand(env, msg.text || '', { text: (t) => telegram(env, t), pre: (t) => telegramPre(env, t) });   // PR #143: a long answer goes in pieces under Telegram's 4,096 limit
       } catch (e) {
         await telegram(env, `${cmd} FAILED: ${String(e.message || e).slice(0, 300)}`);
       }
