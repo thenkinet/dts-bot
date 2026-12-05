@@ -136,8 +136,9 @@ export function paradexOpenOrders(reply, market) {
 
 // ---- The paper books: wire a PaperOms to its ledger ----
 // how (PaperOms onDone): 0 = re-quote cancel, 1 = filled, 2 = fast cancel, 3 = pulled (gate closed).
-const CANCEL_REASON = { 0: 'USER_CANCELED', 1: 'FILLED', 2: 'USER_CANCELED:fast', 3: 'USER_CANCELED:pull' };
-export function paperFlags(o) { return ['POST_ONLY', o.role === 'rpi' ? 'RPI' : null, o.role || null].filter(Boolean).join('|'); }
+// Build step 4: 4 = a taker order (IOC) that found no price within its limit (Paradex's exact wording unverified).
+const CANCEL_REASON = { 0: 'USER_CANCELED', 1: 'FILLED', 2: 'USER_CANCELED:fast', 3: 'USER_CANCELED:pull', 4: 'IOC_NOT_FILLED' };
+export function paperFlags(o) { return [o.taker ? 'IOC' : 'POST_ONLY', o.role === 'rpi' ? 'RPI' : null, o.role || null].filter(Boolean).join('|'); }
 
 // Build step 3: one paper order book writing into several accounts' records (its slot's and the portfolio's).
 export function fanOutHooks(...hooks) {
@@ -155,7 +156,7 @@ export function paperLedgerHooks(ledger) {
       ledger.order({ t: o.liveAt, id: o.id, status: 'OPEN', side: o.side, price: o.price, size: o.size, remaining: o.size, flags: paperFlags(o), placed: o.sentAt });
     },
     filled(o, f) {
-      ledger.fill({ t: f.at, id: `${o.id}-${f.at}`, orderId: o.id, side: o.side, price: f.price, size: f.size, fee: f.fee, liquidity: 'MAKER', rpi: o.role === 'rpi' });
+      ledger.fill({ t: f.at, id: `${o.id}-${f.at}`, orderId: o.id, side: o.side, price: f.price, size: f.size, fee: f.fee, liquidity: o.taker ? 'TAKER' : 'MAKER', rpi: o.role === 'rpi' });
       if (o.remaining > 1e-12) ledger.order({ t: f.at, id: o.id, status: 'OPEN', side: o.side, price: o.price, size: o.size, remaining: r8(o.remaining), flags: paperFlags(o), placed: o.sentAt });
     },
     done(o, t, how) {

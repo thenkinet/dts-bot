@@ -9,6 +9,8 @@
 //   ctx.signal   its q*, ω, κ (today the contract defaults; per-strategy signals come with contract v2)
 // every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick.
 // and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
+// Build step 4: it may also ask to "take now": take: [{ side, size, limitBps }] = taker orders (IOC) with a price
+// limit limitBps from fair (default 10). They pass the same budget, account limits and order budget first.
 // The runner then:
 //   1. asks "may I trade?" (the feed-health gate) and the CRO veto: closed or paused -> it wants nothing;
 //   2. trims the wish to the budget (position room per side, daily loss, orders per hour);
@@ -50,6 +52,7 @@ export class StrategyRunner {
     // Paper exchange upkeep, as for the market-making books: cancels that have landed, and book-cross fills.
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
+    this.oms.onTakes?.(t, m.apiBid, m.apiAsk);   // build step 4: taker orders that have reached Paradex
     if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
     if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) return this.last;
     this.lastAt = t;
@@ -91,11 +94,12 @@ export class StrategyRunner {
       if (s.errors <= 3 || s.errors % 1000 === 0) this.log?.({ event: 'slot.want_failed', slot: this.slot.id, error: String(e.message || e), n: s.errors });
       wish = { orders: [], note: 'strategy error' };
     }
-    let orders = this.trim(wish.orders || [], b, m);
-    if (this.account) orders = this.account.trim(this, orders, t, p.sizeMult);
+    let takes = this.takes(wish.take || [], b, m, px);
+    let orders = this.trim(wish.orders || [], b, m, takes);
+    if (this.account) ({ orders, takes } = this.account.admit(this, { orders, takes }, t, p.sizeMult));
     s.trading++;
     // 3. Do only the difference.
-    const did = this.apply(t, orders, null, false);
+    const did = this.apply(t, orders, null, false, takes);
     this.account?.watch(t);
     this.last = { t, trading: true, note: wish.note ?? null, wanted: orders.length, ...did };
     return this.last;
@@ -109,7 +113,7 @@ export class StrategyRunner {
   }
 
   own(px) {
-    return { position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees,
+    return { position: this.oms.position, pendingTakes: this.oms.pendingTakes?.() ?? 0, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees,
       resting: this.oms.resting().map((o) => ({ id: o.id, side: o.side, price: o.price, size: o.size, remaining: o.remaining })) };
   }
 
@@ -117,7 +121,29 @@ export class StrategyRunner {
   // post-only (step 3): never a bid at or above Paradex's best ask, nor an ask at or below its best bid (Paradex
   // would refuse it); per side, the wanted size never takes the position past maxPos (orders kept in the strategy's
   // order, nearest first; one that does not fit is dropped).
-  trim(orders, b, m = null) {
+  // Build step 4: "take now" wishes, to taker orders: a price limit from fair (never through it: limitBps >= 0), and
+  // whole sizes within the position room (position + taker orders on their way). They come before resting orders.
+  takes(list, b, m, px) {
+    const fair = m?.apiVamp > 0 ? m.apiVamp : px;
+    if (!list.length || !(fair > 0) || !this.oms.take) return [];
+    const room = this.room(b), out = [];
+    for (const w of list) {
+      if ((w.side !== 'BUY' && w.side !== 'SELL') || !(w.size > 0)) continue;
+      if (w.size > room[w.side] + EPS) { this.stats.trimmed++; continue; }
+      room[w.side] -= w.size;
+      const bps = Math.max(0, Number.isFinite(w.limitBps) ? w.limitBps : 10);
+      out.push({ side: w.side, size: w.size, limitPx: Math.round(fair * (1 + (w.side === 'BUY' ? bps : -bps) / 10_000) * 10) / 10 });
+    }
+    return out;
+  }
+
+  // Position room per side under maxPos: what the position plus taker orders on their way leave.
+  room(b) {
+    const pos = r8(this.oms.position + (this.oms.pendingTakes?.() ?? 0));
+    return { BUY: b.maxPos - pos, SELL: b.maxPos + pos };
+  }
+
+  trim(orders, b, m = null, takes = []) {
     let ok = orders.filter((o) => (o.side === 'BUY' || o.side === 'SELL') && o.price > 0 && o.size > 0);
     if (m) {
       const n = ok.length;
@@ -129,8 +155,8 @@ export class StrategyRunner {
       this.stats.selfCross++;
       return [];
     }
-    const pos = this.oms.position, out = [];
-    const room = { BUY: b.maxPos - pos, SELL: b.maxPos + pos };
+    const out = [], room = this.room(b);
+    for (const k of takes) room[k.side] -= k.size;   // the takes go first
     for (const o of ok) {
       if (o.size <= room[o.side] + EPS) { room[o.side] -= o.size; out.push(o); } else this.stats.trimmed++;
     }
@@ -140,7 +166,7 @@ export class StrategyRunner {
   // Compare the wish with what rests: keep the same side and price, cancel the rest, place what is missing.
   // Orders-per-hour: when the new orders would not fit in the hour's budget, nothing changes this step (the
   // old quotes stay) — except a pull, which is always allowed.
-  apply(t, orders, why, force) {
+  apply(t, orders, why, force, takes = []) {
     const rest = this.oms.resting(), used = new Set(), toPlace = [];
     for (const w of orders) {
       const o = rest.find((r) => !used.has(r.id) && r.side === w.side && Math.abs(r.price - w.price) < EPS && r.remaining > EPS);
@@ -149,21 +175,22 @@ export class StrategyRunner {
     const toCancel = rest.filter((r) => !used.has(r.id));
     const hourAgo = t - 3_600_000;
     while (this.placedAt.length && this.placedAt[0] <= hourAgo) this.placedAt.shift();
-    const limit = this.slot.budget?.ordersPerHour ?? 0;
-    if (!force && toPlace.length && limit > 0 && this.placedAt.length + toPlace.length > limit) {
+    const limit = this.slot.budget?.ordersPerHour ?? 0, nNew = toPlace.length + takes.length;
+    if (!force && nNew && limit > 0 && this.placedAt.length + nNew > limit) {
       this.stats.rateHeld++;
       return { placed: 0, cancelled: 0, kept: rest.length, held: true };
     }
     // Build step 3: the shared account's hourly budget too (all its strategies together).
-    if (!force && this.account?.rateFull(t, toPlace.length)) {
+    if (!force && this.account?.rateFull(t, nNew)) {
       this.stats.rateHeld++;
       return { placed: 0, cancelled: 0, kept: rest.length, held: true, by: 'account' };
     }
     for (const o of toCancel) this.oms.cancel(o.id, t, why);
     for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); this.account?.placed(t); }
+    for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); this.placedAt.push(t); this.account?.placed(t); }
     if (this.placedAt.length > this.stats.maxOrdersHour) this.stats.maxOrdersHour = this.placedAt.length;
     this.stats.kept += used.size;
-    return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size };
+    return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size, ...(takes.length ? { took: takes.length } : {}) };
   }
 
   status(t = this.now()) {
@@ -173,7 +200,8 @@ export class StrategyRunner {
       slot: this.slot.id, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.account ? this.account.id : this.slot.account,
       upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: cycleMs(this.slot), last: this.last, cfg: this.cfg, budget: this.slot.budget,
       position: this.oms.position, pnl: px ? this.oms.pnl(px) : null, fees: this.oms.fees, mark: px,
-      counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0 },
+      counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0,
+        takes: c.takes || 0, takesFilled: c.takesFilled || 0, takesMissed: c.takesMissed || 0, takerVolume: c.takerVolume || 0 },
       resting: this.oms.resting().sort((a, b) => b.price - a.price).map((o) => ({ side: o.side, price: o.price, remaining: o.remaining })),
       fills: this.oms.fills.slice(-5), stats: { ...this.stats, maxAbsPos: Math.max(this.stats.maxAbsPos, Math.abs(this.oms.position)) }, ordersLastHour: this.placedAt.length, state: this.state,
     };
@@ -212,6 +240,7 @@ export function describeStrategies(list, account = null) {
     lines.push(`  Settings: ${Object.entries(st.cfg).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  Budget: max ${b.maxLots} lots of ${b.lot} BTC, ${b.ordersPerHour} new orders/h, stops after -$${b.dailyLossUsd} in a UTC day`);
     lines.push(`  Trading ${pct(s.trading, s.steps)} of steps; orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled}, fills ${st.counts.fills} (${st.counts.crossFills} by book cross), $${n(st.counts.volume, 0)} traded`);
+    if (st.counts.takes) lines.push(`  Taker orders: ${st.counts.takes} sent, ${st.counts.takesFilled} filled, ${st.counts.takesMissed} found no price within their limit; $${n(st.counts.takerVolume, 0)} taken`);
     lines.push(`  Budget said no: ${s.trimmed} orders past max position, ${s.rateHeld} steps held by the hourly order budget, ${s.selfCross} self-crossing wishes, ${s.postOnly || 0} orders through Paradex's book, ${s.lossStops} daily-loss stops`);
     if (st.account !== 'solo') lines.push(`  Account said no: ${s.accountTrimmed || 0} orders past the account's position limit, ${s.selfTrade || 0} orders that would have traded with another of our strategies`);
     if (s.errors) lines.push(`  Strategy errors caught: ${s.errors} (it wanted nothing on those steps)`);
