@@ -1,8 +1,9 @@
 // paper-oms.js: the paper order book (OMS) of paper and replay mode. NOTHING HERE TALKS TO PARADEX.
 //
 // Like quantpylib's design (one agent, two order managers: a real one live and a mock one in replays), a strategy
-// only ever sees an "oms" with place / cancel / resting / position / pnl and an onFill hook. The only oms that exists
-// today is this paper one: no network, no keys, no client. A live one is a later step, on Thierry's go-live decision.
+// only ever sees an "oms" with place / cancel / resting / position / pnl and an onFill hook. The only oms
+// in use is this paper one: no network, no keys, no client. PR #151: the live one (live-oms.js) is built and tested
+// with the same interface, but switched off; using it is Thierry's separate go-live decision.
 //
 // PR #134 (build step 2, quantpylib gap 3): this file now only KEEPS our orders, position, cash, fees and records.
 // WHEN the market would have filled an order is decided by the paper exchange (paper-exchange.js: delays, trade
