@@ -591,3 +591,23 @@ export function priceLine(sig, marks, fills, report) {
   if (px.length) parts.push(`filled ${px.join(', ')}${tv ? ` (${px.map((x) => f1(bps(x, tv))).join(', ')} bp vs TradingView)` : ''}`);
   return parts.length ? `Prices: ${parts.join(' | ')}.` : '';
 }
+
+// PR #142: the liquidity watch's decision, one minute at a time (pure, tested). In: the gap is wide now, an
+// alert is open (sent while live), a quiet note is open (seen while paused), the bot is paused.
+// Out: send ('wide' | 'back' | null) to the app and Telegram; log ('wide' | 'normal' | null) to the technical
+// log only; alerted / quiet: true = set, false = clear, undefined = unchanged.
+// Live: as before (one alert when wide, one when back). Paused: nothing is sent, the change is logged.
+export function markWatchStep({ wide, alerted, quiet, paused }) {
+  if (!paused) {
+    const out = { send: null, log: null, quiet: quiet ? false : undefined };
+    if (wide && !alerted) { out.send = 'wide'; out.alerted = true; }
+    else if (!wide && alerted) { out.send = 'back'; out.alerted = false; }
+    return out;
+  }
+  if (wide) {
+    if (alerted || quiet) return { send: null, log: null };
+    return { send: null, log: 'wide', quiet: true };
+  }
+  if (alerted || quiet) return { send: null, log: 'normal', alerted: alerted ? false : undefined, quiet: quiet ? false : undefined };
+  return { send: null, log: null };
+}
