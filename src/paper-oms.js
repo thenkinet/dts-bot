@@ -73,7 +73,8 @@ export class PaperOms {
     return id;
   }
 
-  // why: null (re-quote), 'fast' (fast cancel), 'flow' (flow alarm, PR #67) or 'pull' (gate closed): only recorded, it changes nothing.
+  // why: null (re-quote), 'fast' (fast cancel), 'flow' (flow alarm, PR #67), 'pull' (gate closed) or 'stp' (step 5: expired
+  // so another of our strategies' taker order does not trade with it): only recorded, it changes nothing.
   cancel(id, t = this.now(), why = null) {
     const o = this.orders.get(id);
     if (!o || o.cancelAt != null) return false;
@@ -93,7 +94,7 @@ export class PaperOms {
   // Drop the cancelled ones whose cancel has landed.
   sweep(t = this.now()) {
     for (const [id, o] of this.orders) {
-      if (o.cancelAt != null && t >= o.cancelAt) { this.orders.delete(id); this.done(o, o.cancelAt, o.why === 'fast' || o.why === 'flow' ? 2 : o.why === 'pull' ? 3 : 0); }
+      if (o.cancelAt != null && t >= o.cancelAt) { this.orders.delete(id); this.done(o, o.cancelAt, o.why === 'fast' || o.why === 'flow' ? 2 : o.why === 'pull' ? 3 : o.why === 'stp' ? 5 : 0); }
     }
   }
 

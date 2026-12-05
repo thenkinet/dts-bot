@@ -69,7 +69,7 @@ t('Retail profile: taker orders pay 0 (Paradex: Retail 0%), Pro 4.5 bp (PR #140)
 t('IOC: past its price limit nothing fills, and the order is gone', () => {
   const { mk, oms, r, ledger } = setup(take('BUY', LOT, 5));
   r.tick(1000);
-  mk.ask = 60_040; r.tick(1100);   // limit 60,030 < ask
+  mk.ask = 60_100; r.tick(1100);   // limit 5 bp beyond the ask when sent (60,030) = 60,060 < ask now
   assert.equal(oms.position, 0); assert.equal(oms.takes.length, 0); assert.equal(oms.counts.takesMissed, 1);
   assert.equal(ledger.drain(2000, 60_000).orders.at(-1)[9], 'IOC_NOT_FILLED');
 });
@@ -119,7 +119,8 @@ t('TWAP strategy: flat -> +4 -> flat -> -4 lots, 8 slices in 30 min; a missed sl
   const { mk, oms, r } = setup(twapStrategy, byId('twp'));
   const H = 3_600_000, pos = [];
   for (let tt = 0; tt < 4 * H; tt += 1000) {
-    mk.ask = tt >= 5 * 60_000 && tt < 12 * 60_000 ? 60_100 : 60_030;   // 7 min with the ask past the 10 bp limit
+    // 7 min in which the ask jumps every second: a slice sent at 60,030 (limit 60,090) arrives at 60,200 and misses
+    mk.ask = tt >= 5 * 60_000 && tt < 12 * 60_000 && (tt / 1000) % 2 === 0 ? 60_200 : 60_030;
     r.tick(tt);
     if (tt % (15 * 60_000) === 0) pos.push(oms.position);
   }

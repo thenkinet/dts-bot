@@ -10,7 +10,9 @@
 // every cycle time (slot.cycleMs, 100 ms to 60 s), not on every engine tick.
 // and the strategy answers with the orders it wants resting: { orders: [{ side, price, size }], note }.
 // Build step 4: it may also ask to "take now": take: [{ side, size, limitBps }] = taker orders (IOC) with a price
-// limit limitBps from fair (default 10). They pass the same budget, account limits and order budget first.
+// limit limitBps beyond Paradex's best opposite price when sent (default 10; step 5). They pass the same budget, account limits and order budget first.
+// Step 5: stp: 'expire-maker' = in the shared account, expire our other strategies' orders in the way instead of
+// keeping the limit short of them (portfolio.js).
 // The runner then:
 //   1. asks "may I trade?" (the feed-health gate) and the CRO veto: closed or paused -> it wants nothing;
 //   2. trims the wish to the budget (position room per side, daily loss, orders per hour);
@@ -137,8 +139,11 @@ export class StrategyRunner {
       if ((w.side !== 'BUY' && w.side !== 'SELL') || !(w.size > 0)) continue;
       if (w.size > room[w.side] + EPS) { this.stats.trimmed++; continue; }
       room[w.side] -= w.size;
+      // Step 5: the limit is limitBps BEYOND Paradex's best opposite price when sent (the slippage it accepts while the
+      // order travels), not from fair: Paradex's API book is 15-40 bp wide, so a limit 10 bp from fair never fills.
       const bps = Math.max(0, Number.isFinite(w.limitBps) ? w.limitBps : 10);
-      out.push({ side: w.side, size: w.size, limitPx: Math.round(fair * (1 + (w.side === 'BUY' ? bps : -bps) / 10_000) * 10) / 10 });
+      const ref = w.side === 'BUY' ? (m?.apiAsk > 0 ? m.apiAsk : fair) : (m?.apiBid > 0 ? m.apiBid : fair);
+      out.push({ side: w.side, size: w.size, limitPx: Math.round(ref * (1 + (w.side === 'BUY' ? bps : -bps) / 10_000) * 10) / 10, ...(w.stp === 'expire-maker' ? { stp: 'expire-maker' } : {}) });
     }
     return out;
   }
@@ -193,6 +198,8 @@ export class StrategyRunner {
       return { placed: 0, cancelled: 0, kept: rest.length, held: true, by: this.account ? 'account' : 'profile', window: w };
     }
     for (const o of toCancel) this.oms.cancel(o.id, t, why);
+    // Step 5: a take with stp 'expire-maker' first expires our own resting orders in its way (portfolio.js).
+    for (const k of takes) for (const x of k.expire || []) x.oms.cancel(x.id, t, 'stp');
     const sent = (tt) => { this.placedAt.push(tt); if (this.account) this.account.placed(tt); else this.venue.add(tt); };
     for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); sent(t); }
     for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); sent(t); }

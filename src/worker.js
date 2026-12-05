@@ -41,7 +41,7 @@ import { captureConsole, shipLogs } from './logbook.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
-import { alert, dashboardButton, telegram, telegramButton, webhookSecret } from './telegram.js';
+import { alert, dashboardButton, telegram, telegramButton, telegramPre, webhookSecret } from './telegram.js';
 import { appCommand, runCommand, setCommands } from './commands.js';
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 // The Durable Object classes and a few names the tests read, re-exported from where they now live (PR #118).
@@ -328,7 +328,7 @@ export default {
           if (!store) await telegram(env, 'The app is not deployed yet (APP binding missing).');
           else await telegram(env, `Set up the DTS app on your iPhone (works once, for 10 minutes):\n${await createEnrolLink(store, url.origin)}\n\nOpen it in Safari (in Telegram: tap ⋯ then Open in Safari), tap "Set up with Face ID", then Share → Add to Home Screen. Telegram keeps working as before.`);
         }
-        await runCommand(env, msg.text || '', { text: (t) => telegram(env, t), pre: (t) => telegram(env, `<pre>${esc(t)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML') });
+        await runCommand(env, msg.text || '', { text: (t) => telegram(env, t), pre: (t) => telegramPre(env, t) });   // PR #141: a long answer goes in pieces under Telegram's 4,096 limit
       } catch (e) {
         await telegram(env, `${cmd} FAILED: ${String(e.message || e).slice(0, 300)}`);
       }

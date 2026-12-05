@@ -2,7 +2,7 @@
 // A strategy file holds only its rules: no network, no keys, no storage, no clock of its own.
 //
 // What it does: once every `everyMin` minutes it takes liquidity ONCE: a taker order (IOC) of `lots` lots, with a
-// price limit `limitBps` from the fair price (worse than that, nothing fills). When it holds a position it closes it;
+// price limit `limitBps` beyond Paradex's best price when sent (worse than that, nothing fills). When it holds a position it closes it;
 // when flat it buys in even periods and sells in odd ones. So it trades a known size at known times, and its records
 // test the taker path (fees, IOC misses, records marked TAKER) end to end. It never rests an order.
 

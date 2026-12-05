@@ -30,8 +30,9 @@ import { fixedSpread } from './strategies/fixed-spread.js';
 import { badStrategy } from './strategies/bad-strategy.js';
 import { oneShotTaker } from './strategies/one-shot-taker.js';
 import { twapStrategy } from './strategies/twap.js';
+import { trendEma } from './strategies/trend-ema.js';
 
-export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy };
+export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy, 'trend-ema': trendEma };
 
 // Build step 3 (Thierry, 5 Dec 2026): the shared portfolio paper account, like the one real Paradex account all
 // strategies will share live. Its limits are the risk layer ABOVE each strategy's own budget (layer 1) and BELOW the
@@ -46,15 +47,21 @@ export const STRATEGY_SLOTS = [
   { id: 'fsq', strategy: 'fixed-spread', flag: 'SLOT_FSQ', account: 'solo', cycleMs: 100,
     budget: { maxLots: 10, lot: 0.0002, ordersPerHour: 400, dailyLossUsd: 10 },
     settings: { halfBps: 5, requoteBps: 2, lots: 1 } },
-  // Build step 3: two sub-strategies of the same family in the shared portfolio account, 6 + 4 lots of the account's
-  // 10 (the design's split). "pfa" has fsq's settings, so fsq (alone) vs pfa (in the portfolio) shows what sharing
-  // the account changes; "pfb" quotes wider (10 bp) with 2 lots.
+  // Build step 3: two sub-strategies of the same family in the shared portfolio account. "pfa" has fsq's settings,
+  // so fsq (alone) vs pfa (in the portfolio) shows what sharing the account changes; "pfb" quotes wider (10 bp).
+  // Step 5: the design's split of the account's 10 lots: market making 6 (pfa 4 + pfb 2), trend 4 (trd).
   { id: 'pfa', strategy: 'fixed-spread', flag: 'SLOT_PFA', account: 'portfolio', cycleMs: 100,
-    budget: { maxLots: 6, lot: 0.0002, ordersPerHour: 250, dailyLossUsd: 6 },
+    budget: { maxLots: 4, lot: 0.0002, ordersPerHour: 250, dailyLossUsd: 4 },
     settings: { halfBps: 5, requoteBps: 2, lots: 1 } },
   { id: 'pfb', strategy: 'fixed-spread', flag: 'SLOT_PFB', account: 'portfolio', cycleMs: 1000,
-    budget: { maxLots: 4, lot: 0.0002, ordersPerHour: 150, dailyLossUsd: 4 },
+    budget: { maxLots: 2, lot: 0.0002, ordersPerHour: 150, dailyLossUsd: 2 },
     settings: { halfBps: 10, requoteBps: 3, lots: 2 } },
+  // Test strategy #4 (step 5): the simple trend follower beside the quoters, in the same account. Long / short 4 lots
+  // when the 5-min average of 1-min Binance closes is 3 bp past the 20-min one, flat when it shrinks under 1 bp; moves in 5
+  // taker slices over 5 min. Its takers expire our quoters' orders in their way (no trading with ourselves).
+  { id: 'trd', strategy: 'trend-ema', flag: 'SLOT_TRD', account: 'portfolio', cycleMs: 1000,
+    budget: { maxLots: 4, lot: 0.0002, ordersPerHour: 60, dailyLossUsd: 4 },
+    settings: { fastMin: 5, slowMin: 20, enterBps: 3, exitBps: 1, targetLots: 4, durationMin: 5, slices: 5, limitBps: 10 } },
   // Build step 4: test strategies #2 and #3, the takers, each alone first (solo: judged on its own; moving one into
   // the portfolio account = account: 'portfolio' and room in the account's 10 lots).
   // #2 one-shot taker: once an hour, one taker order of 1 lot (closes its position, else buys / sells in turn).

@@ -137,7 +137,7 @@ export function paradexOpenOrders(reply, market) {
 // ---- The paper books: wire a PaperOms to its ledger ----
 // how (PaperOms onDone): 0 = re-quote cancel, 1 = filled, 2 = fast cancel, 3 = pulled (gate closed).
 // Build step 4: 4 = a taker order (IOC) that found no price within its limit (Paradex's exact wording unverified).
-const CANCEL_REASON = { 0: 'USER_CANCELED', 1: 'FILLED', 2: 'USER_CANCELED:fast', 3: 'USER_CANCELED:pull', 4: 'IOC_NOT_FILLED' };
+const CANCEL_REASON = { 0: 'USER_CANCELED', 1: 'FILLED', 2: 'USER_CANCELED:fast', 3: 'USER_CANCELED:pull', 4: 'IOC_NOT_FILLED', 5: 'SELF_TRADE_PREVENTION' };
 export function paperFlags(o) { return [o.taker ? 'IOC' : 'POST_ONLY', o.role === 'rpi' ? 'RPI' : null, o.role || null].filter(Boolean).join('|'); }
 
 // Build step 3: one paper order book writing into several accounts' records (its slot's and the portfolio's).
