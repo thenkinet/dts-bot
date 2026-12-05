@@ -40,7 +40,11 @@ export class Portfolio {
   }
 
   // A runner joins the account (runner.js calls the account's guards when runner.account is set).
-  join(runner) { this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange; return runner; }
+  join(runner) {
+    this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange;
+    if (this.orders.profile === 'retail' && 'takerFeeBps' in runner.oms) runner.oms.takerFeeBps = 0;   // Paradex: Retail 0% fees
+    return runner;
+  }
 
   position() { let p = 0; for (const r of this.members) p += r.oms.position; return r8(p); }
   pnl(px) { if (!(px > 0)) return null; let v = 0; for (const r of this.members) v += r.oms.pnl(px); return v; }
@@ -65,7 +69,11 @@ export class Portfolio {
   }
 
   // Risk layer 2 on a member's wish (already trimmed to its own budget): self-trade guard, then the account's room.
-  trim(runner, orders, t, sizeMult = 1) {
+  trim(runner, orders, t, sizeMult = 1) { return this.admit(runner, { orders }, t, sizeMult).orders; }
+
+  // Build step 4: + taker orders (they go first). A taker order's price limit is kept short of our other strategies'
+  // resting orders (a buy limit below their lowest ask), so on Paradex it could never trade with them.
+  admit(runner, { orders = [], takes = [] }, t, sizeMult = 1) {
     const s = this.stats;
     let othersBid = -Infinity, othersAsk = Infinity, othersBuy = 0, othersSell = 0, ownPending = { BUY: 0, SELL: 0 };
     for (const r of this.members) {
@@ -73,10 +81,18 @@ export class Portfolio {
         if (r === runner) { if (o.cancelAt != null) ownPending[o.side] += o.remaining; continue; }
         if (o.side === 'BUY') { othersBid = Math.max(othersBid, o.price); othersBuy += o.remaining; } else { othersAsk = Math.min(othersAsk, o.price); othersSell += o.remaining; }
       }
+      for (const k of r.oms.takes || []) { if (k.side === 'BUY') { if (r === runner) ownPending.BUY += k.remaining; else othersBuy += k.remaining; } else if (r === runner) ownPending.SELL += k.remaining; else othersSell += k.remaining; }
     }
     const P = this.position(), max = this.maxPos(sizeMult);
     // Worst case: every order of the others, and our own cancels not landed yet, fill.
     const room = { BUY: max - P - othersBuy - ownPending.BUY, SELL: max + P - othersSell - ownPending.SELL };
+    const outTakes = [];
+    for (const k0 of takes) {
+      const k = { ...k0 };
+      if (k.side === 'BUY' && othersAsk < Infinity && !(k.limitPx < othersAsk - EPS)) { k.limitPx = Math.round((othersAsk - 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      if (k.side === 'SELL' && othersBid > -Infinity && !(k.limitPx > othersBid + EPS)) { k.limitPx = Math.round((othersBid + 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      if (k.size <= room[k.side] + EPS) { room[k.side] -= k.size; outTakes.push(k); } else { s.trimmed++; runner.stats.accountTrimmed = (runner.stats.accountTrimmed || 0) + 1; }
+    }
     const out = [];
     for (const o of orders) {
       if ((o.side === 'BUY' && o.price >= othersAsk - EPS) || (o.side === 'SELL' && o.price <= othersBid + EPS)) {
@@ -84,7 +100,7 @@ export class Portfolio {
       }
       if (o.size <= room[o.side] + EPS) { room[o.side] -= o.size; out.push(o); } else { s.trimmed++; runner.stats.accountTrimmed = (runner.stats.accountTrimmed || 0) + 1; }
     }
-    return out;
+    return { orders: out, takes: outTakes };
   }
 
   // The account's order limits (its profile's windows): would n more new orders fit? The window they would break

@@ -28,8 +28,10 @@
 // Adding a sub-strategy = one line here. Adding a new strategy = one file in strategies/ + one line here.
 import { fixedSpread } from './strategies/fixed-spread.js';
 import { badStrategy } from './strategies/bad-strategy.js';
+import { oneShotTaker } from './strategies/one-shot-taker.js';
+import { twapStrategy } from './strategies/twap.js';
 
-export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy };
+export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy };
 
 // Build step 3 (Thierry, 5 Dec 2026): the shared portfolio paper account, like the one real Paradex account all
 // strategies will share live. Its limits are the risk layer ABOVE each strategy's own budget (layer 1) and BELOW the
@@ -53,6 +55,16 @@ export const STRATEGY_SLOTS = [
   { id: 'pfb', strategy: 'fixed-spread', flag: 'SLOT_PFB', account: 'portfolio', cycleMs: 1000,
     budget: { maxLots: 4, lot: 0.0002, ordersPerHour: 150, dailyLossUsd: 4 },
     settings: { halfBps: 10, requoteBps: 3, lots: 2 } },
+  // Build step 4: test strategies #2 and #3, the takers, each alone first (solo: judged on its own; moving one into
+  // the portfolio account = account: 'portfolio' and room in the account's 10 lots).
+  // #2 one-shot taker: once an hour, one taker order of 1 lot (closes its position, else buys / sells in turn).
+  { id: 'tkr', strategy: 'one-shot-taker', flag: 'SLOT_TKR', account: 'solo', cycleMs: 1000,
+    budget: { maxLots: 2, lot: 0.0002, ordersPerHour: 20, dailyLossUsd: 5 },
+    settings: { everyMin: 60, lots: 1, limitBps: 10 } },
+  // #3 TWAP: flat -> +4 lots -> flat -> -4 lots, one move an hour, each spread over 30 min in 8 taker slices.
+  { id: 'twp', strategy: 'twap', flag: 'SLOT_TWP', account: 'solo', cycleMs: 1000,
+    budget: { maxLots: 5, lot: 0.0002, ordersPerHour: 40, dailyLossUsd: 5 },
+    settings: { targetLots: 4, everyMin: 60, durationMin: 30, slices: 8, limitBps: 10 } },
   // Test strategy #5, the "bad strategy" drill: breaks every rule on purpose (strategies/bad-strategy.js). DRILL:
   // /replay and tests only (e.g. /replay 2h SLOT_BAD=on SLOT_PFA=on), never in the engine.
   { id: 'bad', strategy: 'bad-strategy', flag: 'SLOT_BAD', account: 'portfolio', drill: true, cycleMs: 100,

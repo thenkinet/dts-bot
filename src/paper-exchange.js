@@ -12,6 +12,9 @@
 //     at our price. Only orders seen uncrossed since they went live (a post-only order would have been refused).
 //   - PR #94, RPI orders (role 'rpi'): only a trade Paradex marks RPI fills them, and only THROUGH our price (last in
 //     line); never a book cross.
+//   - Build step 4, taker orders (IOC with a price limit): it reaches Paradex ackMs after it is sent and fills at the
+//     best opposite price THEN, in full, if that price is within its limit; otherwise nothing fills (IOC). ASSUMED:
+//     the best price has enough size for our 1-4 lots (no depth used) and no other slippage.
 // Unverified assumptions, to be checked against real fills (high-fidelity simulation design).
 
 export class PaperExchange {
@@ -43,6 +46,12 @@ export class PaperExchange {
       out.push({ o, q });
     }
     return out;
+  }
+
+  // Build step 4: a taker order at Paradex at t (when t >= its liveAt): its fill price, or null (IOC: nothing fills).
+  matchTake(k, bid, ask) {
+    if (k.side === 'BUY') return ask > 0 && (!(k.limitPx > 0) || ask <= k.limitPx) ? ask : null;
+    return bid > 0 && (!(k.limitPx > 0) || bid >= k.limitPx) ? bid : null;
   }
 
   // Paradex's best bid / ask at t against our orders: the ones the opposite best price has reached fill in full.
