@@ -117,6 +117,44 @@ await t('bars (PR #65): fair-price candles per timeframe, aligned to UTC+1, open
   await assert.rejects(readBars({ list: st.list, tf: '5m', to: day }), /timeframe/);
 });
 
+await t('PR #153 bars: 100ms and 1s from the 100 ms rows and the 1 s quote rows, short windows, with the unsaved minute', async () => {
+  const { TF_WINDOW, FINE_TF, chartReads, liveForView } = await import('../src/dashboard.js');
+  const st = fakeStorage(), m = Date.UTC(2026, 11, 5, 20, 0);
+  // saved minute m: fair 100, 101 (same 100 ms bar? no: 0 and 100 ms), 99 at 1.0 s; last trade on two rows
+  st.m.set(key('h1s:', m), { cols: SNAPSHOT_COLS, rows: [row(m, 99, 100, 100.5, 100.2), row(m + 100, 99, 101, 100.6), row(m + 1000, 98, 99, 100.4, 99.8)] });
+  st.m.set(key(H1_QUOTE_PREFIX, m), { cols: ['t', 'qBid', 'qAsk', 'position', 'pnl', 'run', 'exit', 'centre', 'entry'], rows: [[m + 50, 98.5, 101.5, 0.0002, 0, 1, 101, 100, 100.3]], fills: [[m + 120, 1, 98.5, 0.0002, 0]] });
+  const live = { minute: m + 60_000, cols: SNAPSHOT_COLS, rows: [row(m + 60_000, 97, 98, 99)], qrows: [], fills: [] };
+  const b = await readBars({ list: st.list, tf: '100ms', from: m, to: m + 61_000, live });
+  assert.equal(b.bar, 100);
+  assert.deepEqual(b.t, [m, m + 100, m + 1000, m + 60_000]);
+  assert.deepEqual([b.o[1], b.h[1], b.l[1], b.c[1]], [100, 101, 100, 101], 'open = the previous bar close');
+  assert.equal(b.c[3], 98, 'the minute not saved yet');
+  assert.equal(b.lc[0], 100.2); assert.equal(b.lo[2], 100.2, 'last trade candle opens at the previous last trade');
+  assert.equal(b.qBid[0], 98.5); assert.equal(b.qBid[1], 98.5, 'the quotes are held between two quote rows');
+  assert.equal(b.qBid[3], null, 'a quote row older than 1.5 s is not shown');
+  assert.equal(b.exit[2], 101); assert.equal(b.xpos[2], 0.0002); assert.equal(b.entry[2], 100.3);
+  assert.equal(b.fills.length, 1);
+  const s1 = await readBars({ list: st.list, tf: '1s', from: m, to: m + 61_000, live });
+  assert.deepEqual(s1.t, [m, m + 1000, m + 60_000]);
+  assert.deepEqual([s1.o[0], s1.h[0], s1.l[0], s1.c[0]], [100, 101, 100, 101]);
+  assert.deepEqual([s1.o[1], s1.c[1]], [101, 99]);
+  // windows: at most 15 min (100ms) and 1 h (1s), even when asked for more; both long enough to be read in the desk
+  assert.equal(TF_WINDOW['100ms'], 15 * 60_000); assert.equal(TF_WINDOW['1s'], 3_600_000);
+  const far = await readBars({ list: st.list, tf: '100ms', from: m - 86_400_000, to: m + 61_000, live });
+  assert.ok(far.from >= m + 61_000 - 15 * 60_000);
+  const { DESK_MIN_SPAN_MS } = await import('../src/desk-read-dash.js');
+  for (const tf of ['100ms', '1s']) {
+    assert.ok(FINE_TF(tf));
+    const now = m + 30 * 60_000, r = chartReads({ tf, from: String(now - TF_WINDOW[tf]), to: String(now) }, now);
+    assert.ok(r.to - r.from > DESK_MIN_SPAN_MS, `${tf}: the page's full read goes to the desk`);
+    assert.ok(r.to - r.from <= TF_WINDOW[tf] + 2 * 60_000, `${tf}: never more than its window`);
+  }
+  assert.ok(!FINE_TF('1m'));
+  // the engine sends the minute's rows only for these views; for 1m and up still one summary row
+  assert.ok(liveForView({ tf: '1s' }, live).rows.length === 1);
+  assert.ok(liveForView({ tf: '1m' }, live).summary && !liveForView({ tf: '1m' }, live).rows);
+});
+
 await t('PR #106 bars, No hanging exit book: a position with no exit order keeps its entry and position; an exit minute still wins', async () => {
   const st = fakeStorage(), day = Date.UTC(2026, 10, 30) - 3_600_000;
   const P = 'h1mn:';
@@ -215,10 +253,10 @@ await t('PR #78 colour-blind rule (Thierry): no green in the palette; buy/up/goo
   for (const [k, [r, , b]] of hexes) if (k === 'buy' || k === 'ok') assert.ok(b > r + 80, `--${k} must be blue`);
   for (const [k, [r, , b]] of hexes) if (k === 'sell' || k === 'bad') assert.ok(r > b + 80, `--${k} must be red`);
   // PR #80: one set of timeframe buttons for every tab (Chart, Monitor, Stats); no separate Monitor or 6 h / 24 h / 7 days buttons
-  assert.match(DASHBOARD_HTML, /data-tf="1m"[\s\S]*data-tf="15m"[\s\S]*data-tf="1h"[\s\S]*data-tf="4h"[\s\S]*data-tf="1D"/);
+  assert.match(DASHBOARD_HTML, /data-tf="100ms"[\s\S]*data-tf="1s"[\s\S]*data-tf="1m"[\s\S]*data-tf="15m"[\s\S]*data-tf="1h"/);
   assert.doesNotMatch(DASHBOARD_HTML, /data-mtf=|data-win=/);
   for (const tab of ['chart', 'mon', 'tune', 'help']) assert.match(DASHBOARD_HTML, new RegExp(`data-tab="${tab}"`));
-  for (const k of ['Max drawdown', 'Fees', 'APR', 'Volume traded']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
+  for (const k of ['Max drawdown', 'Fees', 'Daily profit', 'Volume · daily ×']) assert.ok(DASHBOARD_HTML.includes(`'${k}`), k);
 });
 
 // ---------- PR #66: tuning views ----------
@@ -338,7 +376,9 @@ await t('PR #89 Monitor: the paper orders resting now, live from the push (and t
 });
 
 await t('PR #96 tiles: volume traded and fees out of gross, instead of position and per month', () => {
-  assert.match(DASHBOARD_HTML, /k\('Volume traded'/);
+  assert.match(DASHBOARD_HTML, /k\('Volume · daily ×'/, 'PR #153: with the daily multiplier');
+  assert.match(DASHBOARD_HTML, /k\('Daily profit'/, 'PR #153: instead of APR');
+  assert.doesNotMatch(DASHBOARD_HTML, /k\('APR/);
   assert.match(DASHBOARD_HTML, /' · % of gross'/);
   assert.doesNotMatch(DASHBOARD_HTML, /k\('Per month'/);
   assert.doesNotMatch(DASHBOARD_HTML, /k\('Position'/);
@@ -544,7 +584,7 @@ await t('PR #103: same start, every book cut to when the youngest book started (
 await t('PR #103: the page has the Same start switch (on by default), sends same=1 and shows the start in use', async () => {
   assert.ok(DASHBOARD_HTML.includes('id="same" class="on"'));
   assert.ok(DASHBOARD_HTML.includes('if (state.same) params.same = 1;'));
-  assert.ok(DASHBOARD_HTML.includes('Same start: all books from '));
+  assert.ok(!DASHBOARD_HTML.includes('Same start: all books from '), 'PR #153: the long note is gone; the window line starts at the cut');
   assert.ok(DASHBOARD_HTML.includes("localStorage.setItem('dts.same'"));
 });
 
