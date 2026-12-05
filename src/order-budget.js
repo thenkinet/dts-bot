@@ -25,6 +25,9 @@ export const PROFILE_NOTE = {
   retail: "Retail profile: Paradex's limits, counted by us",
 };
 export const HOUR_MS = 3_600_000;
+// PR #143: Paradex's fees by profile (docs.paradex.trade/trading/trading-fees, read 5 Dec 2026). Pro = paper-oms.js
+// defaults (maker 0.5 bp, taker 4.5 bp at tier Pro 0); Retail = 0 and 0.
+export const RETAIL_FEES = { makerFeeBps: 0, rpiFeeBps: 0, takerFeeBps: 0 };
 
 export class OrderBudget {
   constructor(profile = 'pro') {

@@ -19,7 +19,7 @@
 //   - Watch: every step it checks that no two of its strategies' orders cross; "crossed" should always stay 0.
 // Light on purpose (the engine's tick, 5 Dec): a few additions per strategy step, nothing per market message.
 import { PORTFOLIO } from './slots.js';
-import { OrderBudget, PROFILE_NOTE } from './order-budget.js';
+import { OrderBudget, PROFILE_NOTE, RETAIL_FEES } from './order-budget.js';
 
 const EPS = 1e-9;
 const r8 = (x) => Math.round(x * 1e8) / 1e8;
@@ -35,14 +35,14 @@ export class Portfolio {
     this.orders = new OrderBudget(cfg.profile || 'pro');   // PR #140: per Paradex profile
     this.day = null; this.dayStartPnl = 0; this.stoppedFor = null;
     this.startedAt = null;
-    this.stats = { selfTrade: 0, trimmed: 0, rateHeld: 0, lossStops: 0, crossed: 0, maxOrdersHour: 0, maxAbsPos: 0, peak: 0, maxDrawdown: 0, sharedTrades: 0 };
+    this.stats = { selfTrade: 0, stpExpired: 0, trimmed: 0, rateHeld: 0, lossStops: 0, crossed: 0, maxOrdersHour: 0, maxAbsPos: 0, peak: 0, maxDrawdown: 0, sharedTrades: 0 };
     this.onTrade = this.onTrade.bind(this);
   }
 
   // A runner joins the account (runner.js calls the account's guards when runner.account is set).
   join(runner) {
     this.members.push(runner); runner.account = this; this.exchange ||= runner.oms.exchange;
-    if (this.orders.profile === 'retail' && 'takerFeeBps' in runner.oms) runner.oms.takerFeeBps = 0;   // Paradex: Retail 0% fees
+    if (this.orders.profile === 'retail' && 'takerFeeBps' in runner.oms) Object.assign(runner.oms, RETAIL_FEES);   // Paradex: Retail 0% maker and taker
     return runner;
   }
 
@@ -89,8 +89,20 @@ export class Portfolio {
     const outTakes = [];
     for (const k0 of takes) {
       const k = { ...k0 };
-      if (k.side === 'BUY' && othersAsk < Infinity && !(k.limitPx < othersAsk - EPS)) { k.limitPx = Math.round((othersAsk - 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
-      if (k.side === 'SELL' && othersBid > -Infinity && !(k.limitPx > othersBid + EPS)) { k.limitPx = Math.round((othersBid + 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      if (k.stp === 'expire-maker') {
+        // Step 5, like Paradex's self-trade prevention "expire maker" (whether our account has it: UNVERIFIED): our
+        // other strategies' resting orders that this take would reach are cancelled first (11 ms, before the take
+        // arrives at 14 ms), so it trades with the market, never with us.
+        k.expire = [];
+        for (const r of this.members) {
+          if (r === runner) continue;
+          for (const o of r.oms.resting()) {
+            if ((k.side === 'BUY' && o.side === 'SELL' && o.price <= k.limitPx + EPS) || (k.side === 'SELL' && o.side === 'BUY' && o.price >= k.limitPx - EPS)) k.expire.push({ oms: r.oms, id: o.id });
+          }
+        }
+        if (k.expire.length) { s.stpExpired = (s.stpExpired || 0) + k.expire.length; runner.stats.stpExpired = (runner.stats.stpExpired || 0) + k.expire.length; }
+      } else if (k.side === 'BUY' && othersAsk < Infinity && !(k.limitPx < othersAsk - EPS)) { k.limitPx = Math.round((othersAsk - 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
+      else if (k.side === 'SELL' && othersBid > -Infinity && !(k.limitPx > othersBid + EPS)) { k.limitPx = Math.round((othersBid + 0.1) * 10) / 10; s.selfTrade++; runner.stats.selfTrade = (runner.stats.selfTrade || 0) + 1; }
       if (k.size <= room[k.side] + EPS) { room[k.side] -= k.size; outTakes.push(k); } else { s.trimmed++; runner.stats.accountTrimmed = (runner.stats.accountTrimmed || 0) + 1; }
     }
     const out = [];
@@ -166,7 +178,7 @@ export function describePortfolio(st) {
     `  Limits for all of them together: max ${b.maxLots} lots of ${b.lot} BTC, stops after -$${b.dailyLossUsd} in a UTC day; new orders (${PROFILE_NOTE[st.profile] || st.profile}): ${st.orderLimits.map((w) => `${w.max.toLocaleString('en-US')} ${w.label}`).join(', ')}`,
     `  Now: position ${n(st.position, 4)} BTC (largest ${n(s.maxAbsPos, 4)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD, ${st.ordersLastHour} new orders in the last hour (most ${s.maxOrdersHour})${st.stoppedToday ? ', STOPPED for today (daily loss)' : ''}`,
     `  Account said no: ${s.trimmed} orders past the account's position limit, ${s.rateHeld} steps held by its order limits${st.orderLimits.some((w) => w.held) ? ` (${st.orderLimits.filter((w) => w.held).map((w) => `${w.label} ${w.held}`).join(', ')})` : ''}, ${s.selfTrade} orders that would have traded with another of our strategies, ${s.lossStops} daily-loss stops`,
-    `  Trades that filled two of our strategies at once: ${s.sharedTrades}. Our strategies' orders seen crossing each other: ${s.crossed} (must stay 0).`,
+    `  Our orders expired so another of our strategies' taker order would not trade with them: ${s.stpExpired || 0}. Trades that filled two of our strategies at once: ${s.sharedTrades}. Our strategies' orders seen crossing each other: ${s.crossed} (must stay 0).`,
   ].join('\n');
 }
 

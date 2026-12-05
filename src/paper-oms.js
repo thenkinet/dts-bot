@@ -17,7 +17,9 @@ export class PaperOms {
   // how: 0 = cancelled (re-quote or exit dropped), 1 = fully filled, 2 = fast cancel, 3 = pulled (gate closed).
   // idPrefix (PR #130): a strategy slot's name, so its order ids say whose they are ("fsq-p12"); none for the books.
   // exchange (PR #134): who decides fills (paper-exchange.js); by default one with the measured delays ackMs / cancelMs.
-  // takerFeeBps (build step 4): the fee of a taker order (Paradex Pro taker fee 4.5 bp base, per its fee docs read 30 Nov; 1.75 bp only with discounts; Retail 0).
+  // Fees (PR #143, Paradex's fee page docs.paradex.trade/trading/trading-fees, read 5 Dec 2026, as Thierry asked): Pro
+  // maker 0.5 bp flat; Pro taker 4.5 bp (tier Pro 0, under 1M USD of 14-day volume; tiers down to 3.5 bp, discounts
+  // never below 1.75 bp); Retail 0 maker and 0 taker (order-budget.js RETAIL_FEES). Our account's own rate: unverified.
   constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, takerFeeBps = 4.5, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
     Object.assign(this, { makerFeeBps, rpiFeeBps, takerFeeBps, onFill, onDone, now, idPrefix });
     this.takes = [];           // build step 4: taker orders sent, not at Paradex yet ({ id, side, size, limitPx, sentAt, liveAt, taker: true })
@@ -73,7 +75,8 @@ export class PaperOms {
     return id;
   }
 
-  // why: null (re-quote), 'fast' (fast cancel), 'flow' (flow alarm, PR #67) or 'pull' (gate closed): only recorded, it changes nothing.
+  // why: null (re-quote), 'fast' (fast cancel), 'flow' (flow alarm, PR #67), 'pull' (gate closed) or 'stp' (step 5: expired
+  // so another of our strategies' taker order does not trade with it): only recorded, it changes nothing.
   cancel(id, t = this.now(), why = null) {
     const o = this.orders.get(id);
     if (!o || o.cancelAt != null) return false;
@@ -93,7 +96,7 @@ export class PaperOms {
   // Drop the cancelled ones whose cancel has landed.
   sweep(t = this.now()) {
     for (const [id, o] of this.orders) {
-      if (o.cancelAt != null && t >= o.cancelAt) { this.orders.delete(id); this.done(o, o.cancelAt, o.why === 'fast' || o.why === 'flow' ? 2 : o.why === 'pull' ? 3 : 0); }
+      if (o.cancelAt != null && t >= o.cancelAt) { this.orders.delete(id); this.done(o, o.cancelAt, o.why === 'fast' || o.why === 'flow' ? 2 : o.why === 'pull' ? 3 : o.why === 'stp' ? 5 : 0); }
     }
   }
 

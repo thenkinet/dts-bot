@@ -3,7 +3,7 @@
 // What it does: it moves its position step by step, the way an execution desk works a big order. In a cycle of 4
 // periods of `everyMin` minutes it goes flat -> +targetLots -> flat -> -targetLots -> flat; within each period the
 // move is spread evenly over `durationMin` minutes in `slices` taker orders (twap.js), each with a price limit
-// `limitBps` from fair. A slice that misses (price beyond the limit) is caught up by the next one (one try per slice,
+// `limitBps` beyond Paradex's best price when sent. A slice that misses (price beyond the limit) is caught up by the next one (one try per slice,
 // so a market past the limit does not burn the hourly order budget). It never rests an
 // order. It tests the "position I want" helper that universal execution will later use to steer towards q*.
 import { twapWanted, twapSlice, catchUp } from '../twap.js';

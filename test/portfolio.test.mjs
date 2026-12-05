@@ -31,7 +31,7 @@ function setup(members, cfg = PORTFOLIO) {
 }
 const book = (r) => r.oms.resting().map((o) => `${o.side} ${o.price} ${o.size}`).sort();
 
-t('slot table: pfa + pfb in the portfolio account (6 + 4 of its 10 lots); the drill never runs in the engine', () => {
+t('slot table: pfa + pfb (market making 6 lots) and trd (trend 4 lots) share the account\'s 10; the drill never runs in the engine', () => {
   assert.equal(PORTFOLIO.budget.maxLots * PORTFOLIO.budget.lot, 0.002);   // = MAX_POSITION
   assert.equal(PORTFOLIO.profile, 'pro');   // PR #140: Pro = our own cap (Paradex's 500/h is Retail only)
   assert.equal(byId('pfa').account, 'portfolio'); assert.equal(byId('pfb').account, 'portfolio');
@@ -40,7 +40,9 @@ t('slot table: pfa + pfb in the portfolio account (6 + 4 of its 10 lots); the dr
   assert.ok(members.reduce((x, s) => x + s.budget.maxLots, 0) <= PORTFOLIO.budget.maxLots);
   assert.ok(members.reduce((x, s) => x + s.budget.ordersPerHour, 0) <= ORDER_LIMITS.pro.find((w) => w.label === 'an hour').max);
   assert.ok(members.reduce((x, s) => x + s.budget.dailyLossUsd, 0) <= PORTFOLIO.budget.dailyLossUsd);
-  assert.equal(byId('pfa').budget.maxLots + byId('pfb').budget.maxLots, PORTFOLIO.budget.maxLots);
+  assert.equal(byId('pfa').budget.maxLots + byId('pfb').budget.maxLots, 6);
+  assert.equal(byId('trd').budget.maxLots, 4);
+  assert.equal(members.reduce((x, s) => x + s.budget.maxLots, 0), PORTFOLIO.budget.maxLots);
   const env = { SLOT_FSQ: 'on', SLOT_PFA: 'on', SLOT_PFB: 'on', SLOT_BAD: 'on' };
   assert.deepEqual(runningSlots(env).map((s) => s.id), ['fsq', 'pfa', 'pfb']);
   assert.deepEqual(runningSlots(env, { drills: true }).map((s) => s.id), ['fsq', 'pfa', 'pfb', 'bad']);
