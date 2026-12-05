@@ -46,6 +46,17 @@ export function hourOfIndex(key) {
   return m ? Date.parse(`${m[1]}T${m[2] || '00'}:00:00Z`) : null;
 }
 
+// PR #127: a gzip file written piece by piece: produce(write) calls write(text) as often as it likes; only the
+// compressed bytes stay in memory, never the whole text (a busy hour of Binance trades is ~30 MB of text).
+export async function gzipPieces(produce) {
+  const cs = new CompressionStream('gzip');
+  const out = new Response(cs.readable).arrayBuffer();
+  const w = cs.writable.getWriter(), enc = new TextEncoder();
+  const extra = await produce((text) => (text ? w.write(enc.encode(text)) : null));
+  await w.close();
+  return { bytes: new Uint8Array(await out), extra };
+}
+
 export async function gzip(text) {
   const cs = new CompressionStream('gzip');
   const out = new Response(cs.readable).arrayBuffer();
@@ -105,6 +116,16 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
   const files = {}, missing = [];
   for (const [name, d0] of Object.entries(out)) {
     let d = d0;
+    if (typeof d0.stream === 'function') {   // PR #127: written piece by piece (d0.stream(write) -> { lines, minutes })
+      const key = filePath({ venue: d0.venue, market: d0.market || market, dataset: d0.dataset, hour, step });
+      const { bytes, extra } = await gzipPieces(async (write) => { await write(`${d0.cols.join(',')}\n`); return d0.stream(write); });
+      const lines = extra?.lines ?? 0;
+      d0.count = lines;
+      if (!lines) continue;   // nothing that hour: no file, as for an empty dataset
+      await bucket.put(key, bytes, { httpMetadata: { contentType: 'application/gzip' }, customMetadata: { lines: String(lines), minutes: String(extra?.minutes ?? '') } });
+      files[name] = { key, venue: d0.venue, lines, minutes: extra?.minutes ?? null, bytes: bytes.length };
+      continue;
+    }
     if (typeof d0.load === 'function') {   // a lazy file (downloaded only now, one at a time)
       const got = await d0.load();
       if (!got) { missing.push(name); continue; }
@@ -134,6 +155,14 @@ export async function archiveHour({ bucket, source, market, hour, env, readRange
     customMetadata: rec.rowsPct != null ? { rowsPct: String(rec.rowsPct) } : {},   // so /archive counts gaps from one listing
   });
   return rec;
+}
+
+// PR #127: when the previous run was stopped inside a source (Cloudflare ends a run that passes its limits, with no
+// message), that source goes last this time, so it cannot hold up every other source run after run.
+export function orderAfterStop(sources, last) {
+  const stuck = last && last.done === false && last.current;
+  if (!stuck || !sources.some((x) => x.id === stuck)) return { sources, stuck: null };
+  return { sources: [...sources.filter((x) => x.id !== stuck), ...sources.filter((x) => x.id === stuck)], stuck };
 }
 
 // The bucket a source writes to (its binding name, default ARCHIVE).
@@ -211,7 +240,7 @@ export async function archiveStatus({ sources, env, now = Date.now() }) {
     const errs = (last.report || []).filter((r) => r.error);
     // PR #126: a run writes its progress before each source; one that never finished says where it stopped.
     if (last.done === false) {
-      lines.push(`Last run started ${ago(last.startedAt ?? last.at)} min ago and has not finished: ${ago(last.at) > 15 ? 'it was stopped' : 'still running'} during ${last.current || '?'}.`);
+      lines.push(`Last run: stopped in ${last.current || '?'} (started ${ago(last.startedAt ?? last.at)} min ago, not finished).`);
     } else lines.push(`Last run ${ago(last.at)} min ago${errs.length ? '' : ', no errors'}.`);
     for (const r of errs) lines.push(`  ${r.source} failed: ${r.error}`);
   }
