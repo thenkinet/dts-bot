@@ -117,31 +117,76 @@ await t('PR #125: job() runs /export in the desk over its own copy, one at a tim
   await assert.rejects(() => r.job({ kind: 'file', from: m0 - 60_000, to: m0 + 60_000 }), /already running/);
   await a;
 });
-await t('PR #128: live hub: frames go to every page of the book, at most 4 per book, quiet engine = sockets closed so pages reconnect', async () => {
+await t('PR #128/#131: live hub: frames go to every page of the book, at most 4 per book, quiet engine = sockets closed so pages reconnect', async () => {
   const { LiveHub, MAX_PER_BOOK, STALE_MS } = await import('../src/live-hub.js');
-  let t0 = 1000, timer = null;
-  const hub = new LiveHub({ now: () => t0, every: (f) => { timer = f; return 7; }, stopEvery: () => { timer = null; } });
+  let t0 = 1000;
+  const hub = new LiveHub({ now: () => t0 });
   const sock = () => ({ got: [], closed: null, send(m) { this.got.push(m); }, close(c) { this.closed = c; }, addEventListener() {} });
   const a = sock(), b = sock(), c = sock();
   hub.add('pro', a); hub.add('pro', b); hub.add('rpi', c);
   assert.equal(hub.frame('pro', 'x'), 2);
   assert.deepEqual(a.got, ['x']); assert.deepEqual(c.got, []);
   assert.equal(hub.frame('nohang', 'y'), 0, 'nobody watches that book');
-  const many = Array.from({ length: MAX_PER_BOOK + 1 }, sock);
-  for (const s of many) hub.add('rpi', s);
+  const many = Array.from({ length: MAX_PER_BOOK + 1 }, () => { t0 += 1; return sock(); });
+  for (const s of many) { t0 += 1; hub.add('rpi', s); }
   assert.equal(hub.count('rpi'), MAX_PER_BOOK);
   assert.equal(c.closed, 1013, 'the oldest page made room');
   t0 += STALE_MS + 1; hub.frame('pro', 'z');
-  timer();
+  assert.equal(hub.check(), 2, 'two pages still watch');
   assert.equal(hub.count('rpi'), 0, 'no frame for the rpi book for 6 s: closed');
   assert.equal(many[1].closed, 1012);
   assert.equal(hub.count('pro'), 2, 'pro got a frame just now: kept');
   hub.drop('pro', a); hub.drop('pro', b);
-  assert.equal(timer, null, 'no page left: the check stops');
+  assert.equal(hub.check(), 0, 'no page left');
   const { r } = make();
   assert.equal((await r.fetch(new Request('https://desk/h1s:'))).status, 404);
   assert.equal((await r.fetch(new Request('https://desk/live'))).status, 426);
   assert.equal(await r.frame('pro', 'x'), 0);
+});
+await t('PR #131: hibernation: Cloudflare holds the sockets, the object forgets everything between frames and still works', async () => {
+  const { LiveHub, hibernationSockets, STALE_MS, CHECK_MS } = await import('../src/live-hub.js');
+  // A fake of Cloudflare's hibernation API: the runtime's list of sockets survives the object's memory.
+  const held = [];
+  const ctx = {
+    acceptWebSocket(ws, tags) { ws.tags = tags; held.push(ws); },
+    getWebSockets(tag) { return held.filter((w) => !w.gone && (tag == null || w.tags.includes(tag))); },
+  };
+  const sock = () => ({ got: [], att: null, send(m) { this.got.push(m); }, close(c) { this.closed = c; this.gone = true; }, serializeAttachment(v) { this.att = structuredClone(v); }, deserializeAttachment() { return this.att; } });
+  let t0 = 5000;
+  const a = sock();
+  new LiveHub({ now: () => t0, sockets: hibernationSockets(ctx) }).add('pro', a);
+  assert.deepEqual(a.att, { book: 'pro', at: 5000 });
+  // The object slept: a new hub (empty memory) still reaches the page.
+  const woke = new LiveHub({ now: () => t0, sockets: hibernationSockets(ctx) });
+  assert.equal(woke.frame('pro', 'x'), 1);
+  assert.deepEqual(a.got, ['x']);
+  // Slept again, no frame since: the socket's connect time counts, so a quiet engine still closes it.
+  const again = new LiveHub({ now: () => t0 + STALE_MS + 1, sockets: hibernationSockets(ctx) });
+  assert.equal(again.check(), 0);
+  assert.equal(a.closed, 1012);
+  // The Recorder: a page connects, the alarm comes within CHECK_MS, no interval timer anywhere.
+  const st = fakeStorage();
+  const r = new Recorder({ storage: st, acceptWebSocket: ctx.acceptWebSocket, getWebSockets: ctx.getWebSockets }, {});
+  const before = Date.now();
+  const hadPair = globalThis.WebSocketPair;
+  globalThis.WebSocketPair = function () { this[0] = sock(); this[1] = sock(); };
+  // Node refuses a 101 Response; Cloudflare does not. What matters is what happened before it.
+  await r.fetch(new Request('https://desk/live?book=rpi', { headers: { upgrade: 'websocket' } })).catch((e) => assert.match(String(e), /status/));
+  globalThis.WebSocketPair = hadPair;
+  assert.equal(ctx.getWebSockets('rpi').length, 1, 'the page socket is held by Cloudflare');
+  const at = await st.getAlarm();
+  assert.ok(at >= before + CHECK_MS - 5 && at <= Date.now() + CHECK_MS, 'check alarm set');
+  // The alarm: clean-up time kept, next check soon while pages watch, back to 10 min when none.
+  held.length = 0;
+  const b = sock(); r.hub().add('pro', b);
+  await r.alarm();
+  const cleanAt = await st.get('meta:cleanAt');
+  assert.ok(cleanAt > Date.now() + 60_000, 'clean-up done, next one in 10 min');
+  assert.ok((await st.getAlarm()) <= Date.now() + CHECK_MS, 'a page watches: next check in 5 s');
+  b.gone = true;
+  await r.alarm();
+  assert.equal(await st.getAlarm(), cleanAt, 'nobody watches: only the clean-up');
+  assert.equal(await st.get('meta:cleanAt'), cleanAt, 'the clean-up did not run again early');
 });
 await t('desk Worker /health says which code runs; nothing else is served', async () => {
   const h = await (await desk.fetch(new Request('https://desk/health'))).json();
