@@ -7,38 +7,31 @@ import { warmPedersen } from './paradex-sign.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
-import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport, latencyReport, moduleReport } from './market-watch.js';
-import { BusyGauge, describeBusy } from './busy.js';
-import { DeskLink, describeDesk } from './desk-link.js';
-import { HubViewer } from './hub-viewer.js';
-import { DepthSizer, describeDepthSize } from './depth-size.js';
-import { Observer, h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
-import { describeFeed, placeLabel } from './reports/feed.js';
-import { egressProbe } from './egress-probe.js';
-import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
-import { Maker, marketFromFeed, attachMaker, describeMaker, describeBooks } from './maker.js';
+import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport } from './market-watch.js';
+import { BusyGauge } from './busy.js';
+import { DeskLink } from './desk-link.js';
+import { DepthSizer } from './depth-size.js';
+import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
+import { placeLabel } from './reports/feed.js';
+import { Maker, marketFromFeed, attachMaker } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { runningBooks } from './books.js';
 import { PaperOms } from './paper-oms.js';
 import { runningSlots, STRATEGIES } from './slots.js';
 import { Portfolio } from './portfolio.js';
-import { StrategyRunner, attachRunner, describeStrategies } from './runner.js';
-import { runDataJob, minuteReader, jobSettings, deskCovers, JOB_PREFIXES } from './data-run.js';
-import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
-import { LivePush } from './live-push.js';
-import { chartData, liveForView, livePanel, backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, BOOK_LABEL, parseBook, bookStarts, sameStart } from './dashboard.js';
-import { DTS_PREFIXES } from './archive/source-dts.js';
-import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
-import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
-import { appStore, controlCall, engineId, esc, looksSet, paradex, placeProbe, retailParadex, versionInfo, timed } from './common.js';
-import { binanceFromHere, probeFromHere, whereAmI } from './probes.js';
-import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
+import { StrategyRunner, attachRunner } from './runner.js';
+import { deskCovers, JOB_PREFIXES } from './data-run.js';
+import { backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, bookStarts, sameStart } from './dashboard.js';
+import { controlCall, engineId, looksSet, paradex, retailParadex, timed } from './common.js';
+import { whereAmI } from './probes.js';
+import { alert, telegram } from './telegram.js';
 import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, fanOutHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
-import { LOGS, LOG_PREFIX, captureConsole, describeLogs } from './logbook.js';
+import { LOG_PREFIX, captureConsole } from './logbook.js';
 import { VERSION } from './version.js';
 import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
 import { Indicators, IND_KEY } from './indicators.js';
+import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
 // in the alarm handler (alarms never overlap). Latest signal wins: older queued signals are
@@ -118,7 +111,7 @@ export class Engine extends DurableObject {
     // PR #117: the "engine busy" gauge (busy.js), read-only: how long a message waits while the engine does
     // something else (dashboard, export, archive). Shown in /feed; one log line a minute.
     this._busy ||= new BusyGauge({ onMinute: (r) => console.log(JSON.stringify({ event: 'engine.busy', ...r })) }).start();
-    const st = this.ctx.storage, env = this.env;
+    const env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
     this._h1 = new Observer(cfg, {
       // Binance perp through the dts-probe relay (a private service binding), when it is set up.
@@ -135,30 +128,7 @@ export class Engine extends DurableObject {
       },
       // Our own orders and fills need the login token; without keys, public data only.
       getJwt: loggedIn ? async () => { await this.px().ensureLogin(); return this.px().jwt; } : null,
-      save: async (entries) => {
-        await st.put(entries);
-        // PR #123: the same minute also goes to the desk Worker's Recorder, in the background (desk-link.js).
-        this.deskLink()?.send(entries);
-        for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX]) {
-          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
-          if (old.length) await st.delete(old);
-        }
-        // PR #122: the exchange-style records (one prefix per account) and the technical log, kept like the rows.
-        for (const prefix of [...LEDGER_NAMES.map(ledgerPrefix), LOG_PREFIX]) {
-          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
-          if (old.length) await st.delete(old);
-        }
-        // PR #116: Binance trades are kept a shorter time (H1_BINANCE_TRADES_KEEP_HOURS); the archive has them by then.
-        for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX]) {
-          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
-          if (old.length) await st.delete(old);
-        }
-        // PR #124: the order book rows are kept H1_DEPTH_KEEP_HOURS (48 h); the archive has them by then.
-        for (const prefix of [H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX]) {
-          const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.depthKeepMs), limit: 128 })).keys()];
-          if (old.length) await st.delete(old);
-        }
-      },
+      save: (entries) => this.saveMinute(entries, cfg),   // PR #149: moved to saveMinute(), unchanged
     }).start();
     // PR #122: our real account's exchange-style records (orders and fills from Paradex's private channels).
     if (loggedIn) this._h1.ledger('paradex');
@@ -166,6 +136,41 @@ export class Engine extends DurableObject {
     // size in memory, saves nothing; stops by itself after 3 h. Shown by /depthsize.
     this._depth ||= new DepthSizer();
     this._h1.feed.depthSize = this._depth;
+    this.startBooks();   // PR #149: the paper books and the market spec (moved, unchanged)
+    this.startSlots();   // PR #149: the strategy slots and the shared indicators (moved, unchanged)
+    return this._h1;
+  }
+
+  // PR #149 (engine.js tidy-up): one saved minute (the Observer's save), then the old keys past their keep time.
+  async saveMinute(entries, cfg) {
+    const st = this.ctx.storage;
+    await st.put(entries);
+    // PR #123: the same minute also goes to the desk Worker's Recorder, in the background (desk-link.js).
+    this.deskLink()?.send(entries);
+    for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX]) {
+      const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
+      if (old.length) await st.delete(old);
+    }
+    // PR #122: the exchange-style records (one prefix per account) and the technical log, kept like the rows.
+    for (const prefix of [...LEDGER_NAMES.map(ledgerPrefix), LOG_PREFIX]) {
+      const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
+      if (old.length) await st.delete(old);
+    }
+    // PR #116: Binance trades are kept a shorter time (H1_BINANCE_TRADES_KEEP_HOURS); the archive has them by then.
+    for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX]) {
+      const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
+      if (old.length) await st.delete(old);
+    }
+    // PR #124: the order book rows are kept H1_DEPTH_KEEP_HOURS (48 h); the archive has them by then.
+    for (const prefix of [H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX]) {
+      const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.depthKeepMs), limit: 128 })).keys()];
+      if (old.length) await st.delete(old);
+    }
+  }
+
+  // PR #149 (engine.js tidy-up): the paper books, moved out of ensureFeed() unchanged.
+  startBooks() {
+    const env = this.env;
     // Step 2 (PR #60), SHADOW ONLY: the quoting loop on paper orders (paper-oms.js has no network and no
     // keys). It is never given a Paradex client, so it cannot place, change or cancel a real order.
     // PR #118: the paper books come from one table (books.js): Pro only, Pro + RPI, No hanging exit, Pro + RPI no
@@ -188,6 +193,11 @@ export class Engine extends DurableObject {
         spec.listeners.add((sp) => { maker.cfg.tick = sp.tick; });
       }
     }
+  }
+
+  // PR #149 (engine.js tidy-up): the strategy slots and their shared indicators, moved out of ensureFeed() unchanged.
+  startSlots() {
+    const env = this.env;
     // PR #130: the strategy slots of the portfolio design (slots.js), PAPER ONLY: each its own paper order book (no
     // network, no keys) and its own exchange-style records (h1r:<slot>:). Same market view and paper fill rules as the books.
     // Build step 3: the slots marked account 'portfolio' share one paper account (portfolio.js: shared trades, account
@@ -214,12 +224,11 @@ export class Engine extends DurableObject {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
       const pf = s.account === 'portfolio' ? this._portfolio : null;
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec, ind: this._ind });
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec: this._spec, ind: this._ind });
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
     }
-    return this._h1;
   }
 
   // PR #147: read Paradex's market settings (GET /v1/markets, public: no key, no account) into the engine's spec.
@@ -290,349 +299,18 @@ export class Engine extends DurableObject {
   }
   makerFor(book) { return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null; }
 
+  // PR #149: every route is a function in engine-routes.js (moved there word for word); fetch() only finds it.
   async fetch(request) {
     const url = new URL(request.url);
     const st = this.ctx.storage;
-    // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
-    // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
-    if (url.pathname === '/placeprobe') return Response.json(await placeProbe(this.ctx.storage, this.env));
-    // /egress (read-only): which country we are seen from, by the normal path and the Gateway path
-    // (EGRESS binding), and which perp prices answer. Public data only; it does not start the minute loop.
-    if (url.pathname === '/egress') return Response.json(await egressProbe(this.env));
+    // /placeprobe and /egress (read-only) answer without starting the minute loop.
+    const early = routeFor(EARLY_ROUTES, url.pathname, request.method);
+    if (early) return early(this, url, request);
     // Any contact starts the minute loop (reconcile, disaster stop, samples) if it is not running:
     // a new engine starts it at its first /status or /spread, not only at its first signal.
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + 1000);
-    if (url.pathname === '/signal') {
-      const sig = await request.json();
-      if (await st.get(`seen:${sig.id}`)) return Response.json({ duplicate: true, id: sig.id });
-      const queue = (await st.get('queue')) || [];
-      queue.push({ ...sig, receivedAt: Date.now() });
-      await st.put({ [`seen:${sig.id}`]: Date.now(), queue });   // one atomic write
-      await st.setAlarm(Date.now());
-      return Response.json({ queued: true, id: sig.id }, { status: 202 });
-    }
-    if (url.pathname === '/tick') {
-      const k = await request.json();
-      const engineAt = Date.now();
-      const dry = await this.dryRun().catch((e) => ({ stopped: String(e.message || e).slice(0, 120) }));   // the order path, timed
-      const pd = await takeSample(this.px(), this.env.MARKET, { binance: false }).then((x) => x.pd).catch(() => null);
-      // H1: the live fair price (VAMP) and Binance spot at the same moment, next to the tool's Binance close.
-      const h1 = this._h1 ? { fair: this._h1.feed.fair()?.fair ?? null, spot: this._h1.feed.binanceUsd() } : undefined;
-      const rec = { t: k.edgeAt, src: k.src, price: k.price, pd, dry, from: k.from, delays: tickDelays({ ...k, engineAt }), h1 };
-      await st.put(`${TICK_PREFIX}${String(k.edgeAt).padStart(15, '0')}`, rec);
-      const stale = [...(await st.list({ prefix: TICK_PREFIX, end: `${TICK_PREFIX}${String(Date.now() - KEEP_MS).padStart(15, '0')}` })).keys()];
-      for (let i = 0; i < stale.length; i += 128) await st.delete(stale.slice(i, i + 128));
-      return Response.json({ recorded: true });
-    }
-    // Saved H1 rows as CSV, for offline analysis: ?hours=1 (at most 2 per call), ?to=<ms> to page back,
-    // ?trades=1 for the trades instead of the 100 ms rows. Read-only.
-    if (url.pathname === '/h1/export') {
-      const hours = Math.min(2, Math.max(0.01, Number(url.searchParams.get('hours') || 1)));
-      const to = Number(url.searchParams.get('to')) || Date.now();
-      const prefix = url.searchParams.get('trades') ? H1_TRADE_PREFIX : H1_SNAP_PREFIX;
-      const got = await st.list({ prefix, start: h1Key(prefix, to - hours * 3_600_000), end: h1Key(prefix, to + 1) });
-      const minutes = [...got.values()];
-      const csv = prefix === H1_TRADE_PREFIX ? tradesCsv(minutes) : snapshotsCsv(minutes);
-      return new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'x-minutes': String(minutes.length) } });
-    }
-    // PR #114: the long-term archive's read call (archive/archive.js, run by the Worker's cron). Read-only: the saved
-    // minutes of one prefix in [from, to), at most one hour per call. No compressing or uploading happens here.
-    if (url.pathname === '/archive/read') {
-      const prefix = url.searchParams.get('prefix');
-      const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
-      if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix) && !PARADEX_BOOK_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
-      if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
-      const got = await st.list({ prefix, start: h1Key(prefix, from), end: h1Key(prefix, to) });
-      return Response.json([...got.entries()]);
-    }
-    // The latency test with real orders (latency-test.js). Started ONLY by Thierry's Telegram command
-    // "/latencytest go"; never by Claude. It runs in the background and posts its result to Telegram.
-    if (url.pathname === '/latencytest' && request.method === 'POST') {
-      const env = this.env;
-      if (env.LATENCY_TEST !== 'on') return Response.json({ refused: 'LATENCY_TEST is not "on" in wrangler.toml' });
-      if (!looksSet(env.PARADEX_ACCOUNT) || !looksSet(env.PARADEX_PRIVATE_KEY)) return Response.json({ refused: 'no Paradex keys' });
-      if (this._latencyTest) return Response.json({ refused: 'a latency test is already running' });
-      const down = this.paradexBlocking();
-      if (down) return Response.json({ refused: `${down} (Paradex release): try again once it is ok` });
-      // The test runs whether or not the bot is paused: the pause keeps blocking signals and every other
-      // order; only these minimum-size, post-only, far-from-market test orders go through. Any halt request
-      // (/killall, the daily-loss stop) sent after it starts stops it before its next order.
-      const ctl = await controlCall(env, '');
-      const haltSeenAt = ctl.lastHaltAt || 0, paused = Boolean(ctl.halted);
-      if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
-      const { cycles, retail } = await request.json().catch(() => ({}));
-      const h = this.ensureFeed();
-      // PR #68, Retail mode: a separate client logged in with an interactive (Retail) token, on the Retail
-      // subaccount when its keys are set (PARADEX_RETAIL_ACCOUNT, PARADEX_RETAIL_PRIVATE_KEY), else on the
-      // main account. Our orders feed follows the main account only: on a subaccount, orders are read back.
-      const sub = Boolean(retail) && looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY);
-      const feedSees = !sub && h?.status().sockets?.[0]?.private;
-      const listen = feedSees ? (fn) => h.feed.listenOrders(fn) : null;
-      const px = retail ? this.pxRetail(sub) : this.px();
-      const retailOpts = retail ? { retail: true, ioc: true, spacingMs: 500, gapMs: 3000, pollMs: 20, account: sub ? 'Retail subaccount' : 'main account' } : {};
-      this._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, ...retailOpts,
-        stop: async () => {
-          const c = await controlCall(env, '');
-          if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
-          if (!paused && c.halted) return 'the bot was halted';
-          return null;
-        } })
-        .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return telegram(env, `<pre>${esc(describeLatencyTest(r))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'); })
-        .catch((e) => alert(env, 'warning', `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
-        .finally(() => { this._latencyTest = null; });
-      this.ctx.waitUntil(this._latencyTest);
-      return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
-    }
-    // PR #122: the Worker hands over its own log lines (commands, alerts, app) at the end of each request.
-    if (url.pathname === '/log' && request.method === 'POST') {
-      const body = await request.json().catch(() => null);
-      LOGS.addRows(Array.isArray(body?.rows) ? body.rows.slice(0, 2000) : []);
-      return Response.json({ ok: true });
-    }
-    // PR #122, read-only: the /logs answer (last hour of the technical log: counts, latest warnings and errors).
-    if (url.pathname === '/logs') {
-      const hours = Math.min(24, Math.max(1, Number(url.searchParams.get('hours')) || 1));
-      const from = Date.now() - hours * 3_600_000;
-      const saved = [...(await st.list({ prefix: LOG_PREFIX, start: h1Key(LOG_PREFIX, from - (from % 60_000)) })).values()].flatMap((v) => v?.rows || []);
-      const rows = [...saved, ...LOGS.lines].filter((r) => r[0] >= from);
-      return new Response(describeLogs(rows, { hours }));
-    }
-    // PR #122, read-only: Paradex's own history of our account (fills, orders) for one window of at most one hour,
-    // for the archive (archive/source-paradex-account.js). GET calls only, with the login token.
-    if (url.pathname === '/archive/account') {
-      const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
-      if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
-      if (!looksSet(this.env.PARADEX_ACCOUNT) || !looksSet(this.env.PARADEX_PRIVATE_KEY)) return Response.json({ error: 'no Paradex keys' }, { status: 400 });
-      const px = this.px(), m = encodeURIComponent(this.env.MARKET);
-      const pages = async (path) => {
-        const out = [];
-        let cursor = null;
-        for (let i = 0; i < 50; i++) {
-          const j = await px.priv('GET', `${path}?market=${m}&start_at=${from}&end_at=${to - 1}&page_size=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
-          for (const x of j?.results || []) out.push(x);
-          cursor = j?.next || null;
-          if (!cursor || !(j?.results || []).length) break;
-        }
-        return out;
-      };
-      try {
-        return Response.json({ fills: await pages('/fills'), orders: await pages('/orders-history') });
-      } catch (e) {
-        return Response.json({ error: String(e?.message || e).slice(0, 200) }, { status: 502 });
-      }
-    }
-    if (url.pathname === '/depthsize') {
-      // PR #119, read-only: the depth size test (counts in memory only).
-      this.ensureFeed();
-      const m = this._depth ? await this._depth.measure() : null;
-      if (url.searchParams.get('json')) return Response.json(m);
-      return new Response(describeDepthSize(m), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    }
-    if (url.pathname === '/feed') {
-      const h = this.ensureFeed();
-      if (!h) return new Response(describeFeed(null), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-      const lags = h.leadLag();
-      if (url.searchParams.get('json')) {
-        const drop = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'curve').map(([k, x]) => [k, drop(x)])) : v);
-        const slim = drop(lags);
-        return Response.json({ ...h.status(), leadLag: slim, busy: this._busy?.status() ?? null, desk: this.deskLink()?.status() ?? null });
-      }
-      // Both books over REST at the same moment, to check the live binary feed against.
-      const cfg = h1Config(this.env);
-      const base = BASES[cfg.env] || BASES.prod;
-      // The REST check, 5 round trips to Paradex with its clock vs ours, and 5 reads of the pause flag
-      // (the Control object, read before every new order), for the latency budget.
-      let ctrl = null;
-      // PR #137: each check has a time limit, so /feed always answers (a slow part shows as missing).
-      const [rest] = await Promise.all([
-        timed(restBooks({ base, market: cfg.market, depthUsd: cfg.depthUsd }), 5000, 'paradex books').catch(() => null),
-        timed(this.controlPing(), 5000, 'pause flag').then((c) => { ctrl = c; }).catch(() => null),
-      ]);
-      // The Paradex pings run alone, after the rest: nothing else in flight, so each timing is cleaner
-      // (a Worker's clock only moves when a request finishes).
-      const ping = await timed(pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }), 5000, 'paradex pings').catch(() => null);
-      // PR #125: since when the desk holds everything (/replay, /flow, /export and the archive read there after that).
-      const cov = this.deskLink() ? await timed(this.deskStub().coverage(), 3000, 'desk').catch(() => null) : null;
-      return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(this._busy?.status())}\n${describeDesk(this.deskLink()?.status(), cov)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    }
-    // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
-    // in the owner's chat; one at a time.
-    // PR #67: /flow, the Binance order-flow study (flow.js), the same way: replayed over the saved hours.
-    if ((url.pathname === '/replay' || url.pathname === '/export' || url.pathname === '/flow') && request.method === 'POST') {
-      const env = this.env, isFlow = url.pathname === '/flow', isReplay = url.pathname === '/replay' || isFlow;
-      if (this._dataJob) return Response.json({ refused: 'a /replay, /flow or /export is already running' });
-      const { hours: raw, to: dest, id } = await request.json().catch(() => ({}));
-      // PR #113: asked from the DTS app: the tables go to the app's results list (AppDesk), not to Telegram.
-      const toApp = dest === 'app' && typeof id === 'string' && Boolean(appStore(env));
-      if (toApp && !isReplay) return Response.json({ refused: 'in the app, /export is the Download buttons' });
-      const hours = parseHours(raw, isReplay ? REPLAY_MAX_HOURS : 2, isReplay ? REPLAY_MAX_HOURS : EXPORT_MAX_HOURS);
-      const sendPre = toApp ? (text) => appStore(env).cmdDone(id, text, true) : (text) => telegramPre(env, text);
-      if (isReplay) {
-        // The replay is heavy (seconds of computing): only while the bot is paused, so it can never slow real quoting.
-        const ctl = await controlCall(env, '').catch(() => ({}));
-        if (!ctl.halted) return Response.json({ refused: `the bot is not paused: ${url.pathname} runs only while paused` });
-      }
-      const { from, to } = window(hours);
-      // PR #125: computed in the desk Worker when it holds the whole window, else here as before (data-run.js).
-      const kind = isFlow ? 'flow' : isReplay ? 'replay' : 'export';
-      const desk = await this.deskForJob(from);
-      const args = { kind, from, to, settings: jobSettings(env) };
-      const run = desk ? desk.job(args)
-        : runDataJob({ ...args, readMinutes: minuteReader((o) => st.list(o)) });
-      const job = run.then(async (out) => {
-        if (out.text != null) return sendPre(out.text);
-        const sent = [];
-        for (const f of out.files || []) {
-          if (!f.lines) { sent.push(`${f.kind}: none saved in that window`); continue; }
-          if (f.tooBig || f.size > TELEGRAM_FILE_MAX) { sent.push(`${f.kind}: ${mb(f.size)}, too big for Telegram: ask for fewer hours`); continue; }
-          const ok = await telegramFile(env, fileName(f.kind, from, to), f.bytes,
-            `${f.kind === 'rows' ? '100 ms rows' : 'Paradex trades'}: ${f.lines.toLocaleString('en-US')} lines, ${f.minutes} min, ${mb(f.size)} (gzip CSV)`);
-          sent.push(`${f.kind}: ${ok ? 'sent' : 'Telegram refused the file'}`);
-        }
-        if (sent.some((x) => !x.endsWith('sent'))) await telegram(env, `Export: ${sent.join('; ')}.`);
-      });
-      this._dataJob = job
-        .catch((e) => {
-          const what = `${isFlow ? 'Flow study' : isReplay ? 'Replay' : 'Export'} FAILED: ${String(e.message || e).slice(0, 200)}`;
-          if (toApp) appStore(env).cmdDone(id, what, false).catch(() => {});
-          return alert(env, 'warning', what);
-        })
-        .finally(() => { this._dataJob = null; });
-      return Response.json({ started: true, hours, where: desk ? 'desk' : 'engine' });
-    }
-    // PR #113: the DTS app's Download buttons: one gzip CSV (rows or trades) straight back, no Telegram.
-    // One data job at a time, like /export.
-    if (url.pathname === '/exportfile') {
-      if (this._dataJob) return Response.json({ refused: 'a /replay, /flow or /export is already running' }, { status: 409 });
-      const kind = url.searchParams.get('kind') === 'trades' ? 'trades' : 'rows';
-      const hours = parseHours(url.searchParams.get('hours'), 2, EXPORT_MAX_HOURS);
-      const { from, to } = window(hours);
-      // PR #125: read and compressed in the desk Worker when it holds the whole window, else here as before.
-      const desk = await this.deskForJob(from);
-      const args = { kind: 'file', fileKind: kind, from, to };
-      const job = (desk ? desk.job(args) : runDataJob({ ...args, readMinutes: minuteReader((o) => st.list(o)) })).then((o) => o.files[0]);
-      this._dataJob = job.catch(() => null).finally(() => { this._dataJob = null; });
-      const f = await job;
-      if (f.tooBig) return Response.json({ refused: `${mb(f.size)}: too big, ask for fewer hours` }, { status: 413 });
-      if (!f.lines) return Response.json({ refused: `no ${kind} saved in the last ${hours} h` }, { status: 404 });
-      return new Response(f.bytes, { headers: { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${fileName(kind, from, to)}"`, 'x-lines': String(f.lines) } });
-    }
-    if (url.pathname === '/quotes') {
-      // Step 2 in shadow (paper orders only): what the bot would quote now. ?json=1 for the raw numbers.
-      this.ensureFeed();
-      // PR #94: ?book=rpi = the "Pro + RPI" paper book; PR #100: ?book=nohang = "No hanging exit". The text starts
-      // with the books side by side.
-      const book = parseBook(url.searchParams.get('book'));
-      const st = this.makerFor(book)?.status() ?? null;
-      if (url.searchParams.get('json')) return Response.json(st);
-      const head = describeBooks(BOOKS.map((b) => [BOOK_LABEL[b], this.makerFor(b)?.status() ?? null]));
-      return new Response(`${head ? `${head}\n\nDetail: ${BOOK_LABEL[book]} (/quotes, /quotes rpi, /quotes nohang, /quotes rpi nohang for the others)\n` : ''}${describeMaker(st)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    }
-    if (url.pathname === '/strategies') {
-      // PR #130: the strategy slots (paper only): what each wants and how it did. ?json=1 for the raw numbers.
-      this.ensureFeed();
-      const runners = Object.values(this._runners || {}), list = runners.map((r) => r.status());
-      const pfRunner = runners.find((r) => r.account), account = pfRunner ? this._portfolio.status(Date.now(), list[runners.indexOf(pfRunner)].mark) : null;
-      if (url.searchParams.get('json')) return Response.json(account ? { slots: list, account } : list);
-      return new Response(describeStrategies(list, account, this._ind?.describe(Date.now())), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    }
-    // Dashboard live push (PR #66), read-only: 4 frames a second to the chart page (live-push.js). Reached only
-    // through the Worker's /app/ws, which checks the sign-in ticket first.
-    if (url.pathname === '/live') {
-      if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
-      this.ensureFeed();
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      server.accept();
-      server.addEventListener('message', () => {});   // the page sends nothing that matters
-      // PR #94: one push per paper book (?book=rpi = Pro + RPI, PR #100: ?book=nohang = No hanging exit)
-      const book = parseBook(url.searchParams.get('book'));
-      this._pushes ||= {};
-      this._pushes[book] ||= new LivePush(() => ({ obs: this._h1, maker: this.makerFor(book), rec: this._h1?.book(book) ?? null }));
-      this._pushes[book].add(server);
-      return new Response(null, { status: 101, webSocket: client });
-    }
-    // PR #128: the live push through the desk Worker's live hub. The Worker connects the page to the hub first, then
-    // calls this: the engine sends its frames (the same 4 a second) to the hub, which passes them to every page
-    // watching. One remote viewer here, however many pages there; it stops when the hub says nobody watches.
-    if (url.pathname === '/live/start') {
-      if (!this.deskLiveOn()) return Response.json({ refused: 'DESK_DASHBOARD is not "on" or the desk binding is missing' }, { status: 409 });
-      this.ensureFeed();
-      const book = parseBook(url.searchParams.get('book'));
-      this._pushes ||= {};
-      this._pushes[book] ||= new LivePush(() => ({ obs: this._h1, maker: this.makerFor(book), rec: this._h1?.book(book) ?? null }));
-      this._hubs ||= {};
-      const push = this._pushes[book];
-      if (!this._hubs[book] || !push.clients.has(this._hubs[book])) {
-        this._hubs[book] = new HubViewer({ send: (msg) => this.deskHub().frame(book, msg), drop: (v) => push.drop(v) });
-        push.add(this._hubs[book]);
-      }
-      return Response.json({ started: true, book });
-    }
-    // Dashboard (PR #63), read-only: prices, paper quotes and fills between two times, and the side panel.
-    if (url.pathname === '/chart') {
-      const h = this.ensureFeed();
-      const now = Date.now();
-      try {
-        // PR #66: ?view=orders = every paper order between from and to (at most 2 h); ?view=perf = the tuning screen.
-        // PR #94: ?book=rpi = the "Pro + RPI" paper book, PR #100: ?book=nohang = "No hanging exit"; otherwise
-        // "Pro only" (the main one). PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1).
-        const q = Object.fromEntries(['view', 'tf', 'from', 'to', 'step', 'book'].map((k) => [k, url.searchParams.get(k)]));
-        const book = parseBook(q.book);
-        const mk = this.makerFor(book);
-        const rec = h ? h.book(book) : null;
-        const live = rec ? rec.unsaved() : null;
-        const cfg = mk ? { maxPosition: mk.cfg.maxPosition, lot: mk.cfg.lot } : null;
-        // PR #103 (Thierry): ?same=1 = "same start": every view cut to start when the youngest running book started.
-        const same = url.searchParams.get('same') === '1' ? await this.sameStart(now) : null;
-        const since = same?.since ?? null;
-        const panel = async () => ({ ...livePanel(h, mk, now, await this.riskPanel()), book, books: { rpi: Boolean(this._makers?.rpi), nohang: Boolean(this._makers?.nohang), rpinohang: Boolean(this._makers?.rpinohang) }, same });
-        const resting = q.view === 'orders' && mk ? mk.oms.resting() : [];
-        // PR #128: ?part=live = only what the engine alone knows (the minute not saved yet, the side panel, the paper
-        // book now). The Worker then has the saved minutes read in the desk Worker (dts-desk), off this thread.
-        if (url.searchParams.get('part') === 'live') {
-          return Response.json({ now, live: liveForView(q, live), panel: q.view === 'orders' ? null : await panel(), cfg, resting, since, lot: cfg?.lot ?? null });
-        }
-        const out = await chartData({ list: (o) => st.list(o), q, now, live, cfg, resting, since });
-        if (q.view === 'orders') return Response.json({ ...out, lot: cfg?.lot ?? null });
-        return Response.json({ ...out, live: await panel() });
-      } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 400 }); }
-    }
-    if (url.pathname === '/probe') return Response.json(await probeFromHere());
-    if (url.pathname === '/binance') return Response.json(await binanceFromHere());
-    if (url.pathname === '/latency') {
-      const days = url.searchParams.get('range') === '7d' ? 7 : 1;
-      const since = `${String(Date.now() - days * 86_400_000).padStart(15, '0')}`;
-      const label = days === 7 ? '7d' : '24h';
-      const ticks = [...(await st.list({ prefix: TICK_PREFIX, start: `${TICK_PREFIX}${since}` })).values()];
-      if (!url.searchParams.get('full')) {
-        const tg = [...(await st.list({ prefix: TG_PREFIX, start: `${TG_PREFIX}${since}` })).values()];
-        return new Response(moduleReport({ ticks, tg, label }), { headers: { 'content-type': 'text/plain' } });
-      }
-      const samples = [...(await st.list({ prefix: SAMPLE_PREFIX, start: `${SAMPLE_PREFIX}${since}` })).values()];
-      const orders = [...(await st.list({ prefix: ORDER_PREFIX, start: `${ORDER_PREFIX}${since}` })).values()];
-      return new Response(latencyReport({ ticks, samples, orders, label }), { headers: { 'content-type': 'text/plain' } });
-    }
-    if (url.pathname === '/tg') {
-      // One Telegram command's timings (side path, not the order path). Kept as long as the ticks.
-      const r = await request.json();
-      await st.put(`${TG_PREFIX}${String(Date.now()).padStart(15, '0')}`, { inMs: r.inMs, sendMs: r.sendMs });
-      const stale = [...(await st.list({ prefix: TG_PREFIX, end: `${TG_PREFIX}${String(Date.now() - KEEP_MS).padStart(15, '0')}` })).keys()];
-      for (let i = 0; i < stale.length; i += 128) await st.delete(stale.slice(i, i + 128));
-      return Response.json({ recorded: true });
-    }
-    if (url.pathname === '/market') {
-      const days = url.searchParams.get('range') === '7d' ? 7 : 1;
-      const text = url.searchParams.get('full') ? await this.marketReport() : await this.shortMarket(days);
-      return new Response(text, { headers: { 'content-type': 'text/plain' } });
-    }
-    if (url.pathname === '/version') return Response.json(versionInfo(this.env, { bornAt: this.bornAt, feedUpMs: this._h1 ? Date.now() - this._h1.startedAt : null }));
-    if (url.pathname === '/state') {
-      return Response.json({
-        target: await st.get('target'), last: await st.get('last'), queue: (await st.get('queue')) || [],
-        inflight: (await st.get('inflight')) || null, day: (await st.get('day')) || null,
-      });
-    }
+    const route = routeFor(ROUTES, url.pathname, request.method);
+    if (route) return route(this, url, request);
     return new Response('not found', { status: 404 });
   }
 
