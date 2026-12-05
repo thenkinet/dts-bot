@@ -128,12 +128,12 @@ export class Recorder extends DurableObject {
     if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
     const book = ['pro', 'rpi', 'nohang', 'rpinohang'].includes(url.searchParams.get('book')) ? url.searchParams.get('book') : 'pro';
     const [client, server] = Object.values(new WebSocketPair());
-    this.hub().add(book, server);   // PR #130: held by Cloudflare (hibernation): the object sleeps between frames
+    this.hub().add(book, server);   // PR #131: held by Cloudflare (hibernation): the object sleeps between frames
     await this.wakeForCheck();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  // PR #130: the hub, its sockets held by Cloudflare's WebSocket Hibernation (in memory where the runtime has none).
+  // PR #131: the hub, its sockets held by Cloudflare's WebSocket Hibernation (in memory where the runtime has none).
   hub() {
     return (this._hub ||= new LiveHub(this.ctx.getWebSockets ? { sockets: hibernationSockets(this.ctx) } : {}));
   }
@@ -154,7 +154,7 @@ export class Recorder extends DurableObject {
   }
 
   // Every 10 minutes: drop what is older than the engine keeps, 128 keys at a time per prefix and round.
-  // PR #130: the same alarm also runs the live hub's check every CHECK_MS while pages watch; the clean-up keeps its
+  // PR #131: the same alarm also runs the live hub's check every CHECK_MS while pages watch; the clean-up keeps its
   // own time (meta:cleanAt), so it still runs every 10 minutes.
   async alarm() {
     const st = this.ctx.storage;

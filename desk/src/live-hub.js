@@ -8,7 +8,7 @@
 // If frames stop for STALE_MS while pages watch (the engine restarted after a deploy), the hub closes their sockets:
 // the page reconnects within seconds, which asks the engine to start sending again.
 //
-// PR #130 (cost): the pages' sockets are held by Cloudflare (WebSocket Hibernation), not by this code, and the
+// PR #131 (cost): the pages' sockets are held by Cloudflare (WebSocket Hibernation), not by this code, and the
 // staleness check runs from the object's alarm (check(), every CHECK_MS while pages watch), not from a timer. So
 // between two frames the object sleeps and Cloudflare bills no running time; before, a dashboard left open kept it
 // awake (and billed) around the clock. The pages see exactly the same frames.

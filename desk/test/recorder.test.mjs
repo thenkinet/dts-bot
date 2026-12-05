@@ -117,7 +117,7 @@ await t('PR #125: job() runs /export in the desk over its own copy, one at a tim
   await assert.rejects(() => r.job({ kind: 'file', from: m0 - 60_000, to: m0 + 60_000 }), /already running/);
   await a;
 });
-await t('PR #128/#130: live hub: frames go to every page of the book, at most 4 per book, quiet engine = sockets closed so pages reconnect', async () => {
+await t('PR #128/#131: live hub: frames go to every page of the book, at most 4 per book, quiet engine = sockets closed so pages reconnect', async () => {
   const { LiveHub, MAX_PER_BOOK, STALE_MS } = await import('../src/live-hub.js');
   let t0 = 1000;
   const hub = new LiveHub({ now: () => t0 });
@@ -143,7 +143,7 @@ await t('PR #128/#130: live hub: frames go to every page of the book, at most 4 
   assert.equal((await r.fetch(new Request('https://desk/live'))).status, 426);
   assert.equal(await r.frame('pro', 'x'), 0);
 });
-await t('PR #130: hibernation: Cloudflare holds the sockets, the object forgets everything between frames and still works', async () => {
+await t('PR #131: hibernation: Cloudflare holds the sockets, the object forgets everything between frames and still works', async () => {
   const { LiveHub, hibernationSockets, STALE_MS, CHECK_MS } = await import('../src/live-hub.js');
   // A fake of Cloudflare's hibernation API: the runtime's list of sockets survives the object's memory.
   const held = [];
