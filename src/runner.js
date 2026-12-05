@@ -22,6 +22,13 @@
 // Build step 3: a slot in the shared portfolio paper account (portfolio.js, runner.account) also passes the
 // account's limits after its own (daily loss, position, self-trade guard, hourly orders).
 // A strategy never places or cancels by itself, so it can never leave a forgotten order behind.
+// PR #152 (quantpylib review item 7): event hooks. Besides want() on its cycle, a strategy may react at once to
+//   onReference(ctx, cfg, state, price)  every Binance reference price; may answer { cancel: ['BUY'|'SELL', ...] } to
+//                                        pull that side's resting orders at once (a fast cancel, why 'fast');
+//   onTrade(trade, cfg, state)           every Paradex trade (state only);
+//   onFill(fill, cfg, state)             each of its own fills (state only).
+// A "managed" strategy (manages: true, e.g. strategies/maker-slot.js, the market maker) keeps its own orders: the runner
+// creates it with create(cfg, deps) and passes every event straight on (tick, reference, flow), solo accounts only.
 import { contractParams, applyVeto } from './quoter.js';
 import { describePortfolio } from './portfolio.js';
 import { OrderBudget, applyProfile } from './order-budget.js';
@@ -41,7 +48,7 @@ export const moveBps = (slot) => { const v = Number(slot?.moveBps ?? MOVE_BPS); 
 const HOUR = 3_600_000;
 
 export class StrategyRunner {
-  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null, spec = null, ind = null }) {
+  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null, spec = null, ind = null, env = {} }) {
     Object.assign(this, { slot, strategy, market, oms, now, signal, veto, bookCross, log });
     // PR #147: the market's tick, size step and minimum order value (market-spec.js), shared by the engine's slots.
     this.spec = spec || new MarketSpec();
@@ -51,6 +58,17 @@ export class StrategyRunner {
     if (account) account.join(this);   // sets this.account
     this.cfg = { ...strategy.defaults, ...(slot.settings || {}) };
     this.state = strategy.init ? strategy.init(this.cfg) : {};
+    // PR #152: a managed strategy (the market maker) keeps its own orders on this slot's paper book.
+    this.managed = null;
+    if (strategy.manages) {
+      if (account) throw new Error(`slot ${slot.id}: a managed strategy runs on its own (solo) account`);
+      this.managed = strategy.create(this.cfg, { market, oms, now, signal, veto, log, env });
+    }
+    // PR #152: the strategy's own fill hook, after the book's (a managed strategy sets the book's itself).
+    if (strategy.onFill && !strategy.manages) {
+      const prev = oms.onFill;
+      oms.onFill = (f) => { prev?.(f); try { strategy.onFill(f, this.cfg, this.state); } catch { /* never breaks the book */ } };
+    }
     this.lastAt = null;
     this.lastFair = null;          // the fair price the last cycle saw (move-triggered cycles)
     this.placedAt = [];            // send times of the last hour's new orders (the order-rate budget)
@@ -67,11 +85,34 @@ export class StrategyRunner {
       peak: 0, maxDrawdown: 0, maxAbsPos: 0, postOnly: 0, errors: 0, maxOrdersHour: 0, selfTrade: 0, accountTrimmed: 0, moveCycles: 0, tooSmall: 0 };
   }
 
+  // PR #152: event hooks (see the top of this file). A failing hook never breaks the feed.
+  onReference(t, px) {
+    if (!(px > 0)) return null;
+    if (this.managed) return this.managed.onReference(t, px);
+    if (!this.strategy.onReference) return null;
+    let r = null;
+    try { r = this.strategy.onReference({ t, price: px, own: this.own(null) }, this.cfg, this.state, px); } catch { this.stats.errors++; return null; }
+    const sides = Array.isArray(r?.cancel) ? r.cancel : [];
+    let n = 0;
+    for (const o of this.oms.resting()) if (sides.includes(o.side)) { if (this.oms.cancel(o.id, t, 'fast')) n++; }
+    if (n) this.stats.fastCancels = (this.stats.fastCancels || 0) + n;
+    return n ? { cancelled: n, sides } : null;
+  }
+  onFlow(t, buy, sell) { this.managed?.onFlow?.(t, buy, sell); }
+  onTrade(tr) {
+    if (this.managed || !this.strategy.onTrade) return;
+    try { this.strategy.onTrade(tr, this.cfg, this.state); } catch { this.stats.errors++; }
+  }
+  // Does the live feed need to call the hooks (engine wiring: no listener when nothing listens)?
+  hooks() { return { ref: Boolean(this.managed || this.strategy.onReference), flow: Boolean(this.managed?.onFlow), trade: Boolean(!this.managed && this.strategy.onTrade) }; }
+
   // The price used to value the position: the fair price when there is one.
   markPx(m) { return m?.apiVamp > 0 ? m.apiVamp : m?.reference?.price > 0 ? m.reference.price : null; }
 
   tick(t = this.now()) {
     if (this.startedAt == null) this.startedAt = t;
+    // PR #152: a managed strategy does its own 100 ms step (gate, book upkeep, quotes, limits).
+    if (this.managed) { this.stats.steps++; this.last = this.managed.tick(t); return this.last; }
     // Paper exchange upkeep, as for the market-making books: cancels that have landed, and book-cross fills.
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
@@ -248,6 +289,7 @@ export class StrategyRunner {
   }
 
   status(t = this.now()) {
+    if (this.managed) return this.managedStatus(t);
     const m = this.market.snapshot(t), px = this.markPx(m);
     const c = this.oms.counts;
     return {
@@ -262,6 +304,23 @@ export class StrategyRunner {
   }
 }
 
+// PR #152: a managed slot's status: the maker's own numbers in the shape every slot's has.
+StrategyRunner.prototype.managedStatus = function managedStatus(t = this.now()) {
+  const ms = this.managed.status(t), c = this.oms.counts;
+  return {
+    slot: this.slot.id, profile: this.venue.profile, strategy: this.strategy.name, label: this.strategy.label || this.strategy.name, account: this.slot.account, managed: true,
+    upMs: this.startedAt == null ? 0 : t - this.startedAt, cycleMs: CYCLE_MIN_MS, moveBps: 0, fillRate: this.fillRate(t),
+    delays: { ackMs: this.oms.exchange?.ackMs ?? null, cancelMs: this.oms.exchange?.cancelMs ?? null }, spec: this.spec.describe(),
+    last: ms.last ? { t: ms.last.t, trading: ms.last.quoting, reasons: ms.last.reasons, note: ms.last.quoting ? `quoting around ${ms.last.centre?.price?.toFixed(1)}` : null } : null,
+    cfg: this.cfg, budget: this.slot.budget, position: ms.position, pnl: ms.pnl, fees: ms.fees, mark: ms.stats.lastPx ?? null,
+    counts: { placed: c.placed, cancelled: c.cancelled, fills: c.fills, volume: c.volume, filledOrders: c.filledOrders, crossFills: c.crossFills || 0,
+      takes: c.takes || 0, takesFilled: c.takesFilled || 0, takesMissed: c.takesMissed || 0, takerVolume: c.takerVolume || 0 },
+    resting: ms.resting.map((o) => ({ side: o.side, price: o.price, remaining: o.remaining })), fills: ms.fills,
+    stats: { ...this.stats, maxAbsPos: ms.stats.maxAbsPos, maxDrawdown: ms.maxDrawdown, trading: ms.stats.quoting, gated: ms.stats.gated, reasons: ms.stats.reasons, fastCancels: ms.stats.fastCancels },
+    ordersLastHour: 0, state: null, maker: ms,
+  };
+};
+
 // Wire a runner to the live Observer (recorder.js): the 100 ms tick and every Paradex trade (paper fills).
 // Returns a function that unhooks it.
 // Build step 3: a portfolio slot's trades go through its account (one handler for all its strategies; a Set keeps
@@ -271,7 +330,13 @@ export function attachRunner(obs, runner) {
   const tick = (t) => runner.tick(t);
   obs.feed.tradeListeners.add(trade);
   obs.runners.add(tick);
-  return () => { obs.feed.tradeListeners.delete(trade); obs.runners.delete(tick); };
+  // PR #152: the event hooks, only for a runner that has some (no listener otherwise: nothing changes for the others).
+  const h = runner.hooks();
+  const ref = h.ref ? (at) => { const r = obs.feed.reference(at); if (r) runner.onReference(at, r.price); } : null;
+  const hookTrade = h.trade ? (tr) => runner.onTrade(tr) : null;
+  if (ref) obs.feed.refListeners.add(ref);
+  if (hookTrade) obs.feed.tradeListeners.add(hookTrade);
+  return () => { obs.feed.tradeListeners.delete(trade); obs.runners.delete(tick); if (ref) obs.feed.refListeners.delete(ref); if (hookTrade) obs.feed.tradeListeners.delete(hookTrade); };
 }
 
 // The /strategies answer (fixed-width text, Telegram and the app).

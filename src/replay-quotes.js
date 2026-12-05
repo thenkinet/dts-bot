@@ -13,7 +13,7 @@
 // the trade must go through our price (RPI orders are last in line at their price).
 // PR #94, "Pro + RPI" (env QUOTE_RPI = "on", live too): the Pro quoting AND an RPI ladder in the Retail book, one
 // position. Each order fills by its own rule (paper-oms.js): Pro = trades + book cross, RPI = RPI trades through it.
-import { Maker } from './maker.js';
+import { Maker, makerConfig } from './maker.js';
 import { quoteConfig } from './quoter.js';
 import { PaperOms } from './paper-oms.js';
 import { Indicators } from './indicators.js';
@@ -33,8 +33,7 @@ export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the refere
 // The Maker over events fed in pieces (so hours of data never sit in memory at once).
 export class QuoteReplay {
   constructor(env = {}, { signal = () => null, cancelCheck = false } = {}) {
-    const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
-    if (env.QUOTE_FAST_CANCEL_BPS === 'off') cfg.fastBps = Infinity;
+    const cfg = makerConfig(env);   // PR #152: the same rule as the maker slots (maker.js)
     this.cfg = cfg;
     this.clock = null;
     // PR #129: the market as the maker sees it is built by market-view.js, by the same rules as the live paper books.
@@ -161,12 +160,14 @@ export class SlotReplay {
     const cfg = quoteConfig({ ...env, QUOTING: 'shadow' });
     this.slot = slot; this.clock = null; this.firstAt = null; this.nextTick = null; this.events = 0;
     this.mkt = new ReplayMarket({ now: () => this.clock });
-    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
+    this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps, idPrefix: slot.id });   // PR #152: + the RPI fee (maker slots)
     this.ind = new Indicators();   // PR #148: the shared indicators, fed by the same rule as live
-    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross, ind: this.ind });
+    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross, ind: this.ind, env });
     this.marks = new MarkoutBook();
     this.fills = [];
+    const prev = this.oms.onFill;   // PR #152: a strategy's own fill hook (the maker's) is kept, as live
     this.oms.onFill = (f) => {
+      prev?.(f);
       this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
       const m = this.mkt.snapshot(f.at);
       this.marks.add(f, this.runner.markPx(m), this.mkt.s.ref?.price ?? null);
@@ -178,9 +179,10 @@ export class SlotReplay {
       while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); this.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
-      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { this.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
+      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { this.marks.onRef(e.at, r.price); this.mkt.s.ref = r; this.runner.onReference(e.at, r.price); } }   // PR #152: event hook
       else if (e.kind === 'paradex') this.mkt.onParadex(e);
-      else if (e.kind === 'trade') { this.ind.onTrade(e); this.oms.onTrade(e); }
+      else if (e.kind === 'flow') this.runner.onFlow(e.at, e.buy, e.sell);   // PR #152: event hook (the maker's internal ω)
+      else if (e.kind === 'trade') { this.ind.onTrade(e); this.oms.onTrade(e); this.runner.onTrade(e); }
     }
     return this;
   }
@@ -206,7 +208,9 @@ export class PortfolioReplay {
       const oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
       const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account, ind: this.ind });
       const x = { slot, oms, runner, marks: new MarkoutBook(), fills: [] };
+      const prev = oms.onFill;   // PR #152: a strategy's own fill hook is kept
       oms.onFill = (f) => {
+        prev?.(f);
         x.fills.push(f); if (x.fills.length > 200) x.fills.shift();
         x.marks.add(f, runner.markPx(this.mkt.snapshot(f.at)), this.mkt.s.ref?.price ?? null);
       };
@@ -219,9 +223,10 @@ export class PortfolioReplay {
       while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
-      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { for (const x of this.members) x.marks.onRef(e.at, r.price); this.mkt.s.ref = r; } }
+      if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { for (const x of this.members) x.marks.onRef(e.at, r.price); this.mkt.s.ref = r; for (const x of this.members) x.runner.onReference(e.at, r.price); } }
       else if (e.kind === 'paradex') this.mkt.onParadex(e);
-      else if (e.kind === 'trade') { this.ind.onTrade(e); this.account.onTrade(e); }
+      else if (e.kind === 'flow') { for (const x of this.members) x.runner.onFlow(e.at, e.buy, e.sell); }
+      else if (e.kind === 'trade') { this.ind.onTrade(e); this.account.onTrade(e); for (const x of this.members) x.runner.onTrade(e); }
     }
     return this;
   }

@@ -35,8 +35,10 @@ import { oneShotTaker } from './strategies/one-shot-taker.js';
 import { twapStrategy } from './strategies/twap.js';
 import { trendEma } from './strategies/trend-ema.js';
 import { refSkew } from './strategies/ref-skew.js';
+import { makerSlot } from './strategies/maker-slot.js';
+import { PAPER_BOOKS } from './books.js';
 
-export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy, 'trend-ema': trendEma, 'ref-skew': refSkew };
+export const STRATEGIES = { 'fixed-spread': fixedSpread, 'bad-strategy': badStrategy, 'one-shot-taker': oneShotTaker, twap: twapStrategy, 'trend-ema': trendEma, 'ref-skew': refSkew, maker: makerSlot };
 
 // Build step 3 (Thierry, 5 Dec 2026): the shared portfolio paper account, like the one real Paradex account all
 // strategies will share live. Its limits are the risk layer ABOVE each strategy's own budget (layer 1) and BELOW the
@@ -82,6 +84,13 @@ export const STRATEGY_SLOTS = [
   { id: 'qmm', strategy: 'ref-skew', flag: 'SLOT_QMM', account: 'solo', cycleMs: 100,
     budget: { maxLots: 2, lot: 0.0002, ordersPerHour: 250, dailyLossUsd: 5 },
     settings: { halfBps: 6, skewBps: 4, lots: 1, requoteBps: 2 } },
+  // PR #152 (quantpylib review item 7): the market maker as a slot FAMILY, one slot per paper book (books.js), each the
+  // same quoting (maker.js) with the book's settings, on the same plug as the other strategies (runner.js, managed:
+  // the maker keeps its own orders). REPLAY ONLY for now (e.g. /replay 2h SLOT_MK_PRO=on): the engine keeps running the
+  // four books as before (their records and dashboard), so live nothing changes; moving them onto this plug is a
+  // separate step. A maker slot quotes exactly as its book (tested).
+  ...PAPER_BOOKS.map((b) => ({ id: `mk-${b.id}`, strategy: 'maker', family: 'maker', book: b.id, flag: `SLOT_MK_${b.id.toUpperCase()}`, account: 'solo',
+    replayOnly: true, cycleMs: 100, budget: { maxLots: 10, lot: 0.0002, ordersPerHour: 0, dailyLossUsd: 10 }, settings: { ...b.env } })),
   // Test strategy #5, the "bad strategy" drill: breaks every rule on purpose (strategies/bad-strategy.js). DRILL:
   // /replay and tests only (e.g. /replay 2h SLOT_BAD=on SLOT_PFA=on), never in the engine.
   { id: 'bad', strategy: 'bad-strategy', flag: 'SLOT_BAD', account: 'portfolio', drill: true, cycleMs: 100,
@@ -91,6 +100,7 @@ export const STRATEGY_SLOTS = [
 
 // The slots that run with these settings (each only when its flag is "on"). Drill slots only when asked for
 // ({ drills: true }: /replay and tests); the engine never asks.
-export const runningSlots = (env, { drills = false } = {}) => STRATEGY_SLOTS.filter((s) => env[s.flag] === 'on' && STRATEGIES[s.strategy] && (drills || !s.drill));
+// PR #152: replay-only slots (the maker family) likewise only when asked for.
+export const runningSlots = (env, { drills = false } = {}) => STRATEGY_SLOTS.filter((s) => env[s.flag] === 'on' && STRATEGIES[s.strategy] && (drills || (!s.drill && !s.replayOnly)));
 // The slots that can run in the engine (so have saved records); drill slots never do.
-export const SLOT_IDS = STRATEGY_SLOTS.filter((s) => !s.drill).map((s) => s.id);
+export const SLOT_IDS = STRATEGY_SLOTS.filter((s) => !s.drill && !s.replayOnly).map((s) => s.id);
