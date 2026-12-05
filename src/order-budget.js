@@ -28,6 +28,21 @@ export const HOUR_MS = 3_600_000;
 // PR #143: Paradex's fees by profile (docs.paradex.trade/trading/trading-fees, read 5 Dec 2026). Pro = paper-oms.js
 // defaults (maker 0.5 bp, taker 4.5 bp at tier Pro 0); Retail = 0 and 0.
 export const RETAIL_FEES = { makerFeeBps: 0, rpiFeeBps: 0, takerFeeBps: 0 };
+// PR #144 (quantpylib review, gap F): Paradex's delays by profile, for the paper exchange (paper-exchange.js). Measured
+// from Tokyo by /latencytest (30 Nov 2026; Retail: 8 samples, unverified beyond that): a Pro order rests ~14 ms after it
+// is sent and a cancel lands ~11 ms after; a Retail order (and a Retail taker order) waits Paradex's speed bump, ~315 ms
+// in all, but a Retail cancel has no bump (~11 ms). Docs say the bump is 300 ms on submit and cancel; we follow what
+// we measured.
+export const PROFILE_DELAYS = { pro: { ackMs: 14, cancelMs: 11 }, retail: { ackMs: 315, cancelMs: 11 } };
+
+// A paper account on a Paradex profile: Retail gets Retail's fees (0 / 0) and Retail's delays; Pro keeps the paper
+// defaults (they are Pro's). Each paper order book has its own paper exchange, so this changes only this account.
+export function applyProfile(oms, profile) {
+  if (profile !== 'retail') return oms;
+  if ('takerFeeBps' in oms) Object.assign(oms, RETAIL_FEES);
+  if (oms.exchange) Object.assign(oms.exchange, PROFILE_DELAYS.retail);
+  return oms;
+}
 
 export class OrderBudget {
   constructor(profile = 'pro') {
