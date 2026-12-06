@@ -225,7 +225,8 @@ await t('Engine /strategies (PR #130): off unless SLOT_FSQ = "on"; on, the fixed
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on', SLOT_FSQ: 'on' }));
   const text = await (await e.fetch(new Request('https://engine/strategies'))).text();
   assert.match(text, /PAPER ONLY/);
-  assert.equal(e._h1.runners.size, 2, 'the slot and the shared indicators (PR #148) are hooked to the 100 ms tick');
+  assert.equal(e._h1.runners.size, 3, 'the slot, the shared indicators (PR #148) and the CRO (its tickets) are hooked to the 100 ms tick');
+  assert.ok(e._runners.fsq.veto.cro?.scope === 'slot:fsq', 'the slot obeys the CRO (its own scope)');
   assert.ok(e._ind && e._runners.fsq.ind === e._ind, 'the slot gets the shared indicators');
   assert.ok(e._h1.ledgers.has('fsq'), 'its own records');
   e._h1.tick();   // no market data yet: the gate is closed, nothing placed

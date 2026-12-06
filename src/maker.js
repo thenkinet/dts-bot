@@ -26,6 +26,7 @@ import { MarkoutBook } from './markout.js';
 import { InternalOmega } from './internal-omega.js';
 import { marketSnapshot } from './market-view.js';
 import { onTick } from './market-spec.js';
+import { NO_CRO } from './cro.js';
 
 // PR #152: the Maker's settings from wrangler.toml-style settings, in shadow (paper) mode: the one rule /replay's rows and
 // the maker slots (strategies/maker-slot.js) both use. QUOTE_FAST_CANCEL_BPS = "off" turns the fast cancel off.
@@ -38,7 +39,7 @@ export function makerConfig(env = {}) {
 export class Maker {
   // market: { gate(t), snapshot(t) } (marketFromFeed below, or a replay's). oms: a paper order book.
   // signal(): the last accepted contract message or null. veto(): the CRO's limits or null.
-  constructor(cfg, { market, oms, now = () => Date.now(), signal = () => null, veto = () => null, log = null }) {
+  constructor(cfg, { market, oms, now = () => Date.now(), signal = () => null, veto = NO_CRO, log = null }) {
     Object.assign(this, { cfg, market, oms, now, signal, veto, log });
     this.premium = new Premium(cfg.premiumTauMs);
     this.vol = new Volatility();
@@ -69,6 +70,7 @@ export class Maker {
     this.stats.ticks++;
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
+    this.oms.onTakes?.(t, m.apiBid, m.apiAsk);   // a CRO flatten's closing order that has reached Paradex (none otherwise)
     // PR #92: a resting paper order that Paradex's best opposite price has reached fills (book cross).
     if (this.cfg.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
     // Paradex's own level against Binance: the Retail mid when fresh (tight book), else the API VAMP.
@@ -76,10 +78,14 @@ export class Maker {
     if (m.reference?.price > 0 && level > 0) this.premium.update(t, level, m.reference.price);
 
     const g = this.market.gate(t);
-    let params = applyVeto(contractParams(this.signal(), t), this.veto());
+    // The CRO (cro.js): its veto reads this book's equity (paper PnL at the fair price) now; it only reduces risk.
+    const vpx = m.apiVamp > 0 ? m.apiVamp : m.reference?.price > 0 ? m.reference.price : null;
+    const v = this.veto({ t, pnl: vpx ? this.oms.pnl(vpx) : null });
+    let params = applyVeto(contractParams(this.signal(), t), v);
+    if (v?.flatten) return this.croFlatten(t, m, vpx, v);
     const c = g.ok ? centre(this.cfg, m, this.premium) : null;
     if (!g.ok || params.paused || !c) {
-      const reasons = !g.ok ? g.reasons : params.paused ? ['CRO pause'] : ['no centre price yet'];
+      const reasons = !g.ok ? g.reasons : params.paused ? [`CRO pause${v?.why ? ` (${v.why})` : ''}`] : ['no centre price yet'];
       for (const r of reasons) this.stats.reasons[r] = (this.stats.reasons[r] || 0) + 1;
       this.stats.gated++;
       this.pullAll(t, reasons.join('; '));
@@ -232,6 +238,7 @@ export class Maker {
   // ---- 3. Hanging orders, on every fill ------------------------------------------------------------
   onFill(f) {
     this.trackEntry(f);
+    if (f.role === 'take') return;   // a CRO flatten's closing order (croFlatten): no exit, no fill-rate count
     if (f.role === 'avg') { this.stats.martiFilled++; this.entry.marti++; if (this.cfg.exitMode === 'per-fill') this.exitAtAverage(f.at); return; }
     if (f.role === 'hang') { this.stats.hangsFilled++; return; }
     this.fillRate.add(f.at);              // PR #73: ladder fills set the width (tighter when few, wider when many)
@@ -413,6 +420,28 @@ export class Maker {
     if (lr > 0) p = side === 'SELL' ? Math.min(p, meta.entry * (1 - lr / 10_000)) : Math.max(p, meta.entry * (1 + lr / 10_000));
     p = side === 'SELL' ? Math.max(p, px * (1 + floor)) : Math.min(p, px * (1 - floor));
     return onTick(p, tick, side);   // PR #147: the one rounding rule
+  }
+
+  // CRO flatten (90% of a loss limit used): every order pulled (exits too), and one taker order (limit 10 bp beyond
+  // Paradex's best price) closes the position; never a second one while one is on its way.
+  croFlatten(t, m, px, v) {
+    const why = `CRO flatten${v.why ? ` (${v.why})` : ''}`;
+    this.stats.reasons[why] = (this.stats.reasons[why] || 0) + 1;
+    this.stats.gated++;
+    this.pullAll(t, why);
+    const pos = this.oms.position, pending = this.oms.pendingTakes?.() ?? 0;
+    if (Math.abs(pos) > 1e-12 && Math.abs(pending) < 1e-12 && this.oms.take) {
+      const side = pos > 0 ? 'SELL' : 'BUY';
+      const ref = side === 'BUY' ? (m.apiAsk > 0 ? m.apiAsk : px) : (m.apiBid > 0 ? m.apiBid : px);
+      if (ref > 0) {
+        const tick = this.cfg.tick || 0.1, raw = ref * (1 + (side === 'BUY' ? 10 : -10) / 10_000);
+        this.oms.take({ side, size: Math.abs(pos), limitPx: side === 'BUY' ? Math.floor(raw / tick) * tick : Math.ceil(raw / tick) * tick, meta: { role: 'cro' } }, t);
+        this.stats.croFlattens = (this.stats.croFlattens || 0) + 1;
+        this.log?.({ event: 'cro.flatten', position: pos, why: v.why });
+      }
+    }
+    this.last = { t, quoting: false, reasons: [why] };
+    return this.last;
   }
 
   pullAll(t, why) {

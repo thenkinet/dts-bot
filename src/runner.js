@@ -30,6 +30,7 @@
 // A "managed" strategy (manages: true, e.g. strategies/maker-slot.js, the market maker) keeps its own orders: the runner
 // creates it with create(cfg, deps) and passes every event straight on (tick, reference, flow), solo accounts only.
 import { contractParams, applyVeto } from './quoter.js';
+import { NO_CRO } from './cro.js';
 import { describePortfolio } from './portfolio.js';
 import { OrderBudget, applyProfile } from './order-budget.js';
 import { MarketSpec } from './market-spec.js';
@@ -48,7 +49,7 @@ export const moveBps = (slot) => { const v = Number(slot?.moveBps ?? MOVE_BPS); 
 const HOUR = 3_600_000;
 
 export class StrategyRunner {
-  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = () => null, bookCross = true, log = null, account = null, spec = null, ind = null, env = {} }) {
+  constructor(slot, { strategy, market, oms, now = () => Date.now(), signal = () => null, veto = NO_CRO, bookCross = true, log = null, account = null, spec = null, ind = null, env = {} }) {
     Object.assign(this, { slot, strategy, market, oms, now, signal, veto, bookCross, log });
     // PR #147: the market's tick, size step and minimum order value (market-spec.js), shared by the engine's slots.
     this.spec = spec || new MarketSpec();
@@ -135,12 +136,17 @@ export class StrategyRunner {
     // 1. May it trade at all?
     const day = Math.floor(t / DAY);
     if (day !== this.day) { this.day = day; this.dayStartPnl = pnl ?? 0; this.stoppedFor = null; }
-    const p = applyVeto(contractParams(this.signal(), t), this.veto());
+    // The CRO (cro.js): its veto reads this slot's equity (and its shared account's) now; it can only reduce risk.
+    const v = this.veto({ t, pnl, account: this.account ? this.account.pnl(px) : null });
+    const p = applyVeto(contractParams(this.signal(), t), v);
     const b = this.budget(p);
     const g = this.market.gate(t);
     let reasons = null;
+    // CRO flatten (90% of a loss limit used): pull everything and close the position with one taker order, whatever
+    // the feed gate says (closing only reduces risk). Never more than one closing order on its way at a time.
+    if (v?.flatten) return this.flatten(t, m, px, v);
     if (!g.ok) reasons = g.reasons;
-    else if (p.paused) reasons = ['CRO pause'];
+    else if (p.paused) reasons = [`CRO pause${v?.why ? ` (${v.why})` : ''}`];
     else if (this.stoppedFor === day) reasons = ['daily loss limit'];
     else if (this.account && (reasons = this.account.blocked(t, px))) reasons = [reasons];
     else if (pnl != null && b.dailyLossUsd > 0 && pnl - this.dayStartPnl <= -b.dailyLossUsd) {
@@ -172,6 +178,29 @@ export class StrategyRunner {
     const did = this.apply(t, orders, null, false, takes);
     this.account?.watch(t);
     this.last = { t, trading: true, note: wish.note ?? null, wanted: orders.length, ...did };
+    return this.last;
+  }
+
+  // CRO flatten: no resting order, and a taker order (limit 10 bp beyond Paradex's best price) that closes the position.
+  flatten(t, m, px, v) {
+    const s = this.stats, why = `CRO flatten${v.why ? ` (${v.why})` : ''}`;
+    s.reasons[why] = (s.reasons[why] || 0) + 1;
+    s.gated++;
+    const pos = r8(this.oms.position), pending = this.oms.pendingTakes?.() ?? 0;
+    let takes = [];
+    if (Math.abs(pos) > EPS && Math.abs(pending) < EPS && this.oms.take) {
+      const side = pos > 0 ? 'SELL' : 'BUY', size = this.spec.size(Math.abs(pos));
+      const ref = side === 'BUY' ? (m?.apiAsk > 0 ? m.apiAsk : px) : (m?.apiBid > 0 ? m.apiBid : px);
+      if (size > 0 && ref > 0) {
+        takes = [{ side, size, limitPx: this.spec.price(ref * (1 + (side === 'BUY' ? 10 : -10) / 10_000), side) }];
+        s.croFlattens = (s.croFlattens || 0) + 1;
+        this.log?.({ event: 'cro.flatten', slot: this.slot.id, position: pos, why: v.why });
+      }
+    }
+    // force: a pull and a closing order always pass the order budgets (they only reduce risk).
+    const did = this.apply(t, [], 'cro', true, takes);
+    this.account?.watch(t);
+    this.last = { t, trading: false, reasons: [why], ...did };
     return this.last;
   }
 
