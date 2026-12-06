@@ -22,6 +22,7 @@
 //   profile   PR #140, solo slots: the Paradex profile of its paper account, 'pro' (default) or 'retail' (Paradex's
 //             Retail order limits, order-budget.js); PR #166: or 'propr' (Propr's fees and request limit).
 //             Portfolio slots follow the account's (PORTFOLIO.profile).
+//   venue     PR #169: whose prices the slot trades on: 'paradex' (default) or 'hyperliquid' (venue-view.js; Propr)
 //   settings  the strategy's own settings, on top of its defaults
 //
 // Families and sub-strategies (Thierry, 5 Dec 2026): a strategy FILE is a family; each slot runs it with its own
@@ -77,9 +78,10 @@ export const STRATEGY_SLOTS = [
   //   - Size of a $5k account: lots of 0.005 BTC, target 5 lots (0.025 BTC, ~0.45x leverage), never more than 10.
   //   - dailyLossUsd 150 = Propr's 3% of $5k: the CRO reads the paper balance from it (150 / 3% = $5,000), so its
   //     60/80/90% buffers and the 6% static drawdown ($300) are exactly the challenge's.
-  // Prices: Paradex and the Binance reference today; Hyperliquid's once its feed is in (separate PR), since Propr trades
-  // on Hyperliquid. PAPER ONLY: nothing here talks to Propr.
-  { id: 'ptf', strategy: 'trend-ema', flag: 'SLOT_PTF', account: 'solo', profile: 'propr', cycleMs: 1000,
+  // Prices (PR #169): Hyperliquid's, since Propr trades there (venue-view.js: its best bid / ask, mid as fair price;
+  // takers fill at its best price); the trend signal still reads the Binance reference closes, as trd does. /replay runs
+  // it on Paradex's recorded prices (the replay has no Hyperliquid book). PAPER ONLY: nothing here talks to Propr.
+  { id: 'ptf', strategy: 'trend-ema', flag: 'SLOT_PTF', account: 'solo', profile: 'propr', venue: 'hyperliquid', cycleMs: 1000,
     budget: { maxLots: 10, lot: 0.005, ordersPerHour: 60, dailyLossUsd: 150 },
     settings: { fastMin: 15, slowMin: 60, enterBps: 20, exitBps: 5, targetLots: 5, durationMin: 5, slices: 5, limitBps: 10 } },
   // Build step 4: test strategies #2 and #3, the takers, each alone first (solo: judged on its own; moving one into

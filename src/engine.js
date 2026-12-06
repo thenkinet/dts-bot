@@ -33,6 +33,7 @@ import { VERSION } from './version.js';
 import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
 import { Indicators, IND_KEY } from './indicators.js';
+import { viewFor } from './venue-view.js';
 import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
 import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance, levelFromTicket } from './cro.js';
 import { croStub } from './cro-do.js';
@@ -267,7 +268,8 @@ export class Engine extends DurableObject {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
       const pf = s.account === 'portfolio' ? this._portfolio : null;
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec: this._spec, ind: this._ind,
+      // PR #169: a slot on another venue (ptf: Hyperliquid, where Propr trades) sees that venue's prices (venue-view.js).
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: viewFor(s, marketFromFeed(this._h1), this._h1.feed), oms, bookCross: qc.bookCross, log, account: pf, spec: this._spec, ind: this._ind,
         veto: gateVeto(this._cro, `slot:${s.id}`, pf ? pf.id : null) });
       assertCro(runner, `slot ${s.id}`);
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
