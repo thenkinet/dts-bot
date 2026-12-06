@@ -11,6 +11,7 @@
 // is not alerted every hour (the feed and the engine watch see outages); only 6 failed hours in a row = one WARNING,
 // because then the address may have moved. The saved settings are one small file in the archive bucket.
 import { timed } from './common.js';
+import { PRO_FEES } from './order-budget.js';
 
 export const RULES_KEY = 'v1/_index/paradex-rules.json';   // next to the engine watch and the archive's last-run.json
 export const RULES_WAIT_MS = 10_000;
@@ -62,6 +63,8 @@ export function rulesSummary(r, market) {
     `${market}: tick ${f('price_tick_size')}, size step ${f('order_size_increment')}, min order $${f('min_notional')}, max order ${f('max_order_size')}, max open orders ${f('max_open_orders')}, position limit ${f('position_limit')}.`,
     `Price band ±${pct(f('price_bands_width'))}, trading mode ${f('trading_mode')}.`,
     `Fees: Pro (API) maker ${bp(f('fee_config.api_fee.maker_fee.fee'))} / taker ${bp(f('fee_config.api_fee.taker_fee.fee'))}; Retail maker ${bp(f('fee_config.interactive_fee.maker_fee.fee'))} / taker ${bp(f('fee_config.interactive_fee.taker_fee.fee'))}; RPI maker ${bp(f('fee_config.rpi_fee.maker_fee.fee'))}.`,
+    // PR #156: Paradex's base settings, not what we charge: say so, so the two are never confused.
+    `(These are Paradex's base settings. Our paper books and replay charge the fee page's Pro rates: taker ${PRO_FEES.takerFeeBps} bp, maker ${PRO_FEES.makerFeeBps} bp.)`,
   ].join('\n');
 }
 
