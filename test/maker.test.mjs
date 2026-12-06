@@ -128,7 +128,8 @@ await t('Paper book: rests after the ack, fills on a trade through our price, a 
   assert.equal(o.onTrade({ at: 20, px: 101, sz: 1, side: 'SELL' }).length, 0, 'traded above our bid');
   assert.equal(o.onTrade({ at: 20, px: 100, sz: 1, side: 'BUY' }).length, 0, 'a taker buy never hits a bid');
   o.cancel(id, 30);
-  assert.equal(o.onTrade({ at: 35, px: 100, sz: 0.0001, side: 'SELL' }).length, 1, 'cancel still on its way');
+  assert.equal(o.onTrade({ at: 35, px: 100, sz: 0.0001, side: 'SELL' }).length, 0, 'PR #165: a trade AT our price fills nothing');
+  assert.equal(o.onTrade({ at: 35, px: 99.9, sz: 0.0001, side: 'SELL' }).length, 1, 'cancel still on its way');
   assert.equal(o.position, 0.0001); assert.equal(o.inflight(36).length, 1);
   assert.equal(o.onTrade({ at: 45, px: 99, sz: 1, side: 'SELL' }).length, 0, 'cancel landed');
   near(o.pnl(100), -0.0001 * 100 * 0.5e-4, 1e-12, 'only the maker fee');
@@ -188,7 +189,7 @@ await t('Fast cancel: a 2 bp Binance drop within 200 ms pulls the bids at once a
     const q = rig(env);
     q.mk.tick(q.go(100));
     const b = q.oms.resting().filter((o) => o.side === 'BUY').sort((x, y) => y.price - x.price)[0];
-    q.oms.onTrade({ at: q.go(20), px: b.price, sz: 0.0002, side: 'SELL' });
+    q.oms.onTrade({ at: q.go(20), px: b.price - 0.1, sz: 0.0002, side: 'SELL' });
     q.mk.onReference(q.go(10), 100_000); q.mk.onReference(q.go(50), 100_030);   // +3 bp: asks pulled
     assert.equal(q.oms.resting().some((o) => o.role === 'hang'), stays, JSON.stringify(env));
   }
@@ -198,7 +199,7 @@ await t('Hanging orders: a bid fill leaves a reduce-only exit where the paired a
   const r = rig();
   r.mk.tick(r.go(100));
   const bid = r.oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
-  r.oms.onTrade({ at: r.go(20), px: bid.price, sz: 0.0002, side: 'SELL' });
+  r.oms.onTrade({ at: r.go(20), px: bid.price - 0.1, sz: 0.0002, side: 'SELL' });
   assert.equal(r.oms.position, 0.0002);
   const exit = r.oms.resting().find((o) => o.role === 'hang');
   assert.equal(exit.side, 'SELL'); near(exit.price, bid.price * 1.0008, 0.11, 'half 4 bp: 8 bp above the fill'); assert.equal(exit.size, 0.0002);
@@ -209,7 +210,7 @@ await t('Hanging orders: a bid fill leaves a reduce-only exit where the paired a
   // a ladder ask closes the position instead: the exit goes at the next tick
   const la = r.oms.resting().filter((o) => o.side === 'SELL' && o.role === 'ladder').sort((a, b) => a.price - b.price)[0];
   if (la.price < exit.price) {
-    r.oms.onTrade({ at: r.go(20), px: la.price, sz: 0.0002, side: 'BUY' });
+    r.oms.onTrade({ at: r.go(20), px: la.price + 0.1, sz: 0.0002, side: 'BUY' });
     r.mk.tick(r.go(100));
     assert.ok(!r.oms.resting().some((o) => o.id === exit.id), 'exit dropped once flat');
   }
@@ -217,7 +218,7 @@ await t('Hanging orders: a bid fill leaves a reduce-only exit where the paired a
   const r2 = rig({ QUOTE_HANG_MAX_S: '2' });
   r2.mk.tick(r2.go(100));
   const b2 = r2.oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
-  r2.oms.onTrade({ at: r2.go(20), px: b2.price, sz: 0.0002, side: 'SELL' });
+  r2.oms.onTrade({ at: r2.go(20), px: b2.price - 0.1, sz: 0.0002, side: 'SELL' });
   r2.mk.tick(r2.go(2500));
   assert.equal(r2.oms.resting().filter((o) => o.role === 'hang').length, 0, 'dropped after QUOTE_HANG_MAX_S');
 });
@@ -256,7 +257,7 @@ await t('Live wiring: the Observer ticks the Maker; Binance prices and Paradex t
   near(mk.last.centre.price, 100_030, 0.5);
   const bid = oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
   clock += 50;
-  f.onParadex('trades', { id: 't1', price: String(bid.price), size: '0.0002', side: 'SELL', created_at: clock }, clock);
+  f.onParadex('trades', { id: 't1', price: String(bid.price - 0.1), size: '0.0002', side: 'SELL', created_at: clock }, clock);
   assert.equal(oms.position, 0.0002, 'paper fill from a live trade');
   clock += 10;
   f.onBinance({ kind: 'bbo', symbol: 'BTCUSDT', bid: 99_970, ask: 99_972, at: clock });   // -3 bp
@@ -281,7 +282,7 @@ await t('Tuning record (PR #66): each order\'s life and how it ended, the centre
   const c0 = mk.last.centre.price;
   const bid = oms.resting().filter((o) => o.side === 'BUY').sort((a, b) => b.price - a.price)[0];
   clock += 50;
-  f.onParadex('trades', { id: 't1', price: String(bid.price), size: String(bid.size), side: 'SELL', created_at: clock }, clock);
+  f.onParadex('trades', { id: 't1', price: String(bid.price - 0.1), size: String(bid.size), side: 'SELL', created_at: clock }, clock);
   const fill = obs.fills[0];
   assert.equal(fill.length, 7); assert.equal(fill[5], c0, 'centre at the fill'); assert.ok(fill[6] > 0, 'fee');
   const filled = obs.orders.find((o) => o[7] === 1);
@@ -527,11 +528,11 @@ await t('PR #75 positions: how long each stayed open, and whether an exit closed
   const mk = new Maker(c, { market, oms, now: () => clock });
   mk.tick(0);
   const bid = Math.max(...oms.resting().filter((o) => o.side === 'BUY').map((o) => o.price));
-  oms.onTrade({ at: 100, px: bid, sz: 0.0002, side: 'SELL' });
+  oms.onTrade({ at: 100, px: bid - 0.1, sz: 0.0002, side: 'SELL' });
   const exit = oms.resting().find((o) => o.role === 'hang');
   assert.ok(exit, 'an exit hangs');
   for (clock = 200; clock <= 45_000; clock += 100) mk.tick(clock);
-  oms.onTrade({ at: 45_000, px: exit.price, sz: 0.0002, side: 'BUY' });
+  oms.onTrade({ at: 45_000, px: exit.price + 0.1, sz: 0.0002, side: 'BUY' });
   const T = mk.status(45_000).track;
   assert.equal(T.cycles.n, 1); assert.equal(T.cycles.byExit, 1); near(T.cycles.exitAvgMs, 44_900, 1, 'open from 100 ms to 45 s');
   assert.equal(T.levels.BUY.length, 5); assert.equal(T.levels.flat.length, 5);
@@ -603,7 +604,7 @@ await t('PR #76 exits: move toward the entry as they age, then a small loss; alw
   near(mk.exitPrice(meta, 'BUY', 600_000, 101_000), 100_020, 0.11, 'a short position: mirrored');
   mk.tick(0);
   const bid = Math.max(...oms.resting().filter((o) => o.side === 'BUY').map((o) => o.price));
-  oms.onTrade({ at: 100, px: bid, sz: 0.0002, side: 'SELL' });
+  oms.onTrade({ at: 100, px: bid - 0.1, sz: 0.0002, side: 'SELL' });
   const first = oms.resting().find((o) => o.role === 'hang');
   px = first.meta.entry;                                   // price back at the entry
   for (clock = 200; clock <= 400_000; clock += 100) mk.tick(clock);
@@ -642,7 +643,7 @@ await t('PR #76 average exit (Thierry): one exit for the whole position at avera
     if (oms.position <= 1e-12) break;
   }
   if (oms.position > 1e-12) assert.ok(exits()[0].price < fresh, 'aged toward breakeven');
-  oms.onTrade({ at: clock, px: exits()[0]?.price ?? px, sz: 1, side: 'BUY' });
+  oms.onTrade({ at: clock, px: (exits()[0]?.price ?? px) + 0.1, sz: 1, side: 'BUY' });
   assert.ok(mk.stats.cycles.byExit >= 1 || oms.position <= 1e-12, 'closed by the exit');
 });
 
@@ -728,28 +729,44 @@ await t('PR #88 adaptive rest: fewer fills -> longer rest, more -> much shorter,
   assert.equal(restFor(quoteConfig({ ...ENV, QUOTE_MIN_REST_S: '30' }), { fillMult: 0.5 }), 30_000, 'off: fixed');
 });
 
-await t('PR #92 book cross: the best opposite price reaching a live order fills it at our price, maker fee', () => {
+await t('PR #92 + PR #165 book cross: only a best opposite price strictly THROUGH a live order fills it, up to the size there, at our price, maker fee', () => {
   let clock = 0;
   const oms = new PaperOms({ now: () => clock, makerFeeBps: 0.5 });
   const b = oms.place({ side: 'BUY', price: 100_000, size: 0.0004 }, 0);
   const a = oms.place({ side: 'SELL', price: 100_100, size: 0.0004 }, 0);
-  assert.equal(oms.onBook(5, 99_990, 99_995).length, 0, 'not live yet (ack)');
-  assert.equal(oms.onBook(100, 99_990, 100_010).length, 0, 'not crossed');
-  const f = oms.onBook(200, 99_980, 100_000);
+  assert.equal(oms.onBook(5, 99_990, 99_995, 1, 1).length, 0, 'not live yet (ack)');
+  assert.equal(oms.onBook(100, 99_990, 100_010, 1, 1).length, 0, 'not crossed');
+  assert.equal(oms.onBook(150, 99_980, 100_000, 1, 1).length, 0, 'PR #165: the best ask touching our bid fills nothing');
+  const f = oms.onBook(200, 99_980, 99_999.9, 1, 1);
   assert.equal(f.length, 1); assert.equal(f[0].id, b); assert.equal(f[0].price, 100_000); assert.equal(f[0].size, 0.0004); assert.equal(f[0].how, 'book');
   near(f[0].fee, 0.0004 * 100_000 * 0.5 / 1e4, 1e-9, 'maker fee');
   assert.equal(oms.position, 0.0004);
-  assert.equal(oms.onBook(300, 100_100, 100_120)[0].id, a, 'best bid reaches our ask');
+  assert.equal(oms.onBook(250, 100_100, 100_120, 1, 1).length, 0, 'best bid touching our ask: nothing');
+  assert.equal(oms.onBook(300, 100_100.1, 100_120, 1, 1)[0].id, a, 'best bid through our ask');
   assert.equal(oms.position, 0);
   // an order already crossed when it went live is not filled (post-only would refuse it)
   const c = oms.place({ side: 'BUY', price: 100_200, size: 0.0004 }, 400);
-  assert.equal(oms.onBook(500, 100_150, 100_190).length, 0, 'crossed from the start: left alone');
-  assert.equal(oms.onBook(600, 100_150, 100_250).length, 0, 'uncrossed');
-  assert.equal(oms.onBook(700, 100_150, 100_200)[0].id, c, 'then crossed: fills');
+  assert.equal(oms.onBook(500, 100_150, 100_190, 1, 1).length, 0, 'crossed from the start: left alone');
+  assert.equal(oms.onBook(600, 100_150, 100_250, 1, 1).length, 0, 'uncrossed');
+  assert.equal(oms.onBook(700, 100_150, 100_199.9, 1, 1)[0].id, c, 'then crossed: fills');
   // a cancelled order whose cancel has landed is not filled
   const d = oms.place({ side: 'SELL', price: 100_300, size: 0.0004 }, 800);
-  oms.onBook(900, 100_150, 100_400); oms.cancel(d, 1000);
-  assert.equal(oms.onBook(1100, 100_300, 100_400).length, 0, 'cancelled');
+  oms.onBook(900, 100_150, 100_400, 1, 1); oms.cancel(d, 1000);
+  assert.equal(oms.onBook(1100, 100_300.1, 100_400, 1, 1).length, 0, 'cancelled');
+  // PR #165 size: capped by the size at the crossing price; the same crossing fills once; the rest waits for a new one
+  const e = oms.place({ side: 'BUY', price: 100_000, size: 0.0004 }, 1200);
+  oms.onBook(1300, 99_900, 100_100, 1, 1);
+  assert.equal(oms.onBook(1400, 99_900, 99_999.9, 1, null).length, 0, 'no size known at the crossing price: no fill');
+  const p1 = oms.onBook(1500, 99_900, 99_999.9, 1, 0.0001);
+  assert.equal(p1[0].id, e); assert.equal(p1[0].size, 0.0001, 'only the 0.0001 BTC sitting at that ask');
+  assert.equal(oms.onBook(1600, 99_900, 99_999.9, 1, 0.0001).length, 0, 'same crossing still showing: not counted twice');
+  oms.onBook(1700, 99_900, 100_100, 1, 1);
+  near(oms.onBook(1800, 99_900, 99_999.8, 1, 5)[0].size, 0.0003, 1e-12, 'back on our side, crossed again: the rest fills');
+  // two of our bids share the size at the crossing price, best price first
+  const g1 = oms.place({ side: 'BUY', price: 100_000, size: 0.0004 }, 1900), g2 = oms.place({ side: 'BUY', price: 99_999, size: 0.0004 }, 1900);
+  oms.onBook(2000, 99_900, 100_100, 1, 1);
+  const sh = oms.onBook(2100, 99_900, 99_998, 1, 0.0005);
+  assert.deepEqual(sh.map((x) => [x.id, x.size]), [[g1, 0.0004], [g2, 0.0001]]);
   // off: the maker does not call it
   assert.equal(quoteConfig({ ...ENV, QUOTE_BOOK_CROSS: 'off' }).bookCross, false);
   assert.equal(quoteConfig(ENV).bookCross, true);
@@ -807,7 +824,8 @@ await t('PR #94 RPI orders: only an RPI trade THROUGH our price fills them, neve
   assert.equal(oms.counts.rpiFills, 1);
   // a Pro order still fills on an RPI trade (a Retail taker walking the book reaches Pro orders too), as before
   const q = oms.place({ side: 'SELL', price: 100_100, size: 0.0004 }, 600);
-  assert.equal(oms.onTrade({ at: 700, px: 100_100, sz: 1, side: 'BUY', rpi: true })[0].id, q);
+  assert.equal(oms.onTrade({ at: 700, px: 100_100, sz: 1, side: 'BUY', rpi: true }).length, 0, 'PR #165: at our price, nothing');
+  assert.equal(oms.onTrade({ at: 700, px: 100_100.1, sz: 1, side: 'BUY', rpi: true })[0].id, q);
 });
 
 await t('PR #94 Pro + RPI: an RPI ladder in the Retail book beside the Pro one, one MAX_POSITION; none without a Retail book', () => {

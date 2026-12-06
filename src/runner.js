@@ -118,7 +118,7 @@ export class StrategyRunner {
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
     this.oms.onTakes?.(t, m.apiBid, m.apiAsk);   // build step 4: taker orders that have reached Paradex
-    if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
+    if (this.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk, m.apiBidSz, m.apiAskSz);
     const px = this.markPx(m);
     if (this.lastAt != null && t - this.lastAt < cycleMs(this.slot)) {
       const mv = moveBps(this.slot);

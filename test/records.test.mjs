@@ -35,7 +35,7 @@ await t('paper book: NEW, OPEN, part fill, CLOSED with reason, same tables as an
   oms.records = paperLedgerHooks(l);
   const a = oms.place({ side: 'BUY', price: 100, size: 2 }, 1000);
   const b = oms.place({ side: 'SELL', price: 101, size: 1, role: 'rpi' }, 1000);
-  oms.onTrade({ at: 1020, px: 100, sz: 0.5, side: 'SELL' });   // part fill of the bid
+  oms.onTrade({ at: 1020, px: 99.9, sz: 0.5, side: 'SELL' }); // part fill of the bid (PR #165: one tick through)
   let d = l.drain(59_999, 100.5);
   assert.deepEqual(d.orders.map((r) => [r[1], r[2], r[7]]), [[a, 'NEW', 2], [a, 'OPEN', 2], [b, 'NEW', 1], [b, 'OPEN', 1], [a, 'OPEN', 1.5]]);
   assert.equal(d.fills.length, 1);

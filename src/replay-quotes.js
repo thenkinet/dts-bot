@@ -4,7 +4,7 @@
 //
 // Events, time-ordered:
 //   { at, kind: 'ref', px, src }                    Binance reference (perp mid USD, or spot)
-//   { at, kind: 'paradex', level, bid, ask, vamp, rb, ra }  Paradex level (Retail mid, else API VAMP), API best bid/ask, API VAMP, Retail best bid/ask
+//   { at, kind: 'paradex', level, bid, ask, bidSz, askSz, vamp, rb, ra }  Paradex level (Retail mid, else API VAMP), API best bid/ask (+ sizes), API VAMP, Retail best bid/ask
 //   { at, kind: 'trade', px, sz, side, rpi, informed? }  a Paradex trade (side = the taker's; rpi = filled by RPI liquidity)
 //
 // PR #69, RPI maker (env QUOTE_VENUE = "rpi", replay only): the same quoting, but posted as RPI orders from the Pro
@@ -71,7 +71,7 @@ export class QuoteReplay {
       const oms = this.oms, onDone = oms.onDone, onTrade = oms.onTrade.bind(oms), onBook = oms.onBook.bind(oms);
       oms.onDone = (o, t, how) => { onDone?.(o, t, how); cc.onDone(o, t, how); };
       oms.onTrade = (tr) => { const out = onTrade(tr); cc.onTrade(tr); return out; };
-      oms.onBook = (t, bid, ask) => { const out = onBook(t, bid, ask); cc.onBook(t, bid, ask); return out; };
+      oms.onBook = (t, bid, ask, bs, as) => { const out = onBook(t, bid, ask, bs, as); cc.onBook(t, bid, ask, bs, as); return out; };
     }
     this.informed = 0; this.informedHit = 0; this.events = 0; this.refs = { perp: 0, spot: 0 };
     this.rpiTrades = 0;   // trades marked RPI seen (the only ones an RPI maker can be filled by)
@@ -144,6 +144,7 @@ export class ReplayMarket {
     const retailMid = p?.rb > 0 && p?.ra > 0 ? (p.rb + p.ra) / 2 : null;
     return marketSnapshot({
       reference: this.reference(t ?? this.now()), apiVamp: p?.vamp ?? null, apiBid: b?.bid ?? null, apiAsk: b?.ask ?? null,
+      apiBidSz: this.rpi ? null : p?.bidSz ?? null, apiAskSz: this.rpi ? null : p?.askSz ?? null,   // PR #165: size at the best prices
       apiBid2: this.rpi ? null : p?.bid2 ?? null, apiAsk2: this.rpi ? null : p?.ask2 ?? null,   // PR #150: known when the book was recorded
       retailBid: p?.rb, retailAsk: p?.ra, retailVamp: p?.retailVamp ?? retailMid,   // rows before the Retail VAMP column: its mid
     });
@@ -281,7 +282,7 @@ export function describeSlotReplay(slots, portfolio = null) {
 // One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
 export function rowsToEvents(minute) {
   const cols = minute?.cols || [], ix = (c) => cols.indexOf(c);
-  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp'), buy: ix('perpBuy'), sell: ix('perpSell') };
+  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), bidSz: ix('bidSize'), askSz: ix('askSize'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp'), buy: ix('perpBuy'), sell: ix('perpSell') };
   const v = (r, i) => (i < 0 || r[i] == null || r[i] === '' ? null : Number(r[i]));
   const ev = [];
   for (const r of minute?.rows || []) {
@@ -289,7 +290,7 @@ export function rowsToEvents(minute) {
     const perp = v(r, I.perp), spot = v(r, I.spot), ref = perp ?? spot;
     if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot', perp, spot });   // PR #129: both prices kept
     const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
-    if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, vamp: fair, retailVamp: v(r, I.rv), rb, ra });
+    if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, bidSz: v(r, I.bidSz), askSz: v(r, I.askSz), vamp: fair, retailVamp: v(r, I.rv), rb, ra });
     // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)
     const buy = v(r, I.buy), sell = v(r, I.sell);
     ev.push({ at: t, kind: 'flow', net: buy == null || sell == null ? null : buy - sell, buy, sell });   // PR #105: buy and sell kept for the internal ω
@@ -383,7 +384,7 @@ export function describeReplay(out) {
     `With today's settings: quoting ${n((100 * s.quoting) / Math.max(1, s.ticks), 0)}% of the time, average κ ${n(first.st.avgKappa)} (contract default 5), fast cancels ${s.fastCancels}, exits ${s.hangs} (filled ${s.hangsFilled}), max position ${n(s.maxAbsPos, 5)} BTC${top ? `, not quoting ${n((100 * (s.ticks - s.quoting)) / Math.max(1, s.ticks), 0)}% (mostly: ${top[0]})` : ''}.`,
     '',
     'fills = paper fills · mkout = average bp the price moved for us 1 s after a fill (below 0 = picked off) · PnL after fees · DD = worst drop from the best PnL · ord/m = orders sent + cancelled per minute · near = average bp from centre to our nearest quote.',
-    'Paper fills assume any trade through our price would have hit us: compare the rows, do not read the PnL as a forecast.',
+    'Paper fills (PR #165 full-cross rule) count only a trade or a best price strictly through our price: compare the rows, do not read the PnL as a forecast.',
     '',
     qualityTable(out.runs),
     ...(out.slots?.length ? ['', describeSlotReplay(out.slots, out.portfolio)] : []),
@@ -454,7 +455,7 @@ export function trackLine(r) {
     + `Average lots per level, nearest first: bids ${T.levels.BUY.map(n).join(' ')}, asks ${T.levels.SELL.map(n).join(' ')} (beta when flat: ${T.levels.flat.join(' ')}).`;
 }
 
-// PR #93: fills by how (a trade through our price, or the Pro best price reaching our order, PR #92) and how
+// PR #93: fills by how (a trade through our price, or the Pro best price going through our order, PR #92 / #165) and how
 // long each run sat in a position or at MAX_POSITION, for today and the 'trades only' row.
 export function rangeLine(runs) {
   const one = (r) => {

@@ -152,8 +152,8 @@ export function quoteConfig(env = {}) {
     requoteMaxBps: Math.max(0, num(env.QUOTE_REQUOTE_MAX_BPS, 3)),
     invWiden: Math.max(0, num(env.QUOTE_INV_WIDEN, 1)),                 // side that adds to the position: x (1 + this x |pos|/max)
     premiumTauMs: Math.max(1000, num(env.QUOTE_PREMIUM_TAU_S, 60) * 1000),
-    // PR #92 (Thierry): paper fills also when Paradex's best opposite price reaches our resting order, not only
-    // when a trade prints through it. "off" = trades only (as before).
+    // PR #92 (Thierry): paper fills also when Paradex's best opposite price crosses our resting order, not only
+    // when a trade prints through it (PR #165: strictly through, up to the size there). "off" = trades only.
     bookCross: env.QUOTE_BOOK_CROSS !== 'off',
     makerFeeBps: num(env.QUOTE_MAKER_FEE_BPS, 0.5),               // Pro maker fee, for the paper PnL
     // PR #94 (Thierry): the "Pro + RPI" paper book. QUOTE_RPI = "on": besides the Pro ladder, an RPI ladder rests in
