@@ -51,7 +51,7 @@ await t('family: four maker slots, one per paper book, replay only (the engine r
   assert.ok(runningSlots(on).every((s) => s.strategy !== 'maker'), 'not even with their flag on');
   assert.ok(runningSlots({}, { drills: true }).every((s) => s.strategy !== 'maker'), '/replay runs none unless asked (no extra cost)');
   assert.equal(runningSlots({ SLOT_MK_PRO: 'on' }, { drills: true }).filter((s) => s.strategy === 'maker').length, 1, '/replay SLOT_MK_PRO=on runs one');
-  assert.deepEqual(SLOT_IDS, ['fsq', 'pfa', 'pfb', 'trd', 'tkr', 'twp', 'qmm'], 'engine slots unchanged');
+  assert.deepEqual(SLOT_IDS, ['fsq', 'pfa', 'pfb', 'trd', 'ptf', 'tkr', 'twp', 'qmm'], 'engine slots unchanged');
 });
 
 await t('managed: a maker slot refuses the shared portfolio account', () => {
