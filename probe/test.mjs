@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s === '@cloudflare/containers') return { url: 'data:text/javascript,export class Container {}', shortCircuit: true }; return n(s, c); }`));
-const { default: worker, runProbe, describe, slots, describeSlots, pickSlot, forgetPick } = await import('./src/index.js');
+const { ProbeBox, default: worker, runProbe, describe, slots, describeSlots, pickSlot, forgetPick } = await import('./src/index.js');
 
 const net = (blocked) => async (url, init) => {
   if (init?.method && init.method !== 'GET') throw new Error('only reads');
@@ -124,5 +124,12 @@ assert.equal((await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/tim
 assert.equal((await worker.fetch(new Request('https://dts-probe/rest/fapi/v1/time', { method: 'POST' }), restEnv)).status, 405);
 assert.match(describeSlots({ 'relay-1': { where: 'colo=NRT', clock: { rttMs: 4 }, rest: { calls: 5, refused: 1, limited: 0, lastWeight: '12' } } }), /REST \(PR #70\): 5 calls to Binance, 1 refused \(not allowed\), 0 over the limit, Binance weight used 12\/min/);
 forgetPick();
+// PR #158: an idle slot is stopped hard (destroy), not with the SIGTERM the old image ignored.
+{
+  const b = new ProbeBox(); let destroyed = 0; b.destroy = async () => { destroyed++; };
+  b.container = { running: true }; await b.onActivityExpired(); assert.equal(destroyed, 1);
+  b.container = { running: false }; await b.onActivityExpired(); assert.equal(destroyed, 1, 'nothing to stop');
+  assert.equal(b.sleepAfter, '3m');
+}
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');

@@ -229,3 +229,8 @@ http.createServer(async (req, res) => {
   if (!req.url.startsWith('/perp')) { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 }).listen(8080);
+
+// PR #158 (cost): Cloudflare stops an idle container with SIGTERM. Node started as the container's first
+// process (PID 1) ignores SIGTERM unless it says what to do, so the stop did nothing and every relay slot
+// ever woken kept running (and billing) until the next deploy: 5 copies instead of 1. Now it exits.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
