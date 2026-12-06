@@ -34,7 +34,7 @@ const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_Q
 // PR #157 (Thierry: "Can I follow the qmm strategy on my dashboard"): the strategy slots (slots.js SLOT_IDS; a test
 // checks they match) can be picked like a book. Their quotes, fills, orders and markouts are saved by the same rules
 // (slot-view.js) under h1qs:<slot>: and h1ms:<slot>:, from this PR on.
-export const SLOT_VIEWS = ['fsq', 'pfa', 'pfb', 'trd', 'tkr', 'twp', 'qmm'];
+export const SLOT_VIEWS = ['fsq', 'pfa', 'pfb', 'trd', 'ptf', 'tkr', 'twp', 'qmm'];
 export const isSlotView = (v) => SLOT_VIEWS.includes(v);
 // Any ?book= value -> a book or a slot ('pro' when unknown). The dashboard's views use this; /quotes keeps parseBook.
 export const parseView = (b) => (BOOKS.includes(b) || isSlotView(b) ? b : 'pro');
