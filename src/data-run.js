@@ -20,7 +20,7 @@ export const JOB_PREFIXES = [ROWS_PREFIX, TRADES_PREFIX];
 export const DESK_FILE_MAX = 30 * 1024 * 1024;   // a file handed back from the desk (Durable Object calls carry at most 32 MB)
 
 // The wrangler.toml settings the replay and the flow study use (never a secret): the desk has none of its own.
-const SETTING = /^(QUOTE_|QUOTING$|FLOW_|MAX_POSITION$|ORDER_SIZE$|MARKET$|SLOT_)/;   // PR #133: SLOT_ = which strategy slots run
+const SETTING = /^(QUOTE_|QUOTING$|FLOW_|MAX_POSITION$|ORDER_SIZE$|MARKET$|SLOT_|MAX_DAILY_LOSS$|CRO_PLAN$)/;   // PR #133: SLOT_ = which strategy slots run; PR #163: the CRO's plan and the daily loss
 const SECRETISH = /KEY|TOKEN|SECRET|ACCOUNT|PASSWORD|CHAT|USER_ID/;
 export function jobSettings(env) {
   const out = {};

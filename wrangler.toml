@@ -140,6 +140,13 @@ LATENCY_TEST = "on"              # "on" = the command works; anything else = it 
 MAX_POSITION = "0.002"           # hard cap on |position| (PR #75, Thierry: 10 lots of 0.0002, room for the beta shape and the martingale).
                                  # It ALSO caps live trading (signals, /flatten) once the bot is unpaused. Checked before every order
 MAX_DAILY_LOSS = "10"            # USD drop in account value since 00:00 UTC that halts the bot
+CRO_PLAN = "propr-1step"         # The CRO (cro.js, Thierry 6 Dec: Propr's metrics). "propr-1step": daily loss 3% of the start-of-day equity (00:00 UTC),
+                                 # max drawdown 6% of the starting balance (static). "propr-2step": daily 5%, max drawdown 8% below the equity peak
+                                 # (trailing, stops at the starting balance). The real account keeps MAX_DAILY_LOSS above as an extra dollar cap (the
+                                 # smaller wins); MAX_POSITION stays a separate cap. Paper books and slots get a paper balance at which the plan's daily
+                                 # percent equals their dollar daily stop (book $10 -> $333 with 3%). At 60% of a limit used the CRO shrinks (half size,
+                                 # 1.5x wider, q* at most half), at 80% pauses new risk, at 90% flattens (paper: closes the position)
+                                 # There is no switch to turn the CRO off: every paper book and slot obeys its tickets; no fresh ticket = no new risk.
 FLATTEN_CAP_BPS = "100"          # /flatten: IOC limit at most 1% beyond the touch
 DISASTER_STOP_BPS = "500"        # every position carries a reduce-only stop 5% beyond its entry, resting at Paradex
 
@@ -176,9 +183,17 @@ class_name = "AppDesk"
 tag = "v1"
 new_sqlite_classes = ["Control", "Engine"]
 
+[[durable_objects.bindings]]
+name = "CRO"                     # The CRO (cro.js, cro-do.js), its own object beside the pause flag: loss limits per scope, tickets. Never trades.
+class_name = "Cro"
+
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AppDesk"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Cro"]
 
 # Cloudflare's own version id and upload time for the running code, shown by /version.
 [version_metadata]

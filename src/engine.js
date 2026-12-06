@@ -34,6 +34,8 @@ import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
 import { Indicators, IND_KEY } from './indicators.js';
 import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
+import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance } from './cro.js';
+import { croStub } from './cro-do.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
 // in the alarm handler (alarms never overlap). Latest signal wins: older queued signals are
@@ -52,6 +54,11 @@ export const execConfig = (env) => ({
   pollMs: DEFAULTS.pollMs,
 });
 export const RECONCILE_MS = 60_000;
+export const CRO_REPORT_MS = 30_000;         // the CRO gets each scope's equity and sends fresh tickets every 30 s (they last 3 min)
+// Every paper book and strategy slot the engine starts must obey the CRO: one without its veto is refused (never started).
+export function assertCro(x, what) {
+  if (!x || x.veto === NO_CRO || !x.veto?.cro) throw new Error(`${what}: started without the CRO veto (refused)`);
+}
 export const RETRY_MS = 10_000;              // a signal that could not start is retried this soon
 export const MAX_START_TRIES = 3;
 export const SIGNAL_HOLD_MAX_MS = 20 * 60_000;   // PR #61: a signal waits at most this long for a Paradex release to end
@@ -166,6 +173,7 @@ export class Engine extends DurableObject {
     // size in memory, saves nothing; stops by itself after 3 h. Shown by /depthsize.
     this._depth ||= new DepthSizer();
     this._h1.feed.depthSize = this._depth;
+    this.startCro();     // the CRO's local gate (cro.js), before any book or slot: each of them obeys it
     this.startBooks();   // PR #149: the paper books and the market spec (moved, unchanged)
     this.startSlots();   // PR #149: the strategy slots and the shared indicators (moved, unchanged)
     return this._h1;
@@ -215,12 +223,13 @@ export class Engine extends DurableObject {
     if (quoteConfig(env).mode === 'shadow') {
       for (const b of runningBooks(env)) {
         const c = quoteConfig({ ...env, ...b.env });
-        const maker = new Maker(c, { market: marketFromFeed(this._h1),
+        const maker = new Maker(c, { market: marketFromFeed(this._h1), veto: gateVeto(this._cro, `book:${b.id}`),
           oms: new PaperOms(b.rpi ? { makerFeeBps: c.makerFeeBps, rpiFeeBps: c.rpiFeeBps } : { makerFeeBps: c.makerFeeBps }),
           log: b.id === 'pro' ? (e) => console.log(JSON.stringify(e)) : (e) => console.log(JSON.stringify({ ...e, book: b.id })) });
         // The main book records into the Observer itself; the others into their own book (obs.addBook, PR #94).
         if (b.id === 'pro') attachMaker(this._h1, maker); else attachMaker(this._h1, maker, this._h1.addBook(b.id));
         maker.oms.records = paperLedgerHooks(this._h1.ledger(b.id));   // PR #122: its exchange-style records
+        assertCro(maker, `book ${b.id}`);
         this._makers[b.id] = maker;
         spec.listeners.add((sp) => { maker.cfg.tick = sp.tick; });
       }
@@ -257,13 +266,75 @@ export class Engine extends DurableObject {
       const qc = quoteConfig(env);
       const oms = new PaperOms({ makerFeeBps: qc.makerFeeBps, idPrefix: s.id });
       const pf = s.account === 'portfolio' ? this._portfolio : null;
-      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec: this._spec, ind: this._ind });
+      const runner = new StrategyRunner(s, { strategy: STRATEGIES[s.strategy], market: marketFromFeed(this._h1), oms, bookCross: qc.bookCross, log, account: pf, spec: this._spec, ind: this._ind,
+        veto: gateVeto(this._cro, `slot:${s.id}`, pf ? pf.id : null) });
+      assertCro(runner, `slot ${s.id}`);
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
       // PR #157: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.
       this._slotViews[s.id] = attachSlotRecords(this._h1, runner);
     }
+  }
+
+  // The CRO (cro.js, cro-do.js). The engine keeps a local copy of the CRO's tickets (CroGate): every 100 ms step a
+  // book or slot compares its equity with its ticket's floors (a local read, nothing awaited). Every CRO_REPORT_MS the
+  // engine sends each scope's equity to the CRO object and gets fresh tickets back, in the background. No answer for
+  // 3 minutes (TICKET_MS) = every gate pauses: no new risk. The CRO never places, changes or cancels an order.
+  startCro() {
+    this._cro = new CroGate();
+    this._croSession = Date.now();   // paper PnL restarts from 0 with the engine: so does its CRO bookkeeping
+    this._croNext = 0; this._croBusy = false;
+    this._h1.runners.add((t) => this.croTick(t));
+  }
+
+  croTick(t) {
+    if (this._croBusy || t < this._croNext) return;
+    const stub = croStub(this.env);
+    this._croNext = t + CRO_REPORT_MS;
+    if (!stub) return;   // no CRO bound: no tickets, so every book and slot stays paused (fail-safe)
+    const reports = this.croReports(t);
+    if (!reports.length) { this._croNext = t + 5_000; return; }
+    this._croBusy = true;
+    timed(stub.report(reports, Date.now()), 10_000, 'CRO').then((r) => {
+      this._cro.set(r?.tickets, Date.now());
+      for (const c of r?.changes || []) console.log(JSON.stringify({ event: 'cro.level', ...c }));
+      // A book or slot with no price yet had no ticket: asked again in 5 s, not 30.
+      const expected = Object.keys(this._makers || {}).length + Object.keys(this._runners || {}).length;
+      if (reports.length < expected || reports.some((x) => !this._cro.tickets[x.scope])) this._croNext = Date.now() + 5_000;
+    }).catch((e) => {
+      console.log(JSON.stringify({ event: 'cro.report_failed', error: String(e.message || e) }));
+      this._croNext = Date.now() + 5_000;
+    }).finally(() => { this._croBusy = false; });
+  }
+
+  // Each scope's equity now, measured by the Propr plan in CRO_PLAN (cro.js PLANS). Paper: a balance at which the plan's
+  // daily percent equals its dollar daily stop (paperBalance), plus its PnL at the fair price since the engine started
+  // (session). Real account: its value, with MAX_DAILY_LOSS kept as an extra dollar cap on the daily loss.
+  croReports(t) {
+    const env = this.env, out = [], planName = env.CRO_PLAN || DEFAULT_PLAN, plan = planOf(planName);
+    const pxOf = (m) => (m?.apiVamp > 0 ? m.apiVamp : m?.reference?.price > 0 ? m.reference.price : null);
+    const paper = (scope, pnl, dailyUsd, label) => {
+      const bal = paperBalance(dailyUsd, plan);
+      if (bal > 0 && Number.isFinite(pnl)) out.push({ scope, equity: bal + pnl, base: bal, plan: planName, session: this._croSession, label });
+    };
+    for (const [id, mk] of Object.entries(this._makers || {})) {
+      const px = pxOf(mk.market.snapshot(t));
+      if (px) paper(`book:${id}`, mk.oms.pnl(px), env.MAX_DAILY_LOSS, `paper book ${id}`);
+    }
+    let ppx = null;
+    for (const [id, r] of Object.entries(this._runners || {})) {
+      const px = pxOf(r.market.snapshot(t));
+      if (!px) continue;
+      ppx ||= px;
+      paper(`slot:${id}`, r.oms.pnl(px), r.slot.budget?.dailyLossUsd, `strategy slot ${id}`);
+    }
+    const pf = this._portfolio;
+    if (pf && ppx) paper(pf.id, pf.pnl(ppx), pf.cfg.budget?.dailyLossUsd, 'portfolio paper account');
+    // The real account: watched and recorded by the CRO from now; its limits still act through the daily-loss halt
+    // (guard below) until the CRO joins the live order path.
+    if (Number.isFinite(this._acctValue)) out.push({ scope: 'account', equity: this._acctValue, plan: planName, capUsd: Number(env.MAX_DAILY_LOSS) || 0, label: 'real Paradex account' });
+    return out;
   }
 
   // PR #147: read Paradex's market settings (GET /v1/markets, public: no key, no account) into the engine's spec.
@@ -656,6 +727,7 @@ export class Engine extends DurableObject {
     const info = await this.px().accountInfo();
     const value = Number(info.account_value);
     if (!Number.isFinite(value)) throw new Error('no account_value in /account');
+    this._acctValue = value;   // the CRO's 'account' scope reads it (croReports)
     // PR #81 (dashboard risk block): one account row per minute, kept as long as the other dashboard rows.
     const now = Date.now(), m = now - (now % 60_000), row = acctRow(info, now);
     this._acct = row;

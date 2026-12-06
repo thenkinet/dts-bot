@@ -48,6 +48,7 @@ import { appCommand, runCommand, setCommands } from './commands.js';
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 // The Durable Object classes and a few names the tests read, re-exported from where they now live (PR #118).
 export { Control } from './control.js';
+export { Cro } from './cro-do.js';   // the CRO (risk officer), beside the pause flag
 export { Engine } from './engine.js';
 export { describeVersions, SECRET_NAMES, PROBE_HINTS, PROBE_SLOTS } from './common.js';
 export { APP_COMMANDS } from './commands.js';

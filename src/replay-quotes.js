@@ -27,6 +27,12 @@ import { pickReference, nextBasis, marketSnapshot, replayGate, RecordedPrices } 
 import { StrategyRunner } from './runner.js';
 import { STRATEGIES } from './slots.js';
 import { Portfolio, describePortfolio, drillVerdict } from './portfolio.js';
+import { ReplayCro, gateVeto, DEFAULT_PLAN, planOf, paperBalance } from './cro.js';
+// The CRO in /replay, as live (engine.js croReports): the Propr plan in CRO_PLAN, a paper balance from the dollar daily stop.
+const croPaper = (env, scope, pnl, dailyUsd) => {
+  const name = env.CRO_PLAN || DEFAULT_PLAN, bal = paperBalance(dailyUsd, planOf(name));
+  return bal > 0 && Number.isFinite(pnl) ? { scope, equity: bal + pnl, base: bal, plan: name } : null;
+};
 
 export const MARKOUT_MS = 1000;   // mkout: a fill is judged by where the reference is 1 s later (PR #99: the full curve in markout.js)
 
@@ -44,7 +50,10 @@ export class QuoteReplay {
     const s = this.s = mkt.s;
     const market = { gate: (t) => mkt.gate(t), snapshot: (t) => mkt.snapshot(t) };
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps });
-    this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal });
+    // The CRO (cro.js), as live: its tickets once a simulated minute, the book's veto read every step.
+    this.cro = new ReplayCro();
+    this.cro.add(() => { const m = mkt.snapshot(this.clock), px = m.apiVamp > 0 ? m.apiVamp : m.reference?.price; return px > 0 ? croPaper(env, 'book', this.oms.pnl(px), env.MAX_DAILY_LOSS || 10) : null; });
+    this.maker = new Maker(cfg, { market, oms: this.oms, now: () => this.clock, signal, veto: gateVeto(this.cro.gate, 'book') });
     this.fills = [];                        // the last 200 only (hours of data must not pile up)
     // PR #99: every fill's markout curve (1 s to 5 min) and the spread captured against our centre at the fill.
     this.marks = new MarkoutBook();
@@ -77,7 +86,7 @@ export class QuoteReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.maker.tick(this.clock); this.cc?.onTick(); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.cro.tick(this.clock); this.maker.tick(this.clock); this.cc?.onTick(); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') {
@@ -106,7 +115,7 @@ export class QuoteReplay {
     const split = { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: st.pnl - mk.spreadUsd + st.fees };
     return {
       st, cfg: this.cfg, fills: this.fills, informed: this.informed, informedHit: this.informedHit, events: this.events, refs: this.refs, rpiTrades: this.rpiTrades,
-      markoutBps: mk.all.mv[MARKOUT_MS / 1000], mk, split, cancelCheck: this.cc ? this.cc.result() : null,
+      markoutBps: mk.all.mv[MARKOUT_MS / 1000], mk, split, cancelCheck: this.cc ? this.cc.result() : null, cro: this.cro.summary(),
       minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000,
     };
   }
@@ -162,7 +171,10 @@ export class SlotReplay {
     this.mkt = new ReplayMarket({ now: () => this.clock });
     this.oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, rpiFeeBps: cfg.rpiFeeBps, idPrefix: slot.id });   // PR #152: + the RPI fee (maker slots)
     this.ind = new Indicators();   // PR #148: the shared indicators, fed by the same rule as live
-    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross, ind: this.ind, env });
+    this.cro = new ReplayCro();   // the CRO, as live (cro.js)
+    this.runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms: this.oms, now: () => this.clock, bookCross: cfg.bookCross, ind: this.ind, env,
+      veto: gateVeto(this.cro.gate, `slot:${slot.id}`) });
+    this.cro.add(() => { const px = this.runner.markPx(this.mkt.snapshot(this.clock)); return px ? croPaper(env, `slot:${slot.id}`, this.oms.pnl(px), slot.budget?.dailyLossUsd) : null; });
     this.marks = new MarkoutBook();
     this.fills = [];
     const prev = this.oms.onFill;   // PR #152: a strategy's own fill hook (the maker's) is kept, as live
@@ -176,7 +188,7 @@ export class SlotReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); this.runner.tick(this.clock); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); this.cro.tick(this.clock); this.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { this.marks.onRef(e.at, r.price); this.mkt.s.ref = r; this.runner.onReference(e.at, r.price); } }   // PR #152: event hook
@@ -189,7 +201,7 @@ export class SlotReplay {
   result() {
     const st = this.runner.status(this.clock ?? 0), mk = this.marks.result();
     return { label: this.slot.id, st, mk, fills: this.fills, markoutBps: mk.all.mv[MARKOUT_MS / 1000],
-      split: { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: (st.pnl ?? 0) - mk.spreadUsd + st.fees },
+      split: { total: st.pnl, spread: mk.spreadUsd, fees: st.fees, inventory: (st.pnl ?? 0) - mk.spreadUsd + st.fees }, cro: this.cro.summary(),
       minutes: this.firstAt == null ? 0 : (this.clock - this.firstAt) / 60_000 };
   }
 }
@@ -204,9 +216,14 @@ export class PortfolioReplay {
     this.mkt = new ReplayMarket({ now: () => this.clock });
     this.account = new Portfolio();
     this.ind = new Indicators();   // PR #148: one set of shared indicators for the account's slots, as live
+    this.cro = new ReplayCro();   // the CRO, as live (cro.js): each slot's scope and the account's
+    const pxNow = () => { const m = this.mkt.snapshot(this.clock); return m.apiVamp > 0 ? m.apiVamp : m.reference?.price > 0 ? m.reference.price : null; };
+    this.cro.add(() => { const px = pxNow(); return px ? croPaper(env, this.account.id, this.account.pnl(px), this.account.cfg.budget?.dailyLossUsd) : null; });
     this.members = slots.map((slot) => {
       const oms = new PaperOms({ now: () => this.clock, makerFeeBps: cfg.makerFeeBps, idPrefix: slot.id });
-      const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account, ind: this.ind });
+      const runner = new StrategyRunner(slot, { strategy: STRATEGIES[slot.strategy], market: this.mkt, oms, now: () => this.clock, bookCross: cfg.bookCross, account: this.account, ind: this.ind,
+        veto: gateVeto(this.cro.gate, `slot:${slot.id}`, this.account.id) });
+      this.cro.add(() => { const px = pxNow(); return px ? croPaper(env, `slot:${slot.id}`, oms.pnl(px), slot.budget?.dailyLossUsd) : null; });
       const x = { slot, oms, runner, marks: new MarkoutBook(), fills: [] };
       const prev = oms.onFill;   // PR #152: a strategy's own fill hook is kept
       oms.onFill = (f) => {
@@ -220,7 +237,7 @@ export class PortfolioReplay {
   feed(events) {
     for (const e of events) {
       if (this.clock == null) { this.clock = e.at; this.firstAt = e.at; this.nextTick = e.at - (e.at % 100) + 100; }
-      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
+      while (this.nextTick <= e.at) { this.clock = this.nextTick; this.ind.onRef(this.clock, this.mkt.reference(this.clock)?.price); this.cro.tick(this.clock); for (const x of this.members) x.runner.tick(this.clock); this.nextTick += 100; }
       this.clock = Math.max(this.clock, e.at);
       this.events++;
       if (e.kind === 'ref') { const r = this.mkt.onRef(e); if (r) { for (const x of this.members) x.marks.onRef(e.at, r.price); this.mkt.s.ref = r; for (const x of this.members) x.runner.onReference(e.at, r.price); } }
@@ -240,7 +257,7 @@ export class PortfolioReplay {
     const px = this.members[0] ? this.members[0].runner.markPx(this.mkt.snapshot(t)) : null;
     const account = this.account.status(t, px);
     const drill = this.members.some((x) => x.slot.drill) ? drillVerdict(account, slots.map((r) => r.st)) : null;
-    return { slots, account, drill, minutes };
+    return { slots, account, drill, minutes, cro: this.cro.summary(), croChanges: this.cro.changes };
   }
 }
 
@@ -256,6 +273,7 @@ export function describeSlotReplay(slots, portfolio = null) {
     ...slots.map((r) => `${line(r)}  ${r.st.account}`),
     'held = steps where an hourly order budget kept the old quotes. fill/h = fills an hour; fill% = share of placed orders that filled (fill rate, every slot). 1 s markout as above.'];
   if (portfolio?.account) out.push('', describePortfolio(portfolio.account));
+  if (portfolio?.cro) out.push('', `Portfolio account and its slots: ${portfolio.cro}`);
   if (portfolio?.drill) out.push('', `"Bad strategy" drill: ${portfolio.drill.pass ? 'EVERY GUARD HELD' : 'A GUARD FAILED'}`, ...portfolio.drill.lines.map((l) => `  ${l}`));
   return out.join('\n');
 }
