@@ -161,7 +161,7 @@ export function forgetPick() { picked = null; }
 
 export function describeSlots(rows) {
   const L = ['Relay container slots (each runs somewhere in Asia-Pacific). With PERP_RELAY_SLOT = "auto" the engine uses the one in Tokyo (colo=NRT) by itself:'];
-  if (rows['small-0']) L.push('  (small-0 = TEST: the smaller, cheaper container, 256 MB; never picked by "auto". Look at its city and CPU before switching.)');
+  if (rows['small-0']) L.push('  (small-0 = TEST: the cheaper container, 1 CPU + 256 MB; never picked by "auto". Look at its city and CPU before switching.)');
   for (const [slot, r] of Object.entries(rows)) {
     L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, packed with a trade ${r.relay.packed ?? 0}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.rest?.calls || r.rest?.refused || r.rest?.limited ? `\n      REST (PR #70): ${r.rest.calls} calls to Binance, ${r.rest.refused} refused (not allowed), ${r.rest.limited} over the limit, Binance weight used ${r.rest.lastWeight ?? '?'}/min` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
   }

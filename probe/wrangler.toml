@@ -18,7 +18,7 @@ instance_type = "basic"         # PR #55: 1/4 of a CPU core, 1 GiB. "lite" (1/16
 [containers.constraints]
 regions = ["APAC"]
 
-# PR #159 (cost, TEST): the same image in a smaller container (1/4 CPU, 256 MiB, 2 GB; set in
+# PR #159 (cost, TEST): the same image in a smaller container (1 CPU since PR #160, 256 MiB, 2 GB; set in
 # src/small-box.js). Cloudflare offers that size only under the "durable_object" scheduling policy, a new
 # container application beside the one above (the policy of an app can never change). No region pin
 # exists under this policy: /slots shows where "small-0" lands. The engine uses it only if
