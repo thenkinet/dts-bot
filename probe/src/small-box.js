@@ -8,7 +8,11 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export const SMALL_SLOTS = ['small-0'];
-export const SMALL_SIZE = { vcpu: 0.25, memoryMib: 256, diskMb: 2000 };
+// PR #160 (reliability): a whole CPU instead of 1/4. The big relay read 1,087 Binance msgs/s at ~80% of its 1/4
+// CPU on 6 Dec; busy days could saturate it and delay the perp price. CPU is billed on ACTIVE use only, so
+// more CPU costs (almost) nothing more: the same work is billed whatever the size. Memory (billed as reserved)
+// stays at the minimum.
+export const SMALL_SIZE = { vcpu: 1, memoryMib: 256, diskMb: 2000 };
 export const SMALL_IDLE_MS = 3 * 60_000;   // stopped 3 minutes after the last use, unless a relay socket is open
 const CHECK_MS = 60_000;                   // the alarm's look while the container runs
 const READY_MS = 30_000;                   // how long a cold start may take before giving up
