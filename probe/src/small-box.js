@@ -31,7 +31,7 @@ export class SmallBox extends DurableObject {
     const c = this.ctx.container;
     if (!c) throw new Error('no container configured for SmallBox');
     if (!c.running) {
-      c.start({ image: c.images.base, instance: SMALL_SIZE, enableInternet: true });
+      c.start({ image: c.images.base, instance: SMALL_SIZE, enableInternet: true, env: { RELAY_VCPU: String(SMALL_SIZE.vcpu) } });
       await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     }
     const port = c.getTcpPort(PORT);
