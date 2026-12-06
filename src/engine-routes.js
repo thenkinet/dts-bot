@@ -21,6 +21,7 @@ import { LivePush } from './live-push.js';
 import { chartData, liveForView, livePanel, BOOKS, BOOK_LABEL, parseBook, parseView } from './dashboard.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
 import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
+import { VENUE_PREFIXES } from './recorder.js';
 import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
 import { appStore, controlCall, esc, looksSet, paradex, placeProbe, versionInfo, timed } from './common.js';
 import { binanceFromHere, probeFromHere } from './probes.js';
@@ -84,7 +85,7 @@ export async function routeArchiveRead(eng, url, request) {
   const st = eng.ctx.storage;
   const prefix = url.searchParams.get('prefix');
   const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'));
-  if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix) && !PARADEX_BOOK_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
+  if (!DTS_PREFIXES.includes(prefix) && !BINANCE_LIVE_PREFIXES.includes(prefix) && !VENUE_PREFIXES.includes(prefix) && !PARADEX_BOOK_PREFIXES.includes(prefix)) return Response.json({ error: 'prefix not archived' }, { status: 400 });
   if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from) || to - from > 3_600_000) return Response.json({ error: 'bad window' }, { status: 400 });
   const got = await st.list({ prefix, start: h1Key(prefix, from), end: h1Key(prefix, to) });
   return Response.json([...got.entries()]);

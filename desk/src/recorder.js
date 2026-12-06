@@ -18,7 +18,7 @@ import { bbIncidents, bbBeat, bbAlarm, bbRead, bbOn } from './blackbox-store.js'
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
 export const CLEAN_EVERY_MS = 10 * 60_000;
-export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:'];   // Binance trades: kept a shorter time (as the engine, PR #116)
+export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:', 'h1hb:', 'h1ht:', 'h1x:'];   // Binance trades (PR #116), Hyperliquid + venue context (PR #167): kept a shorter time, as the engine
 export const DEPTH_KEEP_PREFIXES = ['h1d:', 'h1dr:'];    // order book rows: kept H1_DEPTH_KEEP_HOURS (as the engine, PR #124)
 const MAX_PUT_KEYS = 128;                           // Durable Object storage writes at most 128 keys at once
 

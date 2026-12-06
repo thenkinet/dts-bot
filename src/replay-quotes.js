@@ -129,10 +129,10 @@ export function runSession(events, env = {}, opts = {}) { return new QuoteReplay
 export class ReplayMarket {
   constructor({ rpi = false, now = () => null } = {}) {
     this.rpi = rpi; this.now = now;
-    this.s = { ref: null, px: null, pxAt: null, basis: null, binance: new RecordedPrices() };
+    this.s = { ref: null, px: null, pxAt: null, basis: null, hlGap: null, binance: new RecordedPrices() };
   }
   bookOf(p) { return !p ? null : this.rpi ? (p.rb > 0 && p.ra > p.rb ? { bid: p.rb, ask: p.ra } : null) : { bid: p.bid, ask: p.ask }; }
-  reference(t) { const s = this.s, b = s.binance; return pickReference({ perp: b.view('perp', t), spot: b.view('spot', t), basis: s.basis }, t); }
+  reference(t) { const s = this.s, b = s.binance; return pickReference({ perp: b.view('perp', t), spot: b.view('spot', t), basis: s.basis, hl: b.view('hl', t), hlGap: s.hlGap }, t); }   // PR #167: + Hyperliquid
   gate(t) {
     const s = this.s;
     return replayGate({ t, paradexAt: s.pxAt, reference: this.reference(t),
@@ -154,10 +154,11 @@ export class ReplayMarket {
     const s = this.s;
     const perp = e.perp !== undefined ? e.perp : e.src === 'spot' ? null : e.px;   // older events: one price
     const spot = e.spot !== undefined ? e.spot : e.src === 'spot' ? e.px : null;
-    s.binance.update(perp, spot, e.at);
-    const pv = s.binance.view('perp', e.at), sv = s.binance.view('spot', e.at);
+    s.binance.update(perp, spot, e.at, e.hl ?? null);   // PR #167: + the Hyperliquid mid (rows from PR #167 on)
+    const pv = s.binance.view('perp', e.at), sv = s.binance.view('spot', e.at), hv = s.binance.view('hl', e.at);
     const fresh = (v, k) => v && e.at - v.at <= FEEDS[k].staleMs;   // the gap is followed while both prices are live
     if (fresh(pv, 'perp') && fresh(sv, 'spot')) s.basis = nextBasis(s.basis, pv.price / sv.price - 1, e.at);
+    if (fresh(pv, 'perp') && fresh(hv, 'hl')) s.hlGap = nextBasis(s.hlGap, pv.price / hv.price - 1, e.at);
     return this.reference(e.at);
   }
   onParadex(e) { this.s.px = e; this.s.pxAt = e.at; }
@@ -282,13 +283,13 @@ export function describeSlotReplay(slots, portfolio = null) {
 // One saved minute of 100 ms rows ({ cols, rows }, as under h1s:) as events.
 export function rowsToEvents(minute) {
   const cols = minute?.cols || [], ix = (c) => cols.indexOf(c);
-  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), bidSz: ix('bidSize'), askSz: ix('askSize'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp'), buy: ix('perpBuy'), sell: ix('perpSell') };
+  const I = { t: ix('t'), bid: ix('bid'), ask: ix('ask'), bidSz: ix('bidSize'), askSz: ix('askSize'), fair: ix('fair'), spot: ix('binanceUsd'), perp: ix('perpUsd'), rb: ix('retailBid'), ra: ix('retailAsk'), rv: ix('retailVamp'), buy: ix('perpBuy'), sell: ix('perpSell'), hl: ix('hlUsd') };
   const v = (r, i) => (i < 0 || r[i] == null || r[i] === '' ? null : Number(r[i]));
   const ev = [];
   for (const r of minute?.rows || []) {
     const t = v(r, I.t); if (t == null) continue;
-    const perp = v(r, I.perp), spot = v(r, I.spot), ref = perp ?? spot;
-    if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : 'spot', perp, spot });   // PR #129: both prices kept
+    const perp = v(r, I.perp), spot = v(r, I.spot), hl = v(r, I.hl), ref = perp ?? spot ?? hl;
+    if (ref) ev.push({ at: t, kind: 'ref', px: ref, src: perp ? 'perp' : spot ? 'spot' : 'hl', perp, spot, hl });   // PR #129: both prices kept; PR #167: + Hyperliquid
     const bid = v(r, I.bid), ask = v(r, I.ask), fair = v(r, I.fair), rb = v(r, I.rb), ra = v(r, I.ra);
     if (bid && ask) ev.push({ at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : fair, bid, ask, bidSz: v(r, I.bidSz), askSz: v(r, I.askSz), vamp: fair, retailVamp: v(r, I.rv), rb, ra });
     // PR #67: Binance perp market buys minus sells since the previous row (null on older rows)

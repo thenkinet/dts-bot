@@ -72,7 +72,7 @@ t('the gate over recorded data uses the live limit (3 s) and the live reason tex
   const ref = { src: 'perp', price: 1 };
   assert.equal(replayGate({ t: 3_000, paradexAt: 0, reference: ref }).ok, true);
   const g = replayGate({ t: 3_001, paradexAt: 0, reference: null });
-  assert.deepEqual(g.reasons, [`${FEEDS.paradex.label} stale`, 'no fresh Binance price (perp and spot both stale)']);
+  assert.deepEqual(g.reasons, [`${FEEDS.paradex.label} stale`, 'no fresh reference price (Binance perp, Hyperliquid and Binance spot all stale)']);
   assert.equal(FEEDS.paradex.label, 'Paradex connection');
 });
 

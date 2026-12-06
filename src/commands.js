@@ -86,7 +86,7 @@ export async function runCommand(env, line, out) {
   if (cmd === '/oi') {
     // PR #70, read-only: Binance perp open interest by REST, through the dts-probe container.
     if (!env.PERP_RELAY) await out.text('/oi needs the PERP_RELAY link to dts-probe (wrangler.toml).');
-    else await out.pre(describeOi(await openInterest((u, i) => env.PERP_RELAY.fetch(u, i), binanceSymbol(env.MARKET, env.BINANCE_SYMBOL))));
+    else await out.pre(describeOi(await openInterest((u, i) => env.PERP_RELAY.fetch(u, i), binanceSymbol(env.MARKET, env.BINANCE_SYMBOL), env.PERP_RELAY_SLOT)));
   }
   if (cmd === '/egress') {
     // Read-only: which country the engine is seen from (normal and Gateway paths), Binance perp, other perps.
