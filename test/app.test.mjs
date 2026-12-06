@@ -269,5 +269,43 @@ await t('Telegram still works as before: /app/data with Telegram sign-in is unto
   assert.equal(r.status, 403, 'Telegram path keeps its own check and message');
 });
 
+await t('PR #162: Add a device from the signed-in app (Face ID < 5 min), no Telegram; the new device is announced', async () => {
+  const env = newEnv(), iphone = await phone(), mac = await phone();
+  const alerts = [];
+  env._store.appAlert = async (level, text) => { alerts.push({ level, text }); return true; };
+  const ci = cookieOf(await enrolVia(env, { admin: env.ADMIN_TOKEN }, iphone));
+  assert.equal((await post(env, '/m/api/devices/link', {})).status, 401, 'signed out: refused');
+  const old = `${COOKIE}=${await makeSession(env.ADMIN_TOKEN, iphone.id, Date.now() - 10 * 60_000)}`;
+  const stale = await post(env, '/m/api/devices/link', {}, { cookie: old });
+  assert.equal(stale.status, 403); assert.equal((await stale.json()).fresh, false, 'Face ID older than 5 min: asked again');
+  assert.equal((await post(env, '/m/api/devices/link', {}, { cookie: ci, origin: 'https://evil.example' })).status, 403, 'other sites refused');
+  calls.length = 0;
+  const r = await post(env, '/m/api/devices/link', {}, { cookie: ci });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.ok(j.expiresAt > Date.now());
+  assert.equal(calls.length, 0, 'nothing sent to Telegram');
+  const tok = /^https:\/\/[^/]+\/m#setup=([A-Za-z0-9_-]{20,64})$/.exec(j.link);
+  assert.ok(tok, j.link);
+  const done = await (async () => {
+    const s = await (await post(env, '/m/api/enrol/start', { t: tok[1] })).json();
+    return post(env, '/m/api/enrol/finish', { challengeId: s.challengeId, name: 'Mac (Chrome)', ...(await mac.create(s.options)) });
+  })();
+  assert.equal(done.status, 200);
+  const pk = await env._store.get(`pk:${mac.id}`);
+  assert.equal(pk.via, 'app link'); assert.equal(pk.name, 'Mac (Chrome)');
+  assert.equal((await post(env, '/m/api/enrol/start', { t: tok[1] })).status, 403, 'the link works once');
+  assert.equal(alerts.length, 2, 'both new devices announced'); assert.equal(alerts[1].level, 'warning'); assert.match(alerts[1].text, /New device added to the DTS app: Mac \(Chrome\)/);
+  assert.equal((await login(env, mac)).status, 200, 'the Mac signs in with its own passkey');
+});
+
+await t('PR #162: page offers Add a device, desktop wording, no Telegram needed to set up', () => {
+  assert.match(APP_HTML, /id="b-link"/);
+  assert.match(APP_HTML, /\$\('b-link'\)\.onclick = function \(\) \{ faceThen\(makeLink\); \};/, 'Face ID starts straight from the tap');
+  assert.match(APP_HTML, /Use a phone or tablet/);
+  const newCard = APP_HTML.slice(APP_HTML.indexOf('id="v-new"'), APP_HTML.indexOf('id="v-home"'));
+  assert.match(newCard, /Add a device/); assert.match(newCard, /Backup while Telegram is on/);
+});
+
 if (fails) { console.log(`${fails} app test(s) failed`); process.exit(1); }
 console.log('app tests passed');
