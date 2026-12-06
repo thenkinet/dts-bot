@@ -1,0 +1,75 @@
+// PR #159 (cost, TEST ONLY): the same relay image in a SMALLER container, 1/4 CPU (as today) with 256 MiB of
+// memory instead of 1 GiB and 2 GB of disk instead of 4. Cloudflare allows that size only under its newer
+// "durable_object" scheduling policy, which is a separate container application and cannot use the
+// @cloudflare/containers Container class, so this object starts and proxies its container itself.
+// Under that policy Cloudflare offers no region pin (the old app is pinned to APAC), so the slot "small-0"
+// runs BESIDE the relay slots: /slots shows where it lands and whether it keeps up, and the engine only
+// uses it if PERP_RELAY_SLOT is set to "small-0" (a one-line change, after a look at /slots).
+import { DurableObject } from 'cloudflare:workers';
+
+export const SMALL_SLOTS = ['small-0'];
+export const SMALL_SIZE = { vcpu: 0.25, memoryMib: 256, diskMb: 2000 };
+export const SMALL_IDLE_MS = 3 * 60_000;   // stopped 3 minutes after the last use, unless a relay socket is open
+const CHECK_MS = 60_000;                   // the alarm's look while the container runs
+const READY_MS = 30_000;                   // how long a cold start may take before giving up
+const PORT = 8080;
+
+export class SmallBox extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sockets = 0;
+    this.lastUse = Date.now();
+  }
+
+  touch() { this.lastUse = Date.now(); }
+
+  async ready(now = Date.now) {
+    const c = this.ctx.container;
+    if (!c) throw new Error('no container configured for SmallBox');
+    if (!c.running) {
+      c.start({ image: c.images.base, instance: SMALL_SIZE, enableInternet: true });
+      await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+    }
+    const port = c.getTcpPort(PORT);
+    const until = now() + READY_MS;
+    for (;;) {
+      try { const r = await port.fetch('http://container/ready'); if (r.ok || r.status < 500) return port; } catch { /* not listening yet */ }
+      if (now() > until) throw new Error('small container did not start in 30 s');
+      await new Promise((res) => setTimeout(res, 250));
+    }
+  }
+
+  async fetch(request) {
+    this.touch();
+    let port;
+    try { port = await this.ready(); } catch (e) { return new Response(String(e.message || e), { status: 503 }); }
+    const url = request.url.replace('https:', 'http:');
+    if (request.headers.get('Upgrade') !== 'websocket') { const r = await port.fetch(url, request); this.touch(); return r; }
+    const res = await port.fetch(url, request);
+    if (!res.webSocket) return res;
+    // Same as the Container class: accept both ends and pass messages along (counted as use).
+    const inner = res.webSocket;
+    const [client, server] = Object.values(new WebSocketPair());
+    inner.accept(); server.accept();
+    this.sockets++;
+    let open = true;
+    const done = () => { if (open) { open = false; this.sockets = Math.max(0, this.sockets - 1); this.touch(); } };
+    server.addEventListener('message', (ev) => { try { inner.send(ev.data); } catch { server.close(1011, 'container gone'); } });
+    inner.addEventListener('message', (ev) => { try { server.send(ev.data); } catch { inner.close(1011, 'client gone'); } });
+    const closeCode = (c) => (c === 1005 || c === 1006 ? 1000 : c);
+    server.addEventListener('close', (ev) => { done(); try { inner.close(closeCode(ev.code), ev.reason); } catch { /* closed */ } });
+    inner.addEventListener('close', (ev) => { done(); try { server.close(closeCode(ev.code), ev.reason); } catch { /* closed */ } });
+    server.addEventListener('error', () => { done(); try { inner.close(1011, 'client error'); } catch { /* closed */ } });
+    inner.addEventListener('error', () => { done(); try { server.close(1011, 'container error'); } catch { /* closed */ } });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // Every minute while the container runs: a hard stop once idle (no open relay socket, nothing for 3 min).
+  // An object woken only by this alarm has no sockets and an old lastUse, so a forgotten container stops too.
+  async alarm() {
+    const c = this.ctx.container;
+    if (!c?.running) return;
+    if (this.sockets === 0 && Date.now() - this.lastUse >= SMALL_IDLE_MS) { await c.destroy(); return; }
+    await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+  }
+}

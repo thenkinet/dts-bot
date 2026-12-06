@@ -18,13 +18,34 @@ instance_type = "basic"         # PR #55: 1/4 of a CPU core, 1 GiB. "lite" (1/16
 [containers.constraints]
 regions = ["APAC"]
 
+# PR #159 (cost, TEST): the same image in a smaller container (1/4 CPU, 256 MiB, 2 GB; set in
+# src/small-box.js). Cloudflare offers that size only under the "durable_object" scheduling policy, a new
+# container application beside the one above (the policy of an app can never change). No region pin
+# exists under this policy: /slots shows where "small-0" lands. The engine uses it only if
+# PERP_RELAY_SLOT = "small-0".
+[[containers]]
+name = "dts-probe-small"
+class_name = "SmallBox"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "./container/Dockerfile"
+
 [[durable_objects.bindings]]
 name = "BOX"
 class_name = "ProbeBox"
 
+[[durable_objects.bindings]]
+name = "SMALL"
+class_name = "SmallBox"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ProbeBox"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SmallBox"]
 
 # Route 3 (Gateway, Workers VPC binding EGRESS) is off for now: the build's API token is not
 # allowed to create VPC bindings ("credentials are not authorized for the requested VPC resource").
