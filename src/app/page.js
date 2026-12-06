@@ -99,23 +99,31 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
 
   <div id="v-setup" class="hide">
     <div class="card">
-      <b>Set up DTS on this iPhone</b>
-      <p class="muted">Face ID creates a passkey, saved in Apple Passwords. No password to type, and nothing secret is kept by the bot.</p>
+      <b id="setup-title">Set up DTS on this iPhone</b>
+      <p class="muted" id="setup-text">Face ID creates a passkey, saved in Apple Passwords. No password to type, and nothing secret is kept by the bot.</p>
       <p class="muted" id="tg-hint">If this page opened inside Telegram, tap <b>⋯</b> then <b>Open in Safari</b> first.</p>
       <button id="b-enrol">Set up with Face ID</button>
+      <p class="muted desk-only hide">Chrome asks where to keep the passkey: choose <b>iCloud Keychain</b> (Touch ID or your Mac password) or <b>Google Password Manager</b>. Both work.</p>
     </div>
   </div>
 
   <div id="v-signin" class="hide">
     <div class="card">
       <button id="b-login">Sign in with Face ID</button>
+      <div class="desk-only hide">
+        <p class="muted">Chrome opens a small window. Either:</p>
+        <ol class="muted"><li>pick your <b>DTS</b> passkey and confirm with Touch ID or your Mac password, or</li>
+          <li>choose <b>Use a phone or tablet</b> (or <b>iPhone, iPad or Android device</b>), scan the square code with your iPhone camera, and confirm with Face ID. Bluetooth must be on, on both.</li></ol>
+        <p class="muted">Neither works? Use <b>Add a device</b> in the DTS app on your iPhone (below).</p>
+      </div>
     </div>
   </div>
 
   <div id="v-new" class="hide">
     <div class="card">
       <b>Not set up yet</b>
-      <ol><li>In Telegram, send <b>/app</b> to your DTS bot.</li><li>Tap the link it sends (works once, for 10 minutes).</li></ol>
+      <ol><li>Open the DTS app on your iPhone, tap <b>Alerts &amp; settings</b>, then <b>Add a device</b> (Face ID).</li><li>Open the link it gives on the new device (works once, for 10 minutes).</li></ol>
+      <p class="muted">Backup while Telegram is on: send <b>/app</b> to your DTS bot.</p>
     </div>
   </div>
 
@@ -173,9 +181,20 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
       <p class="muted">● CRITICAL buzzes and comes back every 5 min (3 times) until you tap it. ▲ WARNING buzzes once. ■ INFO waits in the inbox. To get CRITICAL at night: Settings → Focus → (your Focus) → Apps → add DTS.</p>
     </div>
     <div class="card" id="inbox"><b>Inbox</b> <span class="muted">(30 days, times UTC+1)</span><div id="items"><p class="muted">Nothing yet.</p></div></div>
+    <div class="card" id="add-dev"><b>Add a device</b> <span class="muted">(your Mac in Chrome, another browser)</span>
+      <p class="muted">Makes a one-time link (10 minutes, Face ID first). Open it on the new device and set up a passkey there. No Telegram needed.</p>
+      <button id="b-link">Add a device</button>
+      <div id="link-box" class="hide">
+        <p class="muted">Send it to the device, then open it there in Chrome:</p>
+        <p class="ansText" id="link-text" style="word-break:break-all"></p>
+        <div class="btns"><button id="b-link-copy">Copy link</button><button id="b-link-share" class="plain">Share (AirDrop)</button></div>
+        <p class="muted" id="link-until"></p>
+        <p class="muted">Copy link on the iPhone, then on the Mac click Chrome's address bar and press ⌘V: the same Apple ID passes it across (Handoff). Or Share, then AirDrop to the Mac.</p>
+      </div>
+    </div>
     <div class="card"><b>Passkeys allowed to sign in</b><div id="keys"></div>
       <p class="muted">Removing one asks for Face ID. Lost phone: remove it here from another device, or change ADMIN_TOKEN in Cloudflare to sign every device out.</p></div>
-    <button class="plain" id="b-out">Sign out on this phone</button>
+    <button class="plain" id="b-out">Sign out on this device</button>
     </div>
     <button id="b-confirm" class="hide">Confirm with Face ID</button>
   </div>
@@ -199,15 +218,33 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.j = j; throw e; } return j; }); });
   };
   // Shown in full, so a failure on the phone can be diagnosed from a screenshot.
+  // PR #161: a computer (Chrome on the Mac) or a phone. On a computer the words say "passkey", not Face ID.
+  var ua = navigator.userAgent || '';
+  var phoneUA = /iPhone|iPad|iPod|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  var FACEW = phoneUA ? 'Face ID' : 'your passkey';
+  var deviceName = function () {
+    var dev = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows PC' : 'Computer';
+    var br = /Edg\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : 'Safari';
+    return dev === 'iPhone' && br === 'Safari' ? 'iPhone' : dev + ' (' + br + ')';
+  };
+  if (!phoneUA) {
+    [].forEach.call(document.querySelectorAll('.desk-only'), function (el) { el.classList.remove('hide'); });
+    $('setup-title').textContent = 'Set up DTS on this computer';
+    $('setup-text').textContent = 'This creates a passkey for DTS on this computer. No password to type, and nothing secret is kept by the bot.';
+    $('b-enrol').textContent = 'Set up with a passkey';
+    $('b-login').textContent = 'Sign in with a passkey';
+    $('b-confirm').textContent = 'Confirm with your passkey';
+    $('sub').textContent = 'Your trading bot, on this computer.';
+  }
   var why = function (e) {
-    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return 'Face ID did not finish (' + e.name + (e.message ? ': ' + e.message : '') + '). Tap the button again.';
+    if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return FACEW.charAt(0).toUpperCase() + FACEW.slice(1) + ' did not finish (' + e.name + (e.message ? ': ' + e.message : '') + '). Tap the button again.';
     return (e && e.message) || String(e);
   };
 
   // A setup link carries its one-time code after "#": read it, then wipe it from the address bar.
   var setup = null, h = /[#&]setup=([A-Za-z0-9_-]{20,64})/.exec(location.hash || '');
   if (h) { setup = h[1]; try { history.replaceState(null, '', '/m'); } catch (e) {} }
-  if (!window.PublicKeyCredential) say('This browser cannot use passkeys. Open this page in Safari on your iPhone.');
+  if (!window.PublicKeyCredential) say('This browser cannot use passkeys. Use Chrome or Safari, up to date.');
   if (standalone) $('tg-hint').classList.add('hide');
   // PR #111: Chrome / Firefox / Edge on iPhone (CriOS / FxiOS / EdgiOS): passkeys there do not reach Apple Passwords
   // or the home-screen app. Ask for Safari, with the same one-time link ready to paste.
@@ -249,15 +286,15 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
     clearTimeout(prepTimer); prep = null;
     var req = kind === 'enrol' ? navigator.credentials.create({ publicKey: p.o }) : navigator.credentials.get({ publicKey: p.o });
     return req.then(function (c) {
-      if (kind === 'enrol') return post('/m/api/enrol/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: 'iPhone' });
+      if (kind === 'enrol') return post('/m/api/enrol/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject), name: deviceName() });
       return post('/m/api/login/finish', { challengeId: p.s.challengeId, id: b2u(c.rawId), clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) });
     }).catch(function (e) {
       // PR #111: "The object is in an invalid state" = InvalidStateError: this iPhone already holds a DTS passkey
       // (the bot listed it as "already set up"), e.g. from an earlier try. Nothing to set up: offer sign-in.
       if (kind === 'enrol' && e && e.name === 'InvalidStateError') {
         setup = null;
-        show(['v-signin']); $('sub').textContent = 'Already set up on this iPhone.';
-        say('This iPhone already has its DTS passkey, so no new setup is needed. Tap Sign in with Face ID.', true);
+        show(['v-signin']); $('sub').textContent = phoneUA ? 'Already set up on this iPhone.' : 'This computer already has your DTS passkey.';
+        say(phoneUA ? 'This iPhone already has its DTS passkey, so no new setup is needed. Tap Sign in with Face ID.' : 'This computer already has your DTS passkey (for example from iCloud Keychain), so no new setup is needed. Click Sign in with a passkey.', true);
         prepare('login').catch(function () {});
         throw e;
       }
@@ -333,7 +370,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
   var gotFace = function () { freshUntil = Date.now() + 4.5 * 60000; prepare('login').catch(function () {}); };
   function needFace(then, text) {
     freshUntil = 0; pendingAction = then; $('b-confirm').classList.remove('hide');
-    say(text || 'Confirm with Face ID to go on.', true);
+    say(text || 'Confirm with ' + FACEW + ' to go on.', true);
     prepare('login').catch(function () {});
   }
   function faceThen(fn) {          // called straight from a tap
@@ -430,7 +467,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
       .then(function () { say('Passkey removed.', true); return load(); })
       .catch(function (e) {
         if (e.j && e.j.fresh === false) {
-          needFace(function () { remove(id); }, 'Confirm with Face ID to remove it.');
+          needFace(function () { remove(id); }, 'Confirm with ' + FACEW + ' to remove it.');
           return;
         }
         say(why(e));
@@ -443,7 +480,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
         // Opened from the home-screen icon and signed in: straight to the dashboard.
         if (standalone && /[?&]from=app/.test(location.search)) { location.replace('/app'); return; }
         $('sub').textContent = 'Signed in (' + me.name + ').';
-        $('install').classList.toggle('hide', standalone);
+        $('install').classList.toggle('hide', standalone || !phoneUA);
         $('b-confirm').classList.add('hide'); pendingAction = null;
         var k = $('keys'); k.innerHTML = '';
         me.passkeys.forEach(function (p) {
@@ -459,7 +496,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
         if (/inbox/.test(location.hash)) setTimeout(function () { $('inbox').scrollIntoView(); }, 300);
         return;
       }
-      $('sub').textContent = 'Your trading bot, on your phone.';
+      $('sub').textContent = phoneUA ? 'Your trading bot, on your phone.' : 'Your trading bot, on this computer.';
       show(me.enrolled ? ['v-signin', 'v-admin'] : ['v-new', 'v-admin']);
       if (me.enrolled) prepare('login').catch(function () {});
     }).catch(function () { say('No connection to the bot. Try again.'); });
@@ -479,13 +516,39 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
   };
   $('b-login').onclick = function () {
     var r = faceId('login');
-    if (r) r.then(function () { if (standalone) location.replace('/app'); else { say('Signed in.', true); load(); } }).catch(function () {});
+    if (r) r.then(function () { if (standalone || /[?&]from=app/.test(location.search)) location.replace('/app'); else { say('Signed in.', true); load(); } }).catch(function () {});
   };
   $('b-confirm').onclick = function () {
     var r = faceId('login');
     if (r) r.then(function () { gotFace(); $('b-confirm').classList.add('hide'); var f = pendingAction; pendingAction = null; if (f) f(); }).catch(function () {});
   };
-  $('b-out').onclick = function () { post('/m/api/logout').then(function () { say('Signed out on this phone.', true); return load(); }); };
+  $('b-out').onclick = function () { post('/m/api/logout').then(function () { say('Signed out on this device.', true); return load(); }); };
+
+  // PR #161: Add a device. Face ID first (fresh, < 5 min), then the bot makes a one-time link (10 min).
+  var lastLink = '';
+  function makeLink() {
+    post('/m/api/devices/link').then(function (r) {
+      lastLink = r.link;
+      $('link-text').textContent = r.link;
+      $('link-until').textContent = 'Works once, until ' + fmt(r.expiresAt) + ' UTC+1.';
+      $('link-box').classList.remove('hide');
+      $('b-link-share').classList.toggle('hide', !navigator.share);
+      say('Link ready: open it on the new device within 10 minutes.', true);
+    }).catch(function (e) {
+      if (e.j && e.j.fresh === false) { needFace(makeLink, 'Confirm with ' + FACEW + ' to add a device.'); return; }
+      say(why(e));
+    });
+  }
+  $('b-link').onclick = function () { faceThen(makeLink); };
+  $('b-link-copy').onclick = function () {
+    if (!lastLink) return;
+    var done = function () { say('Link copied. On the Mac: Chrome, click the address bar, press ⌘V, then Enter.', true); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(lastLink).then(done, function () { say('Copy failed: select the link above and copy it.'); });
+    else say('Select the link above and copy it.');
+  };
+  $('b-link-share').onclick = function () {
+    if (lastLink && navigator.share) navigator.share({ title: 'DTS: add a device', url: lastLink }).catch(function () {});
+  };
   load();
 })();
 </script>

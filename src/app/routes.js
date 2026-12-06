@@ -9,6 +9,8 @@
 //   POST /m/api/login/finish      the signed challenge -> signed in (30-day cookie)
 //   GET  /m/api/me                signed in? passkeys list
 //   POST /m/api/devices/remove    {id} remove a passkey (needs Face ID in the last 5 min)
+//   POST /m/api/devices/link      PR #161: a one-time setup link for another device (signed in + Face ID in the last
+//                                 5 min), so a computer (Chrome on the Mac) is added from the app, without Telegram
 //   POST /m/api/logout
 //   PR #111, alerts on the phone (Web Push from our own Worker):
 //   GET  /m/sw.js                 the service worker: shows each push, confirms it, opens the inbox on tap
@@ -38,10 +40,10 @@ function safeEqual(a, b) {
   return d === 0;
 }
 
-// A one-time setup link (Telegram /app). Only the token's hash is stored.
-export async function createEnrolLink(store, origin) {
+// A one-time setup link (Telegram /app, or PR #161 "Add a device" in the app). Only the token's hash is stored.
+export async function createEnrolLink(store, origin, by = 'telegram') {
   const t = randomId(24);
-  await store.put(`enrol:${await hashHex(t)}`, { at: Date.now() }, ENROL_TTL_MS);
+  await store.put(`enrol:${await hashHex(t)}`, { at: Date.now(), by }, ENROL_TTL_MS);
   return `${origin}/m#setup=${t}`;   // after "#": never sent to any server, so never in a log
 }
 
@@ -94,9 +96,10 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     let enrol = null;
     if (typeof body.t === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(body.t)) {
       const k = `enrol:${await hashHex(body.t)}`;
-      if (await store.get(k)) enrol = { key: k };
+      const rec = await store.get(k);
+      if (rec) enrol = { key: k, by: rec.by || 'telegram' };
     } else if (safeEqual(body.admin, env.ADMIN_TOKEN)) enrol = { admin: true };
-    if (!enrol) return json({ error: body.admin != null ? 'That is not the Admin token set in Cloudflare.' : 'This setup link is used or expired (10 min). Send /app in Telegram for a new one.' }, 403);
+    if (!enrol) return json({ error: body.admin != null ? 'That is not the Admin token set in Cloudflare.' : 'This setup link is used or expired (10 min). Make a new one: DTS app on your iPhone, Alerts & settings, Add a device.' }, 403);
     const existing = (await store.list('pk:')).map(([, v]) => v.id);
     if (existing.length >= MAX_PASSKEYS) return json({ error: `Already ${MAX_PASSKEYS} passkeys: remove one first.` }, 409);
     const challengeId = randomId(16), challenge = randomId(32);
@@ -112,9 +115,15 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     let cred;
     try { cred = await verifyRegistration(body, { challenge: ch.challenge, origin, rpId }); } catch (e) { return json({ error: `Passkey refused: ${e.message}` }, 400); }
     if (await store.get(`pk:${cred.id}`)) return json({ error: 'This passkey is already set up.' }, 409);
-    const name = String(body.name || 'iPhone').replace(/[^\p{L}\p{N} '._-]/gu, '').slice(0, 40) || 'iPhone';
+    const name = String(body.name || 'iPhone').replace(/[^\p{L}\p{N} '._()-]/gu, '').slice(0, 40) || 'iPhone';
     const now = Date.now();
-    await store.put(`pk:${cred.id}`, { id: cred.id, jwk: cred.jwk, signCount: cred.signCount, name, createdAt: now, lastUsed: now, via: ch.enrol.admin ? 'admin token' : 'telegram link' });
+    const via = ch.enrol.admin ? 'admin token' : ch.enrol.by === 'app' ? 'app link' : 'telegram link';
+    await store.put(`pk:${cred.id}`, { id: cred.id, jwk: cred.jwk, signCount: cred.signCount, name, createdAt: now, lastUsed: now, via });
+    // PR #161: every new passkey is announced as an app alert on the phone: one not made by you is
+    // seen at once and removed under Alerts & settings.
+    if (typeof store.appAlert === 'function') {
+      try { await store.appAlert('warning', `New device added to the DTS app: ${name} (via ${via}). Not you? Remove it in the app: Alerts & settings, Passkeys.`); } catch { /* the sign-up itself is done */ }
+    }
     return json({ ok: true, name }, 200, { 'set-cookie': sessionCookie(await makeSession(env.ADMIN_TOKEN, cred.id, now)) });
   }
 
@@ -128,7 +137,7 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     const ch = typeof body.challengeId === 'string' ? await store.take(`chal:${body.challengeId}`) : null;
     if (!ch || ch.purpose !== 'login') return json({ error: 'Sign-in timed out: try again.' }, 403);
     const pk = typeof body.id === 'string' && body.id.length < 300 ? await store.get(`pk:${body.id}`) : null;
-    if (!pk) return json({ error: 'This passkey is not (or no longer) allowed. Set the app up again from Telegram /app.' }, 403);
+    if (!pk) return json({ error: 'This passkey is not (or no longer) allowed. Add this device again from the DTS app on your iPhone (Alerts & settings, Add a device).' }, 403);
     let r;
     try { r = await verifyAssertion(body, pk, { challenge: ch.challenge, origin, rpId }); } catch (e) { return json({ error: `Sign-in refused: ${e.message}` }, 403); }
     const now = Date.now();
@@ -151,6 +160,16 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     }
     if (p === '/m/api/push/unsubscribe') { if (typeof body.endpoint === 'string') await store.pushUnsubscribe(body.endpoint); return json({ ok: true }); }
     if (p === '/m/api/push/test') return json({ ok: true, ...(await store.pushTest()) });
+  }
+
+  // PR #161: "Add a device" from the signed-in app: a one-time link (10 min) to open on the new device. Fresh Face ID
+  // required, as for removing one, so a phone left unlocked and signed in cannot quietly add a stranger's device.
+  if (p === '/m/api/devices/link') {
+    const u = await appUser(request, env, store);
+    if (!u.ok) return json({ error: 'Not signed in.' }, 401);
+    if (Date.now() - u.authAt >= FRESH_MS) return json({ error: 'Confirm with Face ID first.', fresh: false }, 403);
+    if ((await store.list('pk:')).length >= MAX_PASSKEYS) return json({ error: `Already ${MAX_PASSKEYS} passkeys: remove one first.` }, 409);
+    return json({ ok: true, link: await createEnrolLink(store, origin, 'app'), expiresAt: Date.now() + ENROL_TTL_MS });
   }
 
   if (p === '/m/api/devices/remove') {
