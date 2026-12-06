@@ -29,7 +29,7 @@ import { VERSION } from './version.js';
 import { describeBinance } from './binance-stream.js';
 import { describeEgress } from './egress-probe.js';
 import { makeTicket, checkTicket } from './live-push.js';
-import { checkInitData, parseBook } from './dashboard.js';
+import { checkInitData, parseView } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
@@ -248,7 +248,7 @@ export default {
       const okTicket = (await checkTicket(env.TELEGRAM_BOT_TOKEN, ticket, { allowedIds: allowedUsers(env) }))
         || (Boolean(env.ADMIN_TOKEN) && await checkTicket(APP_TICKET_KEY(env), ticket, { allowedIds: ['app'] }));   // PR #109: signed in by the app
       if (!okTicket) return new Response('forbidden', { status: 403 });
-      const book = parseBook(url.searchParams.get('book'));
+      const book = parseView(url.searchParams.get('book'));   // PR #157: a book or a strategy slot
       // PR #128: through the desk Worker's live hub when DESK_DASHBOARD is "on": the page's socket is held there and the
       // engine sends each frame once. If the hub does not take it, straight to the engine as before.
       if (deskDashboard(env)) {

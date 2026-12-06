@@ -22,7 +22,8 @@ import { runningSlots, STRATEGIES } from './slots.js';
 import { Portfolio } from './portfolio.js';
 import { StrategyRunner, attachRunner } from './runner.js';
 import { deskCovers, JOB_PREFIXES } from './data-run.js';
-import { backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, bookStarts, sameStart } from './dashboard.js';
+import { backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, bookStarts, sameStart, SLOT_VIEWS, slotPrefixes, isSlotView } from './dashboard.js';
+import { attachSlotRecords } from './slot-view.js';
 import { controlCall, engineId, looksSet, paradex, retailParadex, timed } from './common.js';
 import { whereAmI } from './probes.js';
 import { alert, telegram } from './telegram.js';
@@ -178,7 +179,7 @@ export class Engine extends DurableObject {
     // PR #155: with the minute's account row (dailyLoss), so the desk's Stats and top numbers have the account value too.
     const acct = this._acctToDesk; this._acctToDesk = null;
     this.deskLink()?.send(acct ? { ...entries, ...acct } : entries);
-    for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX]) {
+    for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, ...SLOT_VIEWS.flatMap((id) => Object.values(slotPrefixes(id)))]) {   // PR #157: + the slots' dashboard rows
       const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
       if (old.length) await st.delete(old);
     }
@@ -234,6 +235,7 @@ export class Engine extends DurableObject {
     // Build step 3: the slots marked account 'portfolio' share one paper account (portfolio.js: shared trades, account
     // limits, self-trade guard) and write into its records too (h1r:pf:). Drill slots never run here (slots.js).
     this._runners = {};
+    this._slotViews = {};
     this._portfolio = null;
     const slots = runningSlots(env);
     const log = (e) => console.log(JSON.stringify(e));
@@ -259,6 +261,8 @@ export class Engine extends DurableObject {
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
+      // PR #157: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.
+      this._slotViews[s.id] = attachSlotRecords(this._h1, runner);
     }
   }
 
@@ -328,7 +332,10 @@ export class Engine extends DurableObject {
     const env = this.env;
     return env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('live'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
   }
-  makerFor(book) { return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null; }
+  makerFor(book) {
+    if (isSlotView(book)) return this._slotViews?.[book] ?? null;   // PR #157: a strategy slot, seen like a book
+    return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null;
+  }
 
   // PR #149: every route is a function in engine-routes.js (moved there word for word); fetch() only finds it.
   async fetch(request) {
