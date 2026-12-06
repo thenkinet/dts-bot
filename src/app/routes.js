@@ -9,7 +9,7 @@
 //   POST /m/api/login/finish      the signed challenge -> signed in (30-day cookie)
 //   GET  /m/api/me                signed in? passkeys list
 //   POST /m/api/devices/remove    {id} remove a passkey (needs Face ID in the last 5 min)
-//   POST /m/api/devices/link      PR #161: a one-time setup link for another device (signed in + Face ID in the last
+//   POST /m/api/devices/link      PR #162: a one-time setup link for another device (signed in + Face ID in the last
 //                                 5 min), so a computer (Chrome on the Mac) is added from the app, without Telegram
 //   POST /m/api/logout
 //   PR #111, alerts on the phone (Web Push from our own Worker):
@@ -40,7 +40,7 @@ function safeEqual(a, b) {
   return d === 0;
 }
 
-// A one-time setup link (Telegram /app, or PR #161 "Add a device" in the app). Only the token's hash is stored.
+// A one-time setup link (Telegram /app, or PR #162 "Add a device" in the app). Only the token's hash is stored.
 export async function createEnrolLink(store, origin, by = 'telegram') {
   const t = randomId(24);
   await store.put(`enrol:${await hashHex(t)}`, { at: Date.now(), by }, ENROL_TTL_MS);
@@ -119,7 +119,7 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     const now = Date.now();
     const via = ch.enrol.admin ? 'admin token' : ch.enrol.by === 'app' ? 'app link' : 'telegram link';
     await store.put(`pk:${cred.id}`, { id: cred.id, jwk: cred.jwk, signCount: cred.signCount, name, createdAt: now, lastUsed: now, via });
-    // PR #161: every new passkey is announced as an app alert on the phone: one not made by you is
+    // PR #162: every new passkey is announced as an app alert on the phone: one not made by you is
     // seen at once and removed under Alerts & settings.
     if (typeof store.appAlert === 'function') {
       try { await store.appAlert('warning', `New device added to the DTS app: ${name} (via ${via}). Not you? Remove it in the app: Alerts & settings, Passkeys.`); } catch { /* the sign-up itself is done */ }
@@ -162,7 +162,7 @@ export async function handleApp(request, env, store, url = new URL(request.url))
     if (p === '/m/api/push/test') return json({ ok: true, ...(await store.pushTest()) });
   }
 
-  // PR #161: "Add a device" from the signed-in app: a one-time link (10 min) to open on the new device. Fresh Face ID
+  // PR #162: "Add a device" from the signed-in app: a one-time link (10 min) to open on the new device. Fresh Face ID
   // required, as for removing one, so a phone left unlocked and signed in cannot quietly add a stranger's device.
   if (p === '/m/api/devices/link') {
     const u = await appUser(request, env, store);

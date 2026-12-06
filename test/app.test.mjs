@@ -269,7 +269,7 @@ await t('Telegram still works as before: /app/data with Telegram sign-in is unto
   assert.equal(r.status, 403, 'Telegram path keeps its own check and message');
 });
 
-await t('PR #161: Add a device from the signed-in app (Face ID < 5 min), no Telegram; the new device is announced', async () => {
+await t('PR #162: Add a device from the signed-in app (Face ID < 5 min), no Telegram; the new device is announced', async () => {
   const env = newEnv(), iphone = await phone(), mac = await phone();
   const alerts = [];
   env._store.appAlert = async (level, text) => { alerts.push({ level, text }); return true; };
@@ -299,7 +299,7 @@ await t('PR #161: Add a device from the signed-in app (Face ID < 5 min), no Tele
   assert.equal((await login(env, mac)).status, 200, 'the Mac signs in with its own passkey');
 });
 
-await t('PR #161: page offers Add a device, desktop wording, no Telegram needed to set up', () => {
+await t('PR #162: page offers Add a device, desktop wording, no Telegram needed to set up', () => {
   assert.match(APP_HTML, /id="b-link"/);
   assert.match(APP_HTML, /\$\('b-link'\)\.onclick = function \(\) \{ faceThen\(makeLink\); \};/, 'Face ID starts straight from the tap');
   assert.match(APP_HTML, /Use a phone or tablet/);

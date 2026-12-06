@@ -218,7 +218,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.j = j; throw e; } return j; }); });
   };
   // Shown in full, so a failure on the phone can be diagnosed from a screenshot.
-  // PR #161: a computer (Chrome on the Mac) or a phone. On a computer the words say "passkey", not Face ID.
+  // PR #162: a computer (Chrome on the Mac) or a phone. On a computer the words say "passkey", not Face ID.
   var ua = navigator.userAgent || '';
   var phoneUA = /iPhone|iPad|iPod|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   var FACEW = phoneUA ? 'Face ID' : 'your passkey';
@@ -524,7 +524,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
   };
   $('b-out').onclick = function () { post('/m/api/logout').then(function () { say('Signed out on this device.', true); return load(); }); };
 
-  // PR #161: Add a device. Face ID first (fresh, < 5 min), then the bot makes a one-time link (10 min).
+  // PR #162: Add a device. Face ID first (fresh, < 5 min), then the bot makes a one-time link (10 min).
   var lastLink = '';
   function makeLink() {
     post('/m/api/devices/link').then(function (r) {
