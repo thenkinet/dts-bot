@@ -50,8 +50,9 @@ ARCHIVE_BINANCE_RESEARCH = "on"  # PR #115 (Thierry): Binance daily files, resea
 ARCHIVE_BINANCE_FROM = "2025-01-01"   # ...back to this day (~25 GB, ~$0.25/month)
 ARCHIVE_ACCOUNT_HISTORY = "on"   # PR #122: Paradex's own history of our real account (fills, orders) hourly, read-only, checked against our records
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
-PERP_RELAY_SLOT = "auto"          # Binance perp through the dts-probe container (PR #52). "auto" (PR #58) = dts-probe picks the slot in
-                                 # Tokyo by itself after every restart; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
+PERP_RELAY_SLOT = "small-0"       # Binance perp through the dts-probe container (PR #52). PR #160 (cost): "small-0" = the small container
+                                 # (256 MB, PR #159), seen in Tokyo (colo=NRT, 5 ms to Binance) on 6 Dec. Back to "auto" (PR #58: dts-probe
+                                 # picks a big relay slot, Tokyo first) if small-0 misbehaves; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
                                  # Read-only, public data, no key.
 
 # Step 2 (PR #60): quoting on the contract's defaults (src/maker.js), SHADOW ONLY. "shadow" = the engine works
