@@ -11,6 +11,7 @@ import { LEDGER_NAMES } from '../src/ledger.js';
 import { SLOT_VIEWS } from '../src/dashboard.js';
 import { paperBalance, planOf } from '../src/cro.js';
 import { Indicators } from '../src/indicators.js';
+import { hyperliquidView, viewFor, HL_FRESH_MS } from '../src/venue-view.js';
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -65,6 +66,40 @@ t('runner gives a solo ptf slot the Propr fees; warms up 60 min, then a steady u
   assert.ok(Math.abs(oms.position - 0.025) < 1e-9, `long 0.025 BTC (got ${oms.position})`);
   assert.equal(oms.counts.placed, 0, 'never rests an order');
   assert.ok(oms.fees > 0);
+});
+
+t('PR #169: ptf trades on Hyperliquid prices: HL best bid/ask and mid, Binance reference kept; gate closes when HL is stale', () => {
+  assert.equal(ptf.venue, 'hyperliquid');
+  const base = { gate: () => ({ ok: false, reasons: ['Paradex down'] }),
+    snapshot: () => ({ apiVamp: 60_100, apiBid: 60_050, apiAsk: 60_150, apiBidSz: 1, apiAskSz: 1, reference: { price: 60_000, src: 'perp' } }) };
+  const feed = { hl: { bid: 59_999, ask: 60_001, bidSize: 3, askSize: 4, at: 1_000 } };
+  const v = viewFor(ptf, base, feed);
+  const s = v.snapshot(2_000);
+  assert.deepEqual([s.apiBid, s.apiAsk, s.apiBidSz, s.apiAskSz, s.apiVamp, s.venue], [59_999, 60_001, 3, 4, 60_000, 'hyperliquid']);
+  assert.equal(s.reference.price, 60_000, 'Binance reference unchanged');
+  assert.deepEqual(v.gate(2_000), { ok: true, reasons: [] }, 'a Paradex outage does not stop it');
+  assert.equal(v.gate(1_000 + HL_FRESH_MS + 1).ok, false);
+  assert.equal(v.snapshot(1_000 + HL_FRESH_MS + 1).apiBid, null);
+  assert.deepEqual(hyperliquidView(base, { hl: null }).gate(0).reasons, ['no Hyperliquid prices yet']);
+  assert.equal(viewFor({ id: 'trd' }, base, feed), base, 'Paradex slots unchanged');
+});
+
+t('PR #169: a ptf taker order fills at Hyperliquid best ask (not Paradex), with the Propr fee', () => {
+  const mk = { ref: 60_000 }, feed = { hl: null };
+  const base = { gate: () => ({ ok: true, reasons: [] }),
+    snapshot: () => ({ apiVamp: mk.ref + 50, apiBid: mk.ref + 40, apiAsk: mk.ref + 60, reference: { price: mk.ref, src: 'perp' } }) };
+  const oms = new PaperOms({ idPrefix: 'ptf' }), ind = new Indicators();
+  const r = new StrategyRunner(ptf, { strategy: trendEma, market: viewFor(ptf, base, feed), oms, ind });
+  let tt = 0;
+  const hlAsk = new Map();
+  const run = (minutes, slope) => { for (let i = 0; i < minutes * 60; i++, tt += 1000) { mk.ref += slope / 60; feed.hl = { bid: mk.ref - 1, ask: mk.ref + 1, bidSize: 5, askSize: 5, at: tt }; hlAsk.set(tt, mk.ref + 1); ind.onRef(tt, mk.ref); r.tick(tt); } };
+  run(61, 0); run(40, 12);
+  assert.ok(Math.abs(oms.position - 0.025) < 1e-9, `long 0.025 BTC (got ${oms.position})`);
+  assert.ok(oms.fills.length >= 1 && oms.fills.every((f) => f.side === 'BUY'));
+  // Each fill at Hyperliquid's best ask at that moment (ref + 1), never Paradex's (ref + 60).
+  for (const f of oms.fills) assert.equal(f.price, hlAsk.get(f.at), `fill at ${f.at}: ${f.price} vs HL ask ${hlAsk.get(f.at)}`);
+  const feeRate = oms.fees / (0.025 * mk.ref) * 10_000;
+  assert.ok(feeRate > 7 && feeRate < 8.5, `~7.5 bp fees (${feeRate.toFixed(2)})`);
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
