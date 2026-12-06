@@ -45,6 +45,7 @@ await t('watch: first run = reference + one INFO; same = quiet; a change = one W
   assert.deepEqual(await run(), { ok: true, first: true });
   assert.equal(alerts[0][0], 'info'); assert.match(alerts[0][1], /tick 0\.1, size step 0\.00001, min order \$10/);
   assert.match(alerts[0][1], /Pro \(API\) maker 0 bp \/ taker 2 bp/); assert.match(alerts[0][1], /Price band ±5%/);
+  assert.match(alerts[0][1], /Our paper books and replay charge the fee page's Pro rates: taker 4\.5 bp, maker 0\.5 bp/);   // PR #156
   clock += 3_600_000;
   assert.deepEqual(await run(), { ok: true, changes: 0 });
   assert.equal(alerts.length, 1, 'nothing changed: no alert'); assert.equal(saves.length, 1, 'and no hourly write');
