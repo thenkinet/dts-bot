@@ -42,6 +42,8 @@ PARADEX_BOOK_FEED = "snapshot@15@50ms"   # Paradex book channel: top 15 levels, 
 H1_KEEP_DAYS = "7"               # saved 100 ms rows and trades are kept this many days (about 100 MB a day, 0.7 GB for 7 days)
 H1_BINANCE_TRADES = "on"         # PR #116 (Thierry): save every Binance BTCUSDT trade, spot and perp, for the archive (~50 MB/day gzipped)
 H1_BINANCE_TRADES_KEEP_HOURS = "48"   # ...kept this long in the engine; the archive copies each hour (venue=binance, dataset=trades)
+H1_HYPERLIQUID = "on"            # PR #167 (Thierry): Hyperliquid BTC perp live (best bid/ask, trades, open interest, funding), straight from Cloudflare; archived like Binance (venue=hyperliquid) and the backup price when the Binance perp relay is silent. "off" = not connected
+BINANCE_CONTEXT_S = "10"         # PR #167: Binance perp open interest + funding read through the relay every 10 s for the archive (dataset context); "0" = never
 H1_DEPTH = "on"                  # PR #124 (Thierry): Paradex top 15 levels, Pro and Retail books, at each change (~25 MB/day gzipped)
 H1_DEPTH_KEEP_HOURS = "48"       # ...kept this long in the engine; the archive copies each hour (dataset book-top15 / book-retail-top15)
 ARCHIVE_PARADEX_HISTORY = "on"   # PR #115: Paradex's public history (trades, 1 min candles last/mark/index, funding) into the archive, newest day first

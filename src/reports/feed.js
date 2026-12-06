@@ -4,6 +4,14 @@ import { describeLag, describeFollow } from '../leadlag.js';
 import { describeHealth } from '../health.js';
 import { describeState } from '../paradex-state.js';
 import { describeRace } from '../race.js';
+
+// PR #167: which price the reference is, in words; funding as % per 8 h (hours = the venue's own funding period).
+const refName = (r) => {
+  const gap = r.basisBps != null ? ` ${(r.basisBps >= 0 ? '+' : '') + r.basisBps.toFixed(1)} bp` : '';
+  return { perp: 'Binance perp', hl: `Hyperliquid perp${gap} (last gap to the Binance perp: Binance perp silent)`, 'hl-raw': 'Hyperliquid perp (Binance perp silent, no gap known yet)',
+    spot: `Binance spot${gap} (last perp gap)`, 'spot-raw': 'Binance spot (no perp gap known yet)' }[r.src] || r.src;
+};
+const pct8 = (rate, hours) => (rate == null || !Number.isFinite(rate) ? '?' : `${((rate * 8) / hours * 100).toFixed(4)}%`);
 // API is the book our orders can trade against; Retail is the app's book, which can include RPI orders.
 export function describeSpreads(sp) {
   if (!sp?.now && !sp?.hour?.api && !sp?.hour?.retail) return [];
@@ -127,13 +135,17 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     '',
     ...describeState(st.paradexState),
     ...describeHealth(st.health),
-    ...(st.reference ? [`Reference price ${n(st.reference.price)} USD from ${st.reference.src === 'perp' ? 'Binance perp' : `Binance spot${st.reference.basisBps != null ? ` ${bp(st.reference.basisBps)} (last perp gap)` : ''}`}`] : []),
+    ...(st.reference ? [`Reference price ${n(st.reference.price)} USD from ${refName(st.reference)}`] : []),
     '',
     `Paradex best ${n(st.bbo?.bid)} / ${n(st.bbo?.ask)}`,
     `Fair (VAMP, $${Math.round((st.depthUsd || 0) / 1000)}k a side) ${n(st.fair?.fair, 2)}${st.fair && !st.fair.filled ? ' (book thinner than the depth)' : ''}`,
     `Mark ${n(st.mark)} · Binance spot ${n(st.binanceUsd)} USD`,
     `Fair vs Binance ${bp(st.gapBps.fairVsBinance)} · fair vs mark ${bp(st.gapBps.fairVsMark)}`,
     ...(st.binancePerpUsd != null ? [`Binance perp ${n(st.binancePerpUsd)} USD · perp vs spot ${bp(st.gapBps.perpVsSpot)} · fair vs perp ${bp(st.gapBps.fairVsPerp)}`] : []),
+    // PR #167: Hyperliquid, the backup when the Binance perp is silent; open interest and funding of each venue.
+    ...(st.hyperliquid ? [`Hyperliquid perp ${n(st.hyperliquid.mid)} USD · Binance perp vs Hyperliquid ${bp(st.gapBps.perpVsHl)}${st.hyperliquid.gapBps != null ? ` (smoothed ${bp(st.hyperliquid.gapBps)})` : ''}`] : []),
+    ...(st.hyperliquid?.ctx ? [`Hyperliquid open interest ${n(st.hyperliquid.ctx.openInterest, 1)} BTC · funding ${pct8(st.hyperliquid.ctx.funding, 1)} per 8 h`] : []),
+    ...(st.binanceCtx ? [`Binance perp open interest ${n(st.binanceCtx.openInterest, 1)} BTC · funding ${pct8(st.binanceCtx.funding, 8)} per 8 h`] : []),
     // The book behind the fair price, so a wide spread or a fair price outside it can be checked by eye.
     // Each book behind the prices, so a wide spread or a fair price outside it can be checked by eye.
     // API = what our Pro orders can trade. Retail = the app's book, which can include RPI orders.

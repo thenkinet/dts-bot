@@ -74,6 +74,17 @@ class Age {
 // Binance trades kept per minute and market at most (a calm minute has ~1,000; beyond this they are counted, not kept).
 export const BIN_TRADES_MAX_PER_MIN = 100_000;
 export const BIN_TRADE_COLS = ['t', 'at', 'price', 'size', 'side', 'id'];   // t = Binance trade time, at = our arrival; side +1 buy / -1 sell (taker)
+// PR #167 (Thierry): Hyperliquid recorded like the Binance perp. Its trades use BIN_TRADE_COLS (t = Hyperliquid's time,
+// id = its tid). Its best bid/ask is kept at every change (Hyperliquid sends it at most once a block).
+export const HL_BBO_COLS = ['t', 'at', 'bid', 'ask', 'bidSize', 'askSize'];
+// PR #167: open interest and funding of every perp venue we hear (venue = binance, hyperliquid, paradex), one row when
+// something changed, at most one a second per venue. t = the venue's own time (our arrival when it gives none);
+// openInterest in BTC; funding = the venue's rate per its own period (Hyperliquid 1 h, Binance and Paradex 8 h);
+// funding8h = scaled to 8 h so venues compare; mark and index (Hyperliquid: its oracle); premium = mark / index - 1
+// (Hyperliquid's own premium when it sends one).
+export const CTX_COLS = ['venue', 't', 'at', 'openInterest', 'funding', 'funding8h', 'mark', 'index', 'premium'];
+export const CTX_EVERY_MS = 1000;
+export const HL_ROWS_MAX_PER_MIN = 50_000;   // per list; beyond, counted, not kept (a busy Hyperliquid minute has ~1,000)
 
 export class Feed {
   constructor({ market, binanceSymbol = 'BTCUSDT', depthUsd = 25_000, seriesCap = 200_000 }) {
@@ -90,6 +101,11 @@ export class Feed {
     // PR #67: Binance perp market buys and market sells (BTC) since the last 100 ms row, saved in each row
     // (perpBuy, perpSell) so order flow over any window (1 s, 1 min) can be computed afterwards (flow.js).
     this.perpFlow = { buy: 0, sell: 0 };
+    // PR #167: Hyperliquid BTC perp (hyperliquid-ws.js): best bid/ask, the asset context (mark, oracle, funding, open
+    // interest), when any of its market messages last arrived, and the smoothed Binance perp / Hyperliquid gap.
+    this.hl = null; this.hlCtx = null; this.hlHeardAt = null; this.hlGap = null;
+    this.hlTradeListeners = new Set();   // fn(trade) with trade = { t, at, px, sz, side, id } (the Propr paper test)
+    this.venueRec = null;   // PR #167: what is kept for the archive (recordVenues), null = nothing
     this.usdc = null;       // unused since PR #64 (1 USD = 1 USDT = 1 USDC): kept only if a USDC stream is ever re-added
     this.counts = {};       // messages per feed
     this.fillListeners = new Set();    // PR #122: fn(fill, at) for each of our fills (the real account's ledger)
@@ -99,11 +115,11 @@ export class Feed {
     this.tradeListeners = new Set();   // fn(trade) with trade = { t, at, px, sz, side, id }
     this.refListeners = new Set();     // fn(at) after each Binance spot or perp best bid/ask
     this.spreads = new SpreadLog();
-    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age(), binancePerpTrades: new Age() };
+    this.age = { bbo: new Age(), book: new Age(), trades: new Age(), binanceTrades: new Age(), binancePerp: new Age(), binancePerpTrades: new Age(), hl: new Age(), hlTrades: new Age() };
     // PR #72: on Binance, does a trade or its best-price change reach us first? (race.js)
     this.race = { spot: new TradeBookRace(), perp: new TradeBookRace() };
     // Price series for lead-lag: one point per change, our arrival time.
-    this.series = { binance: new Series(seriesCap), binancePerp: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap) };
+    this.series = { binance: new Series(seriesCap), binancePerp: new Series(seriesCap), paradexBbo: new Series(seriesCap), paradexFair: new Series(seriesCap), paradexRetail: new Series(seriesCap), hl: new Series(seriesCap) };
   }
 
   count(k) { this.counts[k] = (this.counts[k] || 0) + 1; }
@@ -118,6 +134,7 @@ export class Feed {
     if (n === 'paradex') return a.bbo.last ?? a.book.last;
     if (n.startsWith('paradex')) return a.trades.last;
     if (n.startsWith('binance perp')) return a.binancePerp.last ?? a.binancePerpTrades.last;
+    if (n.startsWith('hyperliquid')) return a.hl.last ?? a.hlTrades.last;
     if (/trade/i.test(n)) return a.binanceTrades.last;
     return null;
   }
@@ -152,7 +169,9 @@ export class Feed {
         for (const fn of this.tradeListeners) { try { fn(tr); } catch { /* a listener never breaks the feed */ } }
       }
     } else if (family === 'markets_summary') {
-      this.summary = { mark: Number(d.mark_price), index: Number(d.underlying_price), last: Number(d.last_traded_price), funding: Number(d.funding_rate), t: Number(d.created_at) || null, at };
+      this.summary = { mark: Number(d.mark_price), index: Number(d.underlying_price), last: Number(d.last_traded_price), funding: Number(d.funding_rate), oi: Number(d.open_interest), t: Number(d.created_at) || null, at };
+      // PR #167: Paradex's open interest and funding beside the other venues' (funding_rate taken as per 8 h: UNVERIFIED).
+      if (this.venueRec) this.keepContext('paradex', { t: this.summary.t ?? at, at, openInterest: this.summary.oi, funding: this.summary.funding, hours: 8, mark: this.summary.mark, index: this.summary.index });
     } else if (family === 'orders') {
       this.oms.onOrder(d, at);
       for (const fn of this.orderListeners) { try { fn(d, at); } catch { /* a listener never breaks the feed */ } }
@@ -218,9 +237,80 @@ export class Feed {
       const usd = this.binancePerpUsd();
       if (usd) this.series.binancePerp.push(e.at, usd);
       this.trackBasis(e.at);
+      this.trackHlGap(e.at);
       this.tellRef(e.at);
     }
   }
+
+  // PR #167: one Hyperliquid event (hyperliquid-ws.js). Recording is only a push (saved once a minute, recorder.js).
+  // The quoting loop is told of a new Hyperliquid price only while it IS the reference (Binance perp silent), so it adds
+  // no work to the trading path while the Binance perp is live.
+  onHyperliquid(e) {
+    this.count(`hyperliquid ${e.kind}`);
+    this.hlHeardAt = e.at;
+    const rec = this.venueRec;
+    if (e.kind === 'hlBbo') {
+      this.hl = { bid: e.bid, ask: e.ask, bidSize: e.bidSize, askSize: e.askSize, t: e.exchTs, at: e.at };
+      if (e.exchTs) this.age.hl.add(e.at - e.exchTs);
+      const mid = this.hlMid();
+      if (mid) this.series.hl.push(e.at, mid);
+      if (rec) this.keepRow(rec.hlBbo, [e.exchTs ?? e.at, e.at, e.bid, e.ask, e.bidSize, e.askSize]);
+      this.trackHlGap(e.at);
+      if (!this.perpFresh(e.at)) this.tellRef(e.at);
+    } else if (e.kind === 'hlTrade') {
+      if (e.exchTs) this.age.hlTrades.add(e.at - e.exchTs);
+      if (rec) this.keepRow(rec.hlTrades, [e.exchTs ?? e.at, e.at, e.price, e.size, e.side === 'SELL' ? -1 : 1, e.id]);
+      if (this.hlTradeListeners.size) {
+        const tr = { t: e.exchTs ?? e.at, at: e.at, px: e.price, sz: e.size, side: e.side, id: e.id };
+        for (const fn of this.hlTradeListeners) { try { fn(tr); } catch { /* a listener never breaks the feed */ } }
+      }
+    } else if (e.kind === 'hlCtx') {
+      this.hlCtx = { mark: e.mark, mid: e.mid, oracle: e.oracle, funding: e.funding, openInterest: e.openInterest, premium: e.premium, at: e.at };
+      if (rec) this.keepContext('hyperliquid', { t: e.at, at: e.at, openInterest: e.openInterest, funding: e.funding, hours: 1, mark: e.mark, index: e.oracle, premium: e.premium });
+    }
+  }
+
+  // PR #167: Binance perp open interest and funding, read every few seconds through the relay (recorder.js).
+  onBinanceContext(c) {
+    this.binanceCtx = c;
+    if (this.venueRec) this.keepContext('binance', { ...c, hours: 8 });
+  }
+
+  // PR #167: start keeping Hyperliquid's best bid/ask and trades, and every venue's open interest and funding.
+  recordVenues() { if (!this.venueRec) this.venueRec = { hlBbo: [], hlTrades: [], ctx: [], dropped: 0, lastCtx: {} }; }
+  keepRow(list, row) {
+    if (list.length >= HL_ROWS_MAX_PER_MIN) { this.venueRec.dropped++; return; }
+    list.push(row);
+  }
+  // One CTX_COLS row when a value changed, at most one per CTX_EVERY_MS per venue.
+  keepContext(venue, { t, at, openInterest, funding, hours, mark, index, premium = null }) {
+    const rec = this.venueRec, last = rec.lastCtx[venue];
+    const f = (x) => (x == null || !Number.isFinite(x) ? null : x);
+    const row = [venue, t ?? at, at, f(openInterest), f(funding), f(funding) == null ? null : (funding * 8) / hours, f(mark), f(index),
+      f(premium) ?? (mark > 0 && index > 0 ? mark / index - 1 : null)];
+    if (last && (at - last.at < CTX_EVERY_MS || last.key === row.slice(3).join())) return;
+    rec.lastCtx[venue] = { at, key: row.slice(3).join() };
+    this.keepRow(rec.ctx, row);
+  }
+  drainVenues() {
+    const r = this.venueRec;
+    if (!r) return null;
+    const out = { hlBbo: r.hlBbo, hlTrades: r.hlTrades, ctx: r.ctx, dropped: r.dropped };
+    Object.assign(r, { hlBbo: [], hlTrades: [], ctx: [], dropped: 0 });
+    return out;
+  }
+
+  // PR #167: the Binance perp / Hyperliquid gap, smoothed over about a minute while both are fresh, so Hyperliquid can
+  // stand in for the Binance perp without a jump of a few bp (like the spot gap, PR #59).
+  trackHlGap(at) {
+    const p = this.binancePerpUsd(), h = this.hlMid();
+    if (!(p > 0 && h > 0) || !this.perpFresh(at) || this.hlHeardAt == null || at - this.hlHeardAt > FEEDS.hl.staleMs) return;
+    this.hlGap = nextBasis(this.hlGap, p / h - 1, at);
+  }
+  perpFresh(at) { return this.binancePerp != null && at - this.binancePerp.at <= FEEDS.perp.staleMs; }
+
+  // PR #167: Hyperliquid mid (USDC, taken as USD: 1 USD = 1 USDC).
+  hlMid() { return this.hl && this.hl.bid > 0 && this.hl.ask > 0 ? (this.hl.bid + this.hl.ask) / 2 : null; }
 
   // PR #116 (Thierry): every Binance trade (spot and perp, binanceSymbol only), kept for the archive.
   // Only a push here; saved once a minute with the rows (recorder.js flush), never on the trading path.
@@ -254,6 +344,7 @@ export class Feed {
     if (key === 'spot') return this.binance?.at ?? null;
     if (key === 'perp') return this.binancePerp?.at ?? null;
     if (key === 'usdc') return this.usdc?.at ?? null;
+    if (key === 'hl') return this.hl ? this.hlHeardAt : null;   // PR #167: any market message, once a best bid/ask is known
     return null;
   }
 
@@ -264,6 +355,7 @@ export class Feed {
       perp: this.binancePerp && { price: this.binancePerpUsd(), at: this.binancePerp.at },
       spot: this.binance && { price: this.binanceUsd(), at: this.binance.at },
       basis: this.basis,
+      hl: this.hl && { price: this.hlMid(), at: this.hlHeardAt }, hlGap: this.hlGap,   // PR #167: the backup
     }, now);
   }
 
@@ -296,7 +388,7 @@ export class Feed {
     const pf = this.perpFlow; this.perpFlow = { buy: 0, sell: 0 };   // each row holds the volume since the last one
     const live = this.binancePerp != null;
     return [t, r(b?.bid), r(b?.ask), r(b?.bidSize, 5), r(b?.askSize, 5), r(f?.fair), r(s?.mark), r(this.binanceUsd()), r(tr?.px), r(sp.api), r(sp.retail),
-      r(rb?.bid), r(rb?.ask), r(rv?.fair), r(this.binancePerpUsd()), live ? r(pf.buy, 4) : null, live ? r(pf.sell, 4) : null];
+      r(rb?.bid), r(rb?.ask), r(rv?.fair), r(this.binancePerpUsd()), live ? r(pf.buy, 4) : null, live ? r(pf.sell, 4) : null, r(this.hlMid())];
   }
 
   // The book as the fair price sees it: levels and dollars per side, its own best prices, each side's VWAP.
@@ -311,11 +403,13 @@ export class Feed {
     const gap = (x, ref) => (x > 0 && ref > 0 ? ((x - ref) / ref) * 10_000 : null);
     return {
       reference: this.reference(now), basisBps: this.basis ? this.basis.v * 10_000 : null,
+      hyperliquid: this.hl ? { mid: this.hlMid(), bid: this.hl.bid, ask: this.hl.ask, ctx: this.hlCtx, gapBps: this.hlGap ? this.hlGap.v * 10_000 : null } : null,
+      binanceCtx: this.binanceCtx || null,
       bbo: this.bbo, fair: f, mark, index: this.summary?.index, binanceUsd: bn, binancePerpUsd: bp, perpRelay: this.perpRelay,
       gapBps: { fairVsBinance: gap(f?.fair, bn), fairVsMark: gap(f?.fair, mark), bboMidVsBinance: this.bbo ? gap((this.bbo.bid + this.bbo.ask) / 2, bn) : null,
-        fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn) },
+        fairVsPerp: gap(f?.fair, bp), perpVsSpot: gap(bp, bn), perpVsHl: gap(bp, this.hlMid()) },
       ageMs: Object.fromEntries(Object.entries(this.age).map(([k, a]) => [k, a.median])),
-      sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null, binancePerp: this.binancePerp ? now - this.binancePerp.at : null },
+      sinceMs: { bbo: this.bbo ? now - this.bbo.at : null, book: this.lob.receivedAt ? now - this.lob.receivedAt : null, binance: this.binance ? now - this.binance.at : null, binancePerp: this.binancePerp ? now - this.binancePerp.at : null, hl: this.hlHeardAt != null ? now - this.hlHeardAt : null },
       counts: this.counts, ownOrders: this.oms.resting(this.market).length, fills: this.oms.fills.slice(-5),
       book: this.bookStats() && { ...this.bookStats(), paradexBest: this.bookBest || null },
       bookRetail: this.bookStats(this.lobRetail),
@@ -330,7 +424,9 @@ export class Feed {
   }
 }
 
-export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp', 'perpUsd', 'perpBuy', 'perpSell'];
+export const SNAPSHOT_COLS = ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair', 'mark', 'binanceUsd', 'lastTrade', 'apiSpreadBps', 'retailSpreadBps', 'retailBid', 'retailAsk', 'retailVamp', 'perpUsd', 'perpBuy', 'perpSell', 'hlUsd'];
+// hlUsd (PR #167): the Hyperliquid BTC perp mid (blank before PR #167 or with H1_HYPERLIQUID off), so /replay can fall
+// back to Hyperliquid as live does.
 // perpBuy, perpSell (PR #67): Binance perp market buys and sells in BTC since the previous row (blank when
 // the perp feed has not spoken yet). Order flow = buys - sells over a window (flow.js).
 // perpUsd (PR #60): the Binance perp mid in USD, so exported rows can be replayed through step 2's quoting

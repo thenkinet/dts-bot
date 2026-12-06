@@ -19,6 +19,8 @@ import { binanceResearchSource } from './source-binance-research.js';
 import { binanceLiveSource } from './source-binance-live.js';
 import { paradexAccountSource } from './source-paradex-account.js';
 import { paradexBookSource } from './source-paradex-book.js';
+import { hyperliquidSource } from './source-hyperliquid.js';
+import { contextSource } from './source-context.js';
 
 // Order matters (PR #126): our own recordings first (the engine deletes them after 7 days or 48 h, so they are the
 // ones that can be lost), then the histories a venue keeps anyway and can be fetched again any time.
@@ -26,6 +28,8 @@ export const SOURCES = [
   dtsSource,               // our engine's recording: Paradex trades, account, REST sample; 100 ms rows; the 4 paper books
   paradexBookSource,       // Paradex's order book, top 15 levels at each change, both books (PR #124)
   binanceLiveSource,       // every Binance BTCUSDT trade our engine heard live, spot and perp (PR #116)
+  hyperliquidSource,       // every Hyperliquid BTC perp trade and best bid/ask change our engine heard live (PR #167)
+  contextSource,           // open interest and funding: Binance perp, Hyperliquid, Paradex (PR #167)
   paradexAccountSource,    // Paradex's own history of our real account (fills, orders), hourly, read-only (PR #122)
   paradexHistorySource,    // Paradex's public history: trades, 1 min candles (last, mark, index), funding (PR #115)
   binanceResearchSource,   // Binance's free daily files, RESEARCH ONLY, own bucket, deleted before live (PR #115)

@@ -13,7 +13,7 @@
 //
 // Read-only: pure functions on numbers. No network, no keys, no order. Live behaviour is unchanged by this PR
 // (the same code moved here; tests check the numbers).
-import { FEEDS } from './health.js';
+import { FEEDS, NO_REFERENCE } from './health.js';
 
 export const BASIS_TAU_MS = 60_000;      // the perp-spot gap is smoothed over about a minute
 export const BASIS_KEEP_MS = 3_600_000;  // and trusted for an hour after it was last updated
@@ -28,15 +28,19 @@ export function nextBasis(prev, b, at) {
 
 // The Binance reference price in USD at `now` (1 USD = 1 USDT, PR #64).
 //   perp, spot: { price, at } (at = when it was last heard from, our clock) or null; basis: { v, at } or null.
-// Returns { src: 'perp' | 'spot' | 'spot-raw', price, basisBps? } or null when neither is fresh.
-export function pickReference({ perp, spot, basis }, now, limits = FEEDS) {
-  const fresh = (x, k) => x && x.at != null && now - x.at <= limits[k].staleMs;
+//   PR #167 (Thierry): hl = the Hyperliquid BTC perp mid { price, at } or null; hlGap = the smoothed Binance perp /
+//   Hyperliquid gap { v, at } (perp = hl x (1 + v)), followed while both are live, trusted an hour like the spot gap.
+// The order, best first: the Binance perp; Hyperliquid + its gap (a perp too, so closer than spot when the relay
+// goes silent; it replaces the planned Bybit backup); spot + its gap; Hyperliquid alone (no gap known yet); plain spot.
+// Returns { src: 'perp' | 'hl' | 'spot' | 'hl-raw' | 'spot-raw', price, basisBps? } or null when none is fresh.
+export function pickReference({ perp, spot, basis, hl = null, hlGap = null }, now, limits = FEEDS) {
+  const fresh = (x, k) => x && x.at != null && now - x.at <= (limits[k] || FEEDS[k]).staleMs;
   if (fresh(perp, 'perp') && perp.price > 0) return { src: 'perp', price: perp.price };
-  if (fresh(spot, 'spot')) {
-    if (!(spot.price > 0)) return null;
-    if (basis && now - basis.at <= BASIS_KEEP_MS) return { src: 'spot', price: spot.price * (1 + basis.v), basisBps: basis.v * 10_000 };
-    return { src: 'spot-raw', price: spot.price };
-  }
+  const hlOk = fresh(hl, 'hl') && hl.price > 0;
+  if (hlOk && hlGap && now - hlGap.at <= BASIS_KEEP_MS) return { src: 'hl', price: hl.price * (1 + hlGap.v), basisBps: hlGap.v * 10_000 };
+  if (fresh(spot, 'spot') && spot.price > 0 && basis && now - basis.at <= BASIS_KEEP_MS) return { src: 'spot', price: spot.price * (1 + basis.v), basisBps: basis.v * 10_000 };
+  if (hlOk) return { src: 'hl-raw', price: hl.price };
+  if (fresh(spot, 'spot')) return spot.price > 0 ? { src: 'spot-raw', price: spot.price } : null;
   return null;
 }
 
@@ -64,7 +68,7 @@ export function marketSnapshot({ reference = null, apiBid = null, apiAsk = null,
 export function replayGate({ t, paradexAt, reference, extra = [] }, limits = FEEDS) {
   const reasons = [];
   if (paradexAt == null || t - paradexAt > limits.paradex.staleMs) reasons.push(`${limits.paradex.label} stale`);
-  if (!reference) reasons.push('no fresh Binance price (perp and spot both stale)');
+  if (!reference) reasons.push(NO_REFERENCE);
   for (const r of extra) if (r) reasons.push(r);
   return { ok: reasons.length === 0, reasons, reference };
 }
@@ -77,19 +81,22 @@ export function replayGate({ t, paradexAt, reference, extra = [] }, limits = FEE
 export const FROZEN_MS = 5_000;
 
 // The two Binance prices of a recording, as the reference rule needs them ({ price, at } each).
+const RECORDED = ['perp', 'spot', 'hl'];
 export class RecordedPrices {
-  constructor() { this.perp = { price: null, changedAt: null, seenAt: null }; this.spot = { price: null, changedAt: null, seenAt: null }; }
-  update(perp, spot, t) {
-    for (const [k, px] of [['perp', perp], ['spot', spot]]) {
+  // PR #167: + hl (the Hyperliquid mid, rows from PR #167 on; older rows have none, so it never counts there).
+  constructor() { for (const k of RECORDED) this[k] = { price: null, changedAt: null, seenAt: null }; }
+  update(perp, spot, t, hl = null) {
+    for (const [k, px] of [['perp', perp], ['spot', spot], ['hl', hl]]) {
       if (!(px > 0)) continue;
       const a = this[k];
       if (px !== a.price) { a.price = px; a.changedAt = t; }
       a.seenAt = t;
     }
   }
+  // Stopped: unchanged for FROZEN_MS while another recorded price kept changing.
   stopped(k, now) {
-    const a = this[k], b = this[k === 'perp' ? 'spot' : 'perp'];
-    return a.changedAt != null && now - a.changedAt > FROZEN_MS && b.changedAt != null && now - b.changedAt <= FROZEN_MS;
+    const a = this[k];
+    return a.changedAt != null && now - a.changedAt > FROZEN_MS && RECORDED.some((o) => o !== k && this[o].changedAt != null && now - this[o].changedAt <= FROZEN_MS);
   }
   // { price, at }: at = the last row that carried it, or never when it counts as stopped.
   view(k, now) {
