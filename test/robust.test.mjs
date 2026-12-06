@@ -195,7 +195,7 @@ await t('Quote gate: closed until Paradex and a Binance price are both fresh; cl
   assert.equal(r.o.quoteGate().ok, true, 'open again as soon as Paradex is fresh');
   await r.run(2_200, ['spot', 'perp']);
   g = r.o.quoteGate();
-  assert.equal(g.ok, false); assert.match(g.reasons[0], /perp and spot both stale/);
+  assert.equal(g.ok, false); assert.match(g.reasons[0], /Binance perp, Hyperliquid and Binance spot all stale/);
   // Retail is for information: quoting does not depend on it.
   await r.run(6_000, ['retail']);
   assert.equal(r.o.quoteGate().ok, true);
@@ -264,7 +264,7 @@ await t('Alarm: two feeds going down together come in one message', async () => 
   await flush();
   assert.equal(alerts.length, 1);
   assert.match(alerts[0], /Paradex connection[\s\S]*Binance spot/);
-  assert.match(alerts[0], /BLOCKED \(Paradex connection stale; no fresh Binance price/);
+  assert.match(alerts[0], /BLOCKED \(Paradex connection stale; no fresh reference price/);
 });
 
 // ---------- 3. Relay down: perp -> spot and back ----------

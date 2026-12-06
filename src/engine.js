@@ -12,7 +12,7 @@ import { BusyGauge } from './busy.js';
 import { BlackBox, BB_BEAT_MS, BB_STALL_MS, BB_FREEZE_MS, BB_SLOW_MS, safePath } from './blackbox.js';
 import { DeskLink } from './desk-link.js';
 import { DepthSizer } from './depth-size.js';
-import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, h1Key } from './recorder.js';
+import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, VENUE_PREFIXES, h1Key } from './recorder.js';
 import { placeLabel } from './reports/feed.js';
 import { Maker, marketFromFeed, attachMaker } from './maker.js';
 import { quoteConfig } from './quoter.js';
@@ -197,7 +197,8 @@ export class Engine extends DurableObject {
       if (old.length) await st.delete(old);
     }
     // PR #116: Binance trades are kept a shorter time (H1_BINANCE_TRADES_KEEP_HOURS); the archive has them by then.
-    for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX]) {
+    // PR #167: Hyperliquid's rows and the venues' open interest and funding, the same time.
+    for (const prefix of [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, ...VENUE_PREFIXES]) {
       const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.binanceKeepMs), limit: 128 })).keys()];
       if (old.length) await st.delete(old);
     }

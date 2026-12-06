@@ -25,7 +25,7 @@ await t('Feed: Binance perp market buys and sells go into each 100 ms row, then 
   assert.equal(r2[I('perpBuy')], 0); assert.equal(r2[I('perpSell')], 0);
   const none = new Feed({ market: 'BTC-USD-PERP' }).snapshot(100);
   assert.equal(none[I('perpBuy')], null, 'blank before the perp feed has spoken');
-  assert.equal(SNAPSHOT_COLS.at(-2), 'perpBuy', 'new columns go last, so older rows keep their meaning');
+  assert.equal(SNAPSHOT_COLS.indexOf('perpBuy'), 15, 'new columns go last, so older rows keep their meaning');   // PR #167 added hlUsd after perpSell
 });
 
 await t('Percentiles and a running window sum', () => {

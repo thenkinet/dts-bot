@@ -11,6 +11,14 @@
 // side = taker side (+1 buy, -1 sell), rpi = 1 for an RPI trade (Paradex), id = the venue's trade id.
 export const TRADES = ['venue', 'market', 't', 'at', 'price', 'size', 'side', 'rpi', 'id'];
 
+// PR #167: best bid/ask at each change (Hyperliquid). t = the venue's time, at = when it reached us.
+export const BBO = ['venue', 'market', 't', 'at', 'bid', 'ask', 'bid_size', 'ask_size'];
+
+// PR #167: open interest and funding of a perp, one line when something changed (at most one a second). open_interest in
+// coins (BTC); funding = the venue's rate per its own period (Hyperliquid 1 h, Binance and Paradex 8 h); funding_8h =
+// scaled to 8 h so venues compare; mark, index (Hyperliquid: its oracle price); premium = mark / index - 1 or the venue's.
+export const CONTEXT = ['venue', 'market', 't', 'at', 'open_interest', 'funding', 'funding_8h', 'mark', 'index', 'premium'];
+
 // Candles (PR #115 backfill). price = which price: last, mark or index.
 export const CANDLES = ['venue', 'market', 'price', 't', 'open', 'high', 'low', 'close', 'volume'];
 
@@ -35,4 +43,4 @@ export const csvCell = (v) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-export const SCHEMAS = { trades: TRADES, candles: CANDLES, funding: FUNDING, orderHistory: ORDER_HISTORY, tradeHistory: TRADE_HISTORY, positions: POSITIONS, openOrders: OPEN_ORDERS, logs: LOGS };
+export const SCHEMAS = { trades: TRADES, bbo: BBO, context: CONTEXT, candles: CANDLES, funding: FUNDING, orderHistory: ORDER_HISTORY, tradeHistory: TRADE_HISTORY, positions: POSITIONS, openOrders: OPEN_ORDERS, logs: LOGS };

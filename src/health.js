@@ -19,8 +19,13 @@ export const FEEDS = {
   paradex: { label: 'Paradex connection', staleMs: 3_000, role: 'quotes' },
   perp:    { label: 'Binance perp (relay)', staleMs: 2_000, role: 'reference' },     // ~200 messages/s
   spot:    { label: 'Binance spot', staleMs: 2_000, role: 'reference' },             // bookTicker, many/s
+  // PR #167: Hyperliquid BTC perp, the backup when the Binance perp relay is silent. Alive = any market message (best
+  // bid/ask, trade or the asset context, which comes several times a second), so a still best price stays valid.
+  hl:      { label: 'Hyperliquid perp', staleMs: 3_000, role: 'reference' },
   retail:  { label: 'Paradex Retail connection', staleMs: 5_000, role: 'info' },     // its own market summary as heartbeat (PR #61)
 };
+// PR #167: the gate's reason when no reference price at all is fresh (also used by /replay, market-view.js).
+export const NO_REFERENCE = 'no fresh reference price (Binance perp, Hyperliquid and Binance spot all stale)';
 export const ALERT_AFTER_MS = 10_000;        // stale this long before Telegram is told (short blips stay quiet)
 export const RECOVER_AFTER_MS = 30_000;      // fresh this long before "back" is sent
 export const COOLDOWN_MS = 10 * 60_000;      // within 10 min of a "back" for the same feed...
@@ -59,7 +64,7 @@ export class FeedHealth {
     const c = this.check(now), reasons = [];
     for (const k of this.keys) if (this.limits[k].role === 'quotes' && !c[k].fresh) reasons.push(`${this.limits[k].label} stale`);
     const ref = this.reference(now);
-    if (!ref) reasons.push('no fresh Binance price (perp and spot both stale)');
+    if (!ref) reasons.push(NO_REFERENCE);
     for (const r of this.blockers(now) || []) if (r) reasons.push(r);
     return { ok: reasons.length === 0, reasons, reference: ref };
   }
@@ -107,7 +112,7 @@ export class FeedHealth {
   }
 }
 
-const REF = { perp: 'Binance perp', spot: 'Binance spot + last perp gap', 'spot-raw': 'Binance spot (no perp gap known yet)' };
+const REF = { perp: 'Binance perp', hl: 'Hyperliquid perp + last gap to the Binance perp', spot: 'Binance spot + last perp gap', 'hl-raw': 'Hyperliquid perp (no gap known yet)', 'spot-raw': 'Binance spot (no perp gap known yet)' };
 export function describeGate(g) {
   const ref = g.reference ? `reference ${REF[g.reference.src] || g.reference.src}` : 'no reference';
   return g.ok ? `Quoting: allowed, ${ref}.` : `Quoting: BLOCKED (${g.reasons.join('; ')}); resting quotes are pulled until it recovers.`;

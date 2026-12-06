@@ -16,13 +16,31 @@ export async function relayRest(relayFetch, path, query = {}) {
 
 // Open interest now (contracts = BTC for BTCUSDT), the mark price, and the 5-minute history of the last
 // hour (Binance's openInterestHist: one row per 5 min, the newest can lag a few minutes).
-export async function openInterest(relayFetch, symbol = 'BTCUSDT') {
+// PR #167: slot = the relay container to ask (PERP_RELAY_SLOT). Without it dts-probe picks "auto", which can start one
+// of the big containers just for this (billed 10 min at least): the running relay is asked instead.
+export async function openInterest(relayFetch, symbol = 'BTCUSDT', slot = null) {
+  const s = slot && slot !== 'auto' ? { slot } : {};
   const [now, mark, hist] = await Promise.all([
-    relayRest(relayFetch, '/fapi/v1/openInterest', { symbol }),
-    relayRest(relayFetch, '/fapi/v1/premiumIndex', { symbol }),
-    relayRest(relayFetch, '/futures/data/openInterestHist', { symbol, period: '5m', limit: '13' }),
+    relayRest(relayFetch, '/fapi/v1/openInterest', { symbol, ...s }),
+    relayRest(relayFetch, '/fapi/v1/premiumIndex', { symbol, ...s }),
+    relayRest(relayFetch, '/futures/data/openInterestHist', { symbol, period: '5m', limit: '13', ...s }),
   ]);
   return { symbol, now, mark, hist };
+}
+
+// PR #167: the Binance perp's open interest and funding now, for the recording (recorder.js, every BINANCE_CONTEXT_S).
+// Two light calls (weight 1 each). Returns { t, at, openInterest (BTC), funding (per 8 h), mark, index } or null.
+export async function binanceContext(relayFetch, symbol = 'BTCUSDT', { slot = null, now = () => Date.now() } = {}) {
+  const s = slot && slot !== 'auto' ? { slot } : {};
+  const [oi, pi] = await Promise.all([
+    relayRest(relayFetch, '/fapi/v1/openInterest', { symbol, ...s }),
+    relayRest(relayFetch, '/fapi/v1/premiumIndex', { symbol, ...s }),
+  ]);
+  const at = now();
+  const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
+  const o = oi.status === 200 ? oi.json : null, p = pi.status === 200 ? pi.json : null;
+  if (!o && !p) return null;
+  return { t: n(o?.time) ?? n(p?.time) ?? at, at, openInterest: n(o?.openInterest), funding: n(p?.lastFundingRate), mark: n(p?.markPrice), index: n(p?.indexPrice) };
 }
 
 const num = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));

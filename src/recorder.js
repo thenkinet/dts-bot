@@ -9,9 +9,11 @@
 //
 // It NEVER TRADES. Nothing here can place, change or cancel an order. The /feed text is in reports/feed.js.
 import { RelayWatch } from './relay-watch.js';
-import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, bookSummary, lobFromRest } from './feed.js';
+import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, HL_BBO_COLS, CTX_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
+import { hyperliquidSocket } from './hyperliquid-ws.js';
+import { binanceContext } from './binance-rest.js';
 import { leadLag, followThrough } from './leadlag.js';
 import { FeedHealth } from './health.js';
 import { ParadexState, inReleaseWindow } from './paradex-state.js';
@@ -26,6 +28,11 @@ export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minut
 // A busy minute is split over several keys: h1bs:<minute>, h1bs:<minute>:1, :2 ... (all sort inside the minute).
 export const H1_BIN_SPOT_PREFIX = 'h1bs:';
 export const H1_BIN_PERP_PREFIX = 'h1bp:';
+// PR #167 (Thierry): Hyperliquid recorded like the Binance perp, and every perp venue's open interest and funding.
+export const H1_HL_BBO_PREFIX = 'h1hb:';    // Hyperliquid best bid/ask at each change (HL_BBO_COLS)
+export const H1_HL_TRADE_PREFIX = 'h1ht:';  // every Hyperliquid trade (BIN_TRADE_COLS)
+export const H1_CTX_PREFIX = 'h1x:';        // open interest + funding, Binance perp, Hyperliquid, Paradex (CTX_COLS)
+export const VENUE_PREFIXES = [H1_HL_BBO_PREFIX, H1_HL_TRADE_PREFIX, H1_CTX_PREFIX];   // kept like the Binance trades (48 h)
 export const BIN_TRADES_PER_KEY = 2000;   // ~110 kB a key
 export const LOG_ROWS_PER_KEY = 500;      // PR #122: technical log lines a key (at most ~1 MB)
 export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
@@ -51,16 +58,30 @@ export function h1Config(env) {
     retailBook: env.PARADEX_RETAIL_BOOK_FEED === 'off' ? null : env.PARADEX_RETAIL_BOOK_FEED || RETAIL_BOOK,
     // Binance perp through the dts-probe relay (PR #52): which container slot; "off" = not read.
     perpSlot: !env.PERP_RELAY_SLOT || env.PERP_RELAY_SLOT === 'off' ? null : env.PERP_RELAY_SLOT,
+    // PR #167: Hyperliquid BTC perp straight from Cloudflare (best bid/ask, trades, open interest, funding): recorded for
+    // the archive and the backup price when the Binance perp is silent. "off" = not connected.
+    hyperliquid: env.H1_HYPERLIQUID === 'on',
+    hlCoin: env.HL_COIN || String(env.MARKET || 'BTC').split('-')[0],
+    // PR #167: the Binance perp's open interest and funding, read through the relay every N s (0 = never). Binance has
+    // no WebSocket for open interest. Only with the relay (its slot is named, so no other container is woken).
+    binanceCtxMs: Math.max(0, Number(env.BINANCE_CONTEXT_S ?? 10)) * 1000,
   };
 }
 
 // One minute of Binance trades as storage entries, BIN_TRADES_PER_KEY rows a key.
-export function binanceTradeEntries(prefix, minute, rows) {
+export function binanceTradeEntries(prefix, minute, rows, cols = BIN_TRADE_COLS) {
   const out = {};
   for (let i = 0, n = 0; i < rows.length; i += BIN_TRADES_PER_KEY, n++) {
-    out[n ? `${h1Key(prefix, minute)}:${n}` : h1Key(prefix, minute)] = { cols: BIN_TRADE_COLS, rows: rows.slice(i, i + BIN_TRADES_PER_KEY) };
+    out[n ? `${h1Key(prefix, minute)}:${n}` : h1Key(prefix, minute)] = { cols, rows: rows.slice(i, i + BIN_TRADES_PER_KEY) };
   }
   return out;
+}
+
+// PR #167: one minute of Hyperliquid rows and venue context rows as storage entries (same split as the Binance trades).
+export function venueEntries(minute, v) {
+  if (!v) return {};
+  return { ...binanceTradeEntries(H1_HL_BBO_PREFIX, minute, v.hlBbo, HL_BBO_COLS), ...binanceTradeEntries(H1_HL_TRADE_PREFIX, minute, v.hlTrades),
+    ...binanceTradeEntries(H1_CTX_PREFIX, minute, v.ctx, CTX_COLS) };
 }
 
 export class Observer {
@@ -73,6 +94,8 @@ export class Observer {
     this.feed = new Feed({ market: cfg.market, binanceSymbol: cfg.binanceSymbol, depthUsd: cfg.depthUsd });
     if (cfg.binanceTrades) this.feed.recordBinanceTrades();
     if (cfg.depth) this.feed.depthRec = new DepthRecorder();   // PR #124
+    if (cfg.hyperliquid || (relayFetch && cfg.perpSlot && cfg.binanceCtxMs)) this.feed.recordVenues();   // PR #167
+    this.relayFetch = relayFetch; this.ctxNextAt = 0; this.ctxBusy = false;
     this.rows = [];
     this.minute = null;
     // Dashboard (PR #63): the paper quotes once a second and the paper fills of the minute, saved with it.
@@ -106,6 +129,8 @@ export class Observer {
       // PR #161: the relay's health note (every 30 s) goes to the relay watch, not to the market feed.
       ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer,
         onEvent: (e) => (e.kind === 'perpRelayHealth' ? this.relayWatch.see(e) : this.feed.onBinance(e)) })] : []),
+      // PR #167: Hyperliquid, public data straight from Cloudflare (no relay), on its own connection.
+      ...(cfg.hyperliquid ? [hyperliquidSocket({ coin: cfg.hlCoin, fetchFn, now, setTimer, onEvent: (e) => this.feed.onHyperliquid(e) })] : []),
     ];
     // PR #153 (black box, blackbox.js): each connection reports drops, failed connects, reconnects and long silences,
     // with how old the first message was by the exchange's own clock. Off the trading path (after each message).
@@ -118,12 +143,24 @@ export class Observer {
     this.relayWatch = new RelayWatch({ alert: onAlert ? (level, text) => onAlert(text, level) : null, note: onIncident });
     const paradexSock = this.sockets[0], retailSock = cfg.retailBook ? this.sockets[1] : null;
     this.health = new FeedHealth({
-      keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed
+      keys: ['paradex', ...(hasPerp ? ['perp'] : []), ...(cfg.hyperliquid ? ['hl'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed; PR #167: + Hyperliquid
       lastAt: (k) => this.lastAt(k, paradexSock, retailSock), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
       blockers: (t) => [this.paradexState?.blocking(t)],
       quiet: (t) => Boolean(this.paradexState?.inRelease(t)),
       inWindow: inReleaseWindow,
     });
+  }
+
+  // PR #167: every binanceCtxMs, the Binance perp's open interest and funding through the relay, in the background (never
+  // awaited by the tick; one read at a time). Named slot, so the relay already running answers (no other container woken).
+  maybeReadBinanceContext(t) {
+    const cfg = this.cfg;
+    if (!this.relayFetch || !cfg.perpSlot || !cfg.binanceCtxMs || this.ctxBusy || t < this.ctxNextAt) return;
+    this.ctxBusy = true; this.ctxNextAt = t + cfg.binanceCtxMs;
+    binanceContext(this.relayFetch, cfg.binanceSymbol, { slot: cfg.perpSlot, now: this.now })
+      .then((c) => { if (c) this.feed.onBinanceContext(c); })
+      .catch(() => { /* the next read tries again; the archive simply has a gap */ })
+      .finally(() => { this.ctxBusy = false; });
   }
 
   // May the engine quote right now? (health.js) Step 2 asks this before every quote and pulls its quotes
@@ -150,6 +187,7 @@ export class Observer {
     // PR #59: drop any silent connection so it reconnects, then follow each feed's health.
     for (const s of this.sockets) { try { s.watch?.(t); } catch { /* a check never breaks the tick */ } }
     try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
+    this.maybeReadBinanceContext(t);
     try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
     const m = t0 - (t0 % 60_000);
@@ -206,6 +244,7 @@ export class Observer {
 
   flush() {
     const bin = this.feed.drainBinanceTrades();
+    const ven = this.feed.drainVenues();   // PR #167
     const rows = this.rows, trades = this.feed.trades.drain(), m = this.minute, qrows = this.qrows, fills = this.fills, orders = this.orders, marks = this.marks;
     let act = null;
     try { act = this.actRow ? this.actRow(false) : null; } catch { /* the record never breaks the save */ }
@@ -217,7 +256,7 @@ export class Observer {
     for (const [name, l] of this.ledgers) { try { ledgerOut[name] = l.drain(m == null ? null : m + 60_000 - 1, mark); } catch (e) { console.log(JSON.stringify({ event: 'h1.ledger_failed', book: name, error: String(e.message || e) })); } }
     const logs = LOGS.engineHere ? LOGS.drain() : { rows: [], dropped: 0 };
     const depth = m != null && this.feed.depthRec ? this.feed.depthRec.entries(m, h1Key) : {};   // PR #124
-    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length)) return null;
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length && !ven?.hlBbo.length && !ven?.hlTrades.length && !ven?.ctx.length)) return null;
     const out = {};
     for (const [name, x] of Object.entries(ledgerOut)) out[h1Key(ledgerPrefix(name), m)] = x;
     Object.assign(out, depth);
@@ -235,6 +274,10 @@ export class Observer {
     if (bin) {
       Object.assign(out, binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, bin.spot), binanceTradeEntries(H1_BIN_PERP_PREFIX, m, bin.perp));
       if (bin.dropped) console.log(JSON.stringify({ event: 'h1.binance_trades_dropped', minute: m, dropped: bin.dropped }));
+    }
+    if (ven) {
+      Object.assign(out, venueEntries(m, ven));
+      if (ven.dropped) console.log(JSON.stringify({ event: 'h1.venue_rows_dropped', minute: m, dropped: ven.dropped }));
     }
     return Promise.resolve()
       .then(() => this.save(out))
