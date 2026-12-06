@@ -1,4 +1,4 @@
-// slot-view.js: a strategy slot (runner.js) seen by the dashboard like a paper book (PR #156, Thierry: "Can I follow
+// slot-view.js: a strategy slot (runner.js) seen by the dashboard like a paper book (PR #157, Thierry: "Can I follow
 // the qmm strategy in paper mode on my dashboard"). READ-ONLY: nothing here can place, change or cancel an order.
 //
 // The dashboard (dashboard.js quoteRow, livePanel; live-push.js) reads a paper book's Maker. SlotView answers the same

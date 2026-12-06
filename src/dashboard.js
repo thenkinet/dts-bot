@@ -31,7 +31,7 @@ export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hangi
 export const parseBook = (b) => (BOOKS.includes(b) ? b : 'pro');
 const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX },
   rpinohang: { q: H1_QUOTE_RPI_NOHANG_PREFIX, m: H1_MIN_RPI_NOHANG_PREFIX } };
-// PR #156 (Thierry: "Can I follow the qmm strategy on my dashboard"): the strategy slots (slots.js SLOT_IDS; a test
+// PR #157 (Thierry: "Can I follow the qmm strategy on my dashboard"): the strategy slots (slots.js SLOT_IDS; a test
 // checks they match) can be picked like a book. Their quotes, fills, orders and markouts are saved by the same rules
 // (slot-view.js) under h1qs:<slot>: and h1ms:<slot>:, from this PR on.
 export const SLOT_VIEWS = ['fsq', 'pfa', 'pfb', 'trd', 'tkr', 'twp', 'qmm'];
@@ -761,7 +761,7 @@ export function livePanel(obs, maker, now = Date.now(), risk = null) {
 // liveForView's small form). cfg: the paper book's limits (perf). resting: the paper orders resting now (orders).
 // since: "same start" cut, or null. Returns the view's JSON without the side panel (the engine adds it).
 export async function chartData({ list, q = {}, now = Date.now(), live = null, cfg = null, resting = [], since = null }) {
-  const book = parseView(q.book);   // PR #156: a book or a strategy slot
+  const book = parseView(q.book);   // PR #157: a book or a strategy slot
   const to = Math.min(now, Number(q.to) || now);
   const from = Number(q.from) || to - 3_600_000;
   if (q.view === 'orders') return readOrders({ list, from, to, live, resting, now, book, since });

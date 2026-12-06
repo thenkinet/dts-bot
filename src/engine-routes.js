@@ -348,7 +348,7 @@ export async function routeChart(eng, url, request) {
     // PR #103 (Thierry): ?same=1 = "same start": every view cut to start when the youngest running book started.
     const same = url.searchParams.get('same') === '1' ? await eng.sameStart(now) : null;
     const since = same?.since ?? null;
-    const panel = async () => ({ ...livePanel(h, mk, now, await eng.riskPanel()), book, books: { rpi: Boolean(eng._makers?.rpi), nohang: Boolean(eng._makers?.nohang), rpinohang: Boolean(eng._makers?.rpinohang) }, slots: Object.keys(eng._slotViews || {}), same });   // PR #156: + the slots running
+    const panel = async () => ({ ...livePanel(h, mk, now, await eng.riskPanel()), book, books: { rpi: Boolean(eng._makers?.rpi), nohang: Boolean(eng._makers?.nohang), rpinohang: Boolean(eng._makers?.rpinohang) }, slots: Object.keys(eng._slotViews || {}), same });   // PR #157: + the slots running
     const resting = q.view === 'orders' && mk ? mk.oms.resting() : [];
     // PR #128: ?part=live = only what the engine alone knows (the minute not saved yet, the side panel, the paper
     // book now). The Worker then has the saved minutes read in the desk Worker (dts-desk), off this thread.

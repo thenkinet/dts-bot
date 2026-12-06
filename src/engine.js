@@ -179,7 +179,7 @@ export class Engine extends DurableObject {
     // PR #155: with the minute's account row (dailyLoss), so the desk's Stats and top numbers have the account value too.
     const acct = this._acctToDesk; this._acctToDesk = null;
     this.deskLink()?.send(acct ? { ...entries, ...acct } : entries);
-    for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, ...SLOT_VIEWS.flatMap((id) => Object.values(slotPrefixes(id)))]) {   // PR #156: + the slots' dashboard rows
+    for (const prefix of [H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, ...SLOT_VIEWS.flatMap((id) => Object.values(slotPrefixes(id)))]) {   // PR #157: + the slots' dashboard rows
       const old = [...(await st.list({ prefix, end: h1Key(prefix, Date.now() - cfg.keepMs), limit: 128 })).keys()];
       if (old.length) await st.delete(old);
     }
@@ -261,7 +261,7 @@ export class Engine extends DurableObject {
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
-      // PR #156: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.
+      // PR #157: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.
       this._slotViews[s.id] = attachSlotRecords(this._h1, runner);
     }
   }
@@ -333,7 +333,7 @@ export class Engine extends DurableObject {
     return env.DESK_RECORDER.get(env.DESK_RECORDER.idFromName('live'), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
   }
   makerFor(book) {
-    if (isSlotView(book)) return this._slotViews?.[book] ?? null;   // PR #156: a strategy slot, seen like a book
+    if (isSlotView(book)) return this._slotViews?.[book] ?? null;   // PR #157: a strategy slot, seen like a book
     return this._makers?.[book === 'rpi' || book === 'nohang' || book === 'rpinohang' ? book : 'pro'] ?? null;
   }
 

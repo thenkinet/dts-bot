@@ -127,7 +127,7 @@ export class Recorder extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname !== '/live') return new Response('not found', { status: 404 });
     if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
-    const book = parseView(url.searchParams.get('book'));   // PR #156: a paper book or a strategy slot
+    const book = parseView(url.searchParams.get('book'));   // PR #157: a paper book or a strategy slot
     const [client, server] = Object.values(new WebSocketPair());
     this.hub().add(book, server);   // PR #131: held by Cloudflare (hibernation): the object sleeps between frames
     await this.wakeForCheck();

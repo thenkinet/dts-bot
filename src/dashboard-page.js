@@ -12,7 +12,7 @@
 // (standalone), Telegram's script is not loaded and /app/data is asked with the app's sign-in cookie instead.
 import { SLOT_VIEWS } from './dashboard.js';
 
-// PR #156: the strategy slots' buttons (qmm first: Thierry's), hidden until the engine says the slot runs.
+// PR #157: the strategy slots' buttons (qmm first: Thierry's), hidden until the engine says the slot runs.
 const SLOT_ORDER = ['qmm', ...SLOT_VIEWS.filter((id) => id !== 'qmm')];
 const SLOT_BUTTONS = SLOT_ORDER.map((id) => `<button data-book="${id}" class="hidden">${id}</button>`).join('');
 const SLOT_LIST = JSON.stringify(SLOT_ORDER);
@@ -175,7 +175,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
     <p><b>Pro only / Pro + RPI / No hanging exit / Pro + RPI, no hanging exit</b> (top switch): four paper books run side by side, live, each with its own position, PnL, exits and martingale. <b>Pro only</b> = today's quoting on the Pro (API) book. <b>Pro + RPI</b> = the same, but half of each side's volume rests as RPI orders in the Retail book (the app's book), which only Retail takers can hit. Both share one MAX_POSITION. Fill rules: a Pro order fills when a trade prints at or through its price, or when the Pro best price reaches it; an RPI order fills only when a trade marked RPI goes THROUGH its price (never when the Retail best price merely crosses it: that book can cross with no trade). RPI fee 0.5 bp is an assumption (unverified with Paradex). Every tab shows the book picked; Pro + RPI is recorded from PR #94 on (its candles before that come from Pro only, without quotes or fills). <b>No hanging exit</b> = Pro only quoting with no exit order at average entry + 6 bp: a position closes only when the skewed ladder gets filled on the other side (martingale and the last resort as in the other books; the last resort walks the ladder's no-loss limit). Compare it with Pro only on PnL and the 1 min markout (Stats). Recorded from PR #100 on. <b>Pro + RPI, no hanging exit</b> = the Pro + RPI book with no exit order either (both ladders close the position); compare it with Pro + RPI. Recorded from PR #107 on.</p>
     <p>One timeframe and one window for all tabs: 100ms shows the last 15 min, 1s the last hour, 1m the last 12 h, 15m and 1H the last 7 days; ◀ ▶ move the window. 100ms and 1s bars come from the 100 ms recording (live, the newest bars come from the 4-a-second push, so on 100ms about every second or third bar appears until you reopen or move the window). Times are UTC+1. Read-only: everything is paper trading, nothing on this page reaches Paradex.</p>
     <p><b>DTS app</b> (PR #109): this dashboard also opens from a DTS icon on your iPhone home screen, without Telegram. Set it up once: send <b>/app</b> to the bot, open the link in Safari, tap <b>Set up with Face ID</b> (a passkey saved in Apple Passwords), then Share → Add to Home Screen. Signed in for 30 days; the bot's commands, alerts, the inbox and passkeys are on the <b>Commands</b> tab (top right, in the DTS app only). Telegram keeps working as before.</p>
-    <p><b>qmm, fsq, pfa …</b> (second row): the strategy slots (paper only), one button per slot running. Chart and Stats show that slot's quotes, fills, orders, position, PnL and fill quality, by the same rules as the books; no Monitor (no hanging exit). Recorded from PR #156 on. The full text: Commands › Strategies.</p>
+    <p><b>qmm, fsq, pfa …</b> (second row): the strategy slots (paper only), one button per slot running. Chart and Stats show that slot's quotes, fills, orders, position, PnL and fill quality, by the same rules as the books; no Monitor (no hanging exit). Recorded from PR #157 on. The full text: Commands › Strategies.</p>
     <p><b>Same start</b> (on by default): every book is counted from when the youngest book started, so switching books compares the same time. The line under the timeframes starts there. Off = each book from its own start.</p>
     <p><b>Top numbers</b> (for the window shown): <b>PnL</b> after fees. <b>Max drawdown</b>: the largest fall of the PnL from its best point. <b>Fees</b>: the trading fees paid in the window (fees are already taken out of the PnL), and their share of the gross profit (PnL before fees), shown when that is positive; + = a rebate received. <b>Margin</b> = the real Paradex account value at the start of the window (– if not read). <b>Daily profit</b>: the PnL per 24 h, averaged over the window, in $ and in % of the margin. <b>Daily volume</b>: the paper volume per 24 h (every fill, both sides), in $ and × the margin. <b>Max leverage</b>: the risk taken for them = the largest paper position value ÷ the margin, and that largest position in $ (see Risk). Both need about 1 h of window, so not on 100ms. Indicative only: paper fills assume any trade through our price would have hit us. Both follow the Pro only / Pro + RPI switch. The live position is in Stats.</p>
     <p><b>The line under the timeframes</b>: the window (UTC+1), live or not, the bot paused or running, and only when something is wrong: paper quoting blocked, a stale price feed, Paradex not ok.</p>
@@ -253,7 +253,7 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
 
   var state = { tf: '1m', live: true, to: null, data: null, busy: false, paused: null, polls: 0, L: null, book: 'pro', same: true, cut: null };
   var BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hanging exit', rpinohang: 'Pro + RPI, no hanging exit' };
-  // PR #156 (Thierry): the strategy slots (qmm ...) can be picked like a book; Chart and Stats only (no hanging exit to monitor).
+  // PR #157 (Thierry): the strategy slots (qmm ...) can be picked like a book; Chart and Stats only (no hanging exit to monitor).
   var SLOTS = ${SLOT_LIST};
   SLOTS.forEach(function (id) { BOOK_LABEL[id] = id; });
   function isSlot(b) { return SLOTS.indexOf(b) >= 0; }
@@ -515,12 +515,12 @@ table.kv td:last-child{text-align:right;font-weight:600;white-space:normal}
   // PR #94: the book switch. Everything is read again for the book picked; the live push reconnects to it.
   function bookButtons() {
     [].forEach.call(document.querySelectorAll('button[data-book]'), function (b) { b.classList.toggle('on', b.dataset.book === state.book); });
-    // PR #156: a strategy slot has no hanging exit: no Monitor tab (back to Chart if it was open)
+    // PR #157: a strategy slot has no hanging exit: no Monitor tab (back to Chart if it was open)
     var mon = document.querySelector('#tabs button[data-tab="mon"]'), slot = isSlot(state.book);
     mon.classList.toggle('hidden', slot);
     if (slot && tab === 'mon') document.querySelector('#tabs button[data-tab="chart"]').onclick();
   }
-  // PR #156: only the slots running now get a button (the engine's panel says which)
+  // PR #157: only the slots running now get a button (the engine's panel says which)
   function slotBar(running) {
     var any = false;
     [].forEach.call(document.querySelectorAll('#slotBar button[data-book]'), function (b) { var on = running.indexOf(b.dataset.book) >= 0; b.classList.toggle('hidden', !on); any = any || on; });
