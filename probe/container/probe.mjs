@@ -98,6 +98,8 @@ async function probe() {
 const FSTREAM = process.env.BINANCE_FSTREAM || 'wss://fstream.binance.com';   // overridden only by the local test
 const PERP_HOSTS = { bookTicker: `${FSTREAM}/public/ws/`, aggTrade: `${FSTREAM}/market/ws/` };
 const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
+const VCPU = Number(process.env.RELAY_VCPU) > 0 ? Number(process.env.RELAY_VCPU) : 0.25;   // PR #161
+const HEALTH_MS = Number(process.env.RELAY_HEALTH_MS || 30_000);
 const MAX_BUFFER = 4096;
 const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
 // PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
@@ -128,6 +130,11 @@ wss.on('connection', (client, req) => {
   const hello = (w) => { if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHello', slot, where: w })); };
   hello(whereKnown || '?');
   if (!whereKnown) where().then((w) => { if (whereKnown) hello(w); });
+  // PR #161: every 30 s a short health note to the engine (its black box watches the relay). VCPU = this
+  // container's CPU share (set by the small relay; the big "basic" slots have 1/4), so busy = cpuPct / share.
+  const healthTimer = setInterval(() => {
+    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients }));
+  }, HEALTH_MS);
   let latest = null, lastSent = 0, timer = null;
   const room = () => {
     relay.maxBuffered = Math.max(relay.maxBuffered, client.bufferedAmount);
@@ -167,7 +174,7 @@ wss.on('connection', (client, req) => {
     return up;
   });
   client.on('close', () => {
-    relay.clients--; if (timer) clearTimeout(timer);
+    relay.clients--; if (timer) clearTimeout(timer); clearInterval(healthTimer);
     for (const up of ups) { try { up.close(); } catch { /* closed */ } }
   });
 });

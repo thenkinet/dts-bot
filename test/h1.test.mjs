@@ -439,6 +439,13 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   assert.equal(relay2.sockets[0].url, 'https://dts-probe/perp?slot=auto&symbol=btcusdt&pack=1');
   relay2.sockets[0].emit({ e: 'relayHello', slot: 'relay-0', where: 'colo=NRT loc=JP' });
   assert.deepEqual(withRelay.feed.perpRelay, { slot: 'relay-0', where: 'colo=NRT loc=JP', at: 1000 });
+  // PR #161: the relay's health note becomes its own event (for relay-watch.js), never a price.
+  const hs = []; const relayH = fakeFetch();
+  const sockH = binancePerpSocket({ relayFetch: relayH, slot: 'small-0', onEvent: (e) => hs.push(e), now: () => clock });
+  await sockH.start();
+  relayH.sockets[0].emit({ e: 'relayHealth', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57 });
+  assert.deepEqual(hs.at(-1), { kind: 'perpRelayHealth', symbol: '', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57, at: 1000 });
+  sockH.stop?.();
   // PR #136: the next connection tells dts-probe which slot to ask first.
   const relay3 = fakeFetch();
   const sock3 = binancePerpSocket({ relayFetch: relay3, slot: 'auto', onEvent: () => {}, now: () => clock, setTimer: (fn) => setTimeout(fn, 5) });

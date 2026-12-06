@@ -8,6 +8,7 @@
 //   4. On demand (/feed), measure who leads, Binance spot or Paradex, and by how many ms.
 //
 // It NEVER TRADES. Nothing here can place, change or cancel an order. The /feed text is in reports/feed.js.
+import { RelayWatch } from './relay-watch.js';
 import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
@@ -102,7 +103,9 @@ export class Observer {
         onData: (fam, data, at) => { if (fam !== 'markets_summary') this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at); } })] : []),
       ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
       // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
-      ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer, onEvent: (e) => this.feed.onBinance(e) })] : []),
+      // PR #161: the relay's health note (every 30 s) goes to the relay watch, not to the market feed.
+      ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer,
+        onEvent: (e) => (e.kind === 'perpRelayHealth' ? this.relayWatch.see(e) : this.feed.onBinance(e)) })] : []),
     ];
     // PR #153 (black box, blackbox.js): each connection reports drops, failed connects, reconnects and long silences,
     // with how old the first message was by the exchange's own clock. Off the trading path (after each message).
@@ -111,6 +114,8 @@ export class Observer {
     const hasPerp = Boolean(relayFetch && cfg.perpSlot);
     // PR #61: Paradex's own state (releases every weekday ~04:30 UTC), when a way to read it is given.
     this.paradexState = readState ? new ParadexState({ read: readState, now, onAlert }) : null;
+    // PR #161: the Binance perp relay's own health (relay-watch.js): WARNING when it struggles, INFO when fine again.
+    this.relayWatch = new RelayWatch({ alert: onAlert ? (level, text) => onAlert(text, level) : null, note: onIncident });
     const paradexSock = this.sockets[0], retailSock = cfg.retailBook ? this.sockets[1] : null;
     this.health = new FeedHealth({
       keys: ['paradex', ...(hasPerp ? ['perp'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed
