@@ -69,5 +69,10 @@ const burst = await Promise.all([1, 2, 3, 4].map(() => fetch('http://127.0.0.1:8
 assert.deepEqual(burst.sort(), [200, 200, 200, 429], 'at most REST_PER_S a second');
 const st = await (await fetch('http://127.0.0.1:8080/where')).json();
 assert.equal(st.rest.calls, 4); assert.equal(st.rest.refused, 3); assert.equal(st.rest.limited, 1); assert.equal(st.rest.lastWeight, '7');
-child.kill(); fake.close(); fakeRest.close();
+// PR #158: Cloudflare's stop is a SIGTERM; the relay must really exit on it (it used to ignore it as PID 1).
+const exited = new Promise((res) => child.once('exit', (code, sig) => res({ code, sig })));
+child.kill('SIGTERM');
+const ex = await Promise.race([exited, new Promise((res) => setTimeout(() => res(null), 3000))]);
+assert.ok(ex && ex.code === 0, `relay exits cleanly on SIGTERM (got ${JSON.stringify(ex)})`);
+fake.close(); fakeRest.close();
 console.log('relay test passed');

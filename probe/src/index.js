@@ -12,7 +12,13 @@ import { Container } from '@cloudflare/containers';
 
 export class ProbeBox extends Container {
   defaultPort = 8080;
-  sleepAfter = '10m';  // stops 10 minutes after the last use (the engine's relay connection keeps it awake)
+  sleepAfter = '3m';   // stops 3 minutes after the last use. The engine's relay connection keeps its slot awake
+                       // for as long as it is open (an open WebSocket counts as a request in progress).
+  // PR #158 (cost): the library's default only sends SIGTERM, which the old image ignored (Node as PID 1), so
+  // idle slots never stopped. A hard stop instead: the relay keeps nothing worth saving.
+  async onActivityExpired() {
+    if (this.container?.running) await this.destroy();
+  }
 }
 
 const IP_ECHO = { ipify: 'https://api.ipify.org?format=json', 'ifconfig.co': 'https://ifconfig.co/json', 'country.is': 'https://api.country.is/' };
