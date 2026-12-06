@@ -19,10 +19,18 @@ export const ORDER_LIMITS = {
     { ms: 3_600_000, max: 500, label: 'an hour' },
     { ms: 86_400_000, max: 2_000, label: 'a day' },
   ],
+  // PR #166 (Thierry, 6 Dec: Propr challenge): Propr's API allows 1,200 requests a minute per user, cancels and reads
+  // included (github.com/XBorgLabs/propr-docs, docs/api.md, read 6 Dec 2026). We keep new orders well under it, so
+  // cancels, position reads and retries always have room.
+  propr: [
+    { ms: 1_000, max: 5, label: 'a second' },
+    { ms: 60_000, max: 300, label: 'a minute' },
+  ],
 };
 export const PROFILE_NOTE = {
   pro: "Pro profile: Paradex only limits 800 requests a second; our own cap",
   retail: "Retail profile: Paradex's limits, counted by us",
+  propr: "Propr profile: Propr allows 1,200 requests a minute; our own cap on new orders",
 };
 export const HOUR_MS = 3_600_000;
 // PR #143: Paradex's fees by profile (docs.paradex.trade/trading/trading-fees, read 5 Dec 2026). Pro = paper-oms.js
@@ -31,19 +39,27 @@ export const HOUR_MS = 3_600_000;
 // settings (fee_config, shown by the hourly watch) list a lower base rate (taker 2 bp, maker 0): we keep the fee page's.
 export const PRO_FEES = { makerFeeBps: 0.5, takerFeeBps: 4.5 };
 export const RETAIL_FEES = { makerFeeBps: 0, rpiFeeBps: 0, takerFeeBps: 0 };
+// PR #166: Propr's fees. Its API docs (docs/api.md, read 6 Dec 2026) say 0.075% on every fill, maker and taker; its
+// rulebook says Hyperliquid's own fees at cost (0.015% maker, 0.045% taker at base tier). UNVERIFIED which applies
+// (Thierry asks Propr support): we charge the higher one on paper, so a strategy that wins here wins either way.
+export const PROPR_FEES = { makerFeeBps: 7.5, rpiFeeBps: 7.5, takerFeeBps: 7.5 };
 // PR #144 (quantpylib review, gap F): Paradex's delays by profile, for the paper exchange (paper-exchange.js). Measured
 // from Tokyo by /latencytest (30 Nov 2026; Retail: 8 samples, unverified beyond that): a Pro order rests ~14 ms after it
 // is sent and a cancel lands ~11 ms after; a Retail order (and a Retail taker order) waits Paradex's speed bump, ~315 ms
 // in all, but a Retail cancel has no bump (~11 ms). Docs say the bump is 300 ms on submit and cancel; we follow what
 // we measured.
-export const PROFILE_DELAYS = { pro: { ackMs: 14, cancelMs: 11 }, retail: { ackMs: 315, cancelMs: 11 } };
+// PR #166: Propr's delays are NOT measured yet (where api.propr.xyz runs is unknown): 150 ms each way is a cautious guess
+// until a read-only ping from the engine measures it. A trend follower barely notices.
+export const PROFILE_DELAYS = { pro: { ackMs: 14, cancelMs: 11 }, retail: { ackMs: 315, cancelMs: 11 }, propr: { ackMs: 150, cancelMs: 150 } };
 
 // A paper account on a Paradex profile: Retail gets Retail's fees (0 / 0) and Retail's delays; Pro keeps the paper
 // defaults (they are Pro's). Each paper order book has its own paper exchange, so this changes only this account.
+// PR #166: Propr gets Propr's fees and (guessed) delays the same way.
+const PROFILE_FEES = { retail: RETAIL_FEES, propr: PROPR_FEES };
 export function applyProfile(oms, profile) {
-  if (profile !== 'retail') return oms;
-  if ('takerFeeBps' in oms) Object.assign(oms, RETAIL_FEES);
-  if (oms.exchange) Object.assign(oms.exchange, PROFILE_DELAYS.retail);
+  if (!PROFILE_FEES[profile]) return oms;
+  if ('takerFeeBps' in oms) Object.assign(oms, PROFILE_FEES[profile]);
+  if (oms.exchange) Object.assign(oms.exchange, PROFILE_DELAYS[profile]);
   return oms;
 }
 
