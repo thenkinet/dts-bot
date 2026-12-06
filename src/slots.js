@@ -69,18 +69,18 @@ export const STRATEGY_SLOTS = [
   { id: 'trd', strategy: 'trend-ema', flag: 'SLOT_TRD', account: 'portfolio', cycleMs: 1000,
     budget: { maxLots: 4, lot: 0.0002, ordersPerHour: 60, dailyLossUsd: 4 },
     settings: { fastMin: 5, slowMin: 20, enterBps: 3, exitBps: 1, targetLots: 4, durationMin: 5, slices: 5, limitBps: 10 } },
-  // PR #166 (Thierry, 6 Dec 2026: "Let's build it", Propr challenge): the trend follower as it would run on a $10k
-  // Propr Classic 1-Step account, alone, on paper. Same strategy file as trd, its own settings:
+  // PR #166 (Thierry, 6 Dec 2026: "Let's build it", Propr challenge): the trend follower as it would run on a $5k
+  // Propr Classic 1-Step account (Thierry 6 Dec 13:11: buys the $5k), alone, on paper. Same strategy file as trd, its own settings:
   //   - Propr profile (order-budget.js): 7.5 bp on every fill (Propr's API docs; unverified vs its rulebook), Propr's
   //     request limit, guessed 150 ms delays. A round trip costs ~15 bp, so it only enters when the fast average is
   //     20 bp past the slow one (trd: 3 bp) and on slower averages (15 / 60 min), else fees eat it.
-  //   - Size of a $10k account: lots of 0.01 BTC, target 5 lots (0.05 BTC, ~0.45x leverage), never more than 10.
-  //   - dailyLossUsd 300 = Propr's 3% of $10k: the CRO reads the paper balance from it (300 / 3% = $10,000), so its
-  //     60/80/90% buffers and the 6% static drawdown ($600) are exactly the challenge's.
+  //   - Size of a $5k account: lots of 0.005 BTC, target 5 lots (0.025 BTC, ~0.45x leverage), never more than 10.
+  //   - dailyLossUsd 150 = Propr's 3% of $5k: the CRO reads the paper balance from it (150 / 3% = $5,000), so its
+  //     60/80/90% buffers and the 6% static drawdown ($300) are exactly the challenge's.
   // Prices: Paradex and the Binance reference today; Hyperliquid's once its feed is in (separate PR), since Propr trades
   // on Hyperliquid. PAPER ONLY: nothing here talks to Propr.
   { id: 'ptf', strategy: 'trend-ema', flag: 'SLOT_PTF', account: 'solo', profile: 'propr', cycleMs: 1000,
-    budget: { maxLots: 10, lot: 0.01, ordersPerHour: 60, dailyLossUsd: 300 },
+    budget: { maxLots: 10, lot: 0.005, ordersPerHour: 60, dailyLossUsd: 150 },
     settings: { fastMin: 15, slowMin: 60, enterBps: 20, exitBps: 5, targetLots: 5, durationMin: 5, slices: 5, limitBps: 10 } },
   // Build step 4: test strategies #2 and #3, the takers, each alone first (solo: judged on its own; moving one into
   // the portfolio account = account: 'portfolio' and room in the account's 10 lots).

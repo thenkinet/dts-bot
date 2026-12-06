@@ -1,5 +1,5 @@
 // propr.test.mjs: PR #166, the Propr challenge on paper: the 'propr' profile (fees, request limit, guessed delays) and
-// slot "ptf", the trend follower sized as a $10k Propr Classic 1-Step account. Paper only: nothing talks to Propr.
+// slot "ptf", the trend follower sized as a $5k Propr Classic 1-Step account. Paper only: nothing talks to Propr.
 import assert from 'node:assert/strict';
 import { StrategyRunner } from '../src/runner.js';
 import { trendEma } from '../src/strategies/trend-ema.js';
@@ -25,11 +25,11 @@ t('slot ptf: trend-ema, solo, Propr profile, on by its flag, recorded and on the
   assert.ok(SLOT_IDS.includes('ptf') && LEDGER_NAMES.includes('ptf') && SLOT_VIEWS.includes('ptf'));
 });
 
-t('sized as a $10k Propr 1-Step: CRO paper balance $10,000, 6% drawdown $600, at most 0.1 BTC', () => {
+t('sized as a $5k Propr 1-Step: CRO paper balance $5,000, 6% drawdown $300, at most 0.05 BTC', () => {
   const plan = planOf('propr-1step');
-  assert.equal(paperBalance(ptf.budget.dailyLossUsd, plan), 10_000);
-  assert.equal(Math.round(plan.ddPct / 100 * paperBalance(ptf.budget.dailyLossUsd, plan)), 600);
-  assert.equal(Math.round(ptf.budget.maxLots * ptf.budget.lot * 1e8) / 1e8, 0.1);
+  assert.equal(paperBalance(ptf.budget.dailyLossUsd, plan), 5_000);
+  assert.equal(Math.round(plan.ddPct / 100 * paperBalance(ptf.budget.dailyLossUsd, plan)), 300);
+  assert.equal(Math.round(ptf.budget.maxLots * ptf.budget.lot * 1e8) / 1e8, 0.05);
   assert.ok(ptf.settings.enterBps >= 15, 'enters only past a round trip of Propr fees');
 });
 
@@ -47,7 +47,7 @@ t('propr profile: 7.5 bp maker and taker, guessed 150 ms delays, own new-order c
   assert.equal(pro.takerFeeBps, PRO_FEES.takerFeeBps);
 });
 
-t('runner gives a solo ptf slot the Propr fees; warms up 60 min, then a steady up-trend -> long 0.05 BTC, never more', () => {
+t('runner gives a solo ptf slot the Propr fees; warms up 60 min, then a steady up-trend -> long 0.025 BTC, never more', () => {
   const mk = { ref: 60_000 };
   const market = { gate: () => ({ ok: true, reasons: [] }),
     snapshot: () => ({ apiVamp: mk.ref, apiBid: mk.ref - 3, apiAsk: mk.ref + 3, reference: { price: mk.ref, src: 'perp' } }) };
@@ -62,7 +62,7 @@ t('runner gives a solo ptf slot the Propr fees; warms up 60 min, then a steady u
   assert.equal(oms.position, 0, 'flat market: no trade');
   run(40, 12);                      // +12 USD a minute (~2 bp/min): the 15-min average pulls 20 bp above the 60-min one
   assert.equal(r.state.side, 1);
-  assert.ok(Math.abs(oms.position - 0.05) < 1e-9, `long 0.05 BTC (got ${oms.position})`);
+  assert.ok(Math.abs(oms.position - 0.025) < 1e-9, `long 0.025 BTC (got ${oms.position})`);
   assert.equal(oms.counts.placed, 0, 'never rests an order');
   assert.ok(oms.fees > 0);
 });
