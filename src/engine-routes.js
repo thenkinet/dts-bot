@@ -286,6 +286,11 @@ export async function routeQuotes(eng, url, request) {
   return new Response(`${head ? `${head}\n\nDetail: ${BOOK_LABEL[book]} (/quotes, /quotes rpi, /quotes nohang, /quotes rpi nohang for the others)\n` : ''}${describeMaker(st)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
 }
 
+// PR #164: the engine's copy of the CRO tickets (cro.js CroGate status), read-only, for /cro.
+export async function routeCroGate(eng) {
+  return Response.json(eng._cro ? eng._cro.status(Date.now()) : null);
+}
+
 export async function routeStrategies(eng, url, request) {
   // PR #130: the strategy slots (paper only): what each wants and how it did. ?json=1 for the raw numbers.
   eng.ensureFeed();
@@ -436,6 +441,7 @@ export const ROUTES = {
   '/exportfile': routeExportfile,
   '/quotes': routeQuotes,
   '/strategies': routeStrategies,
+  '/crogate': routeCroGate,
   '/live': routeLive,
   '/live/start': routeLiveStart,
   '/chart': routeChart,

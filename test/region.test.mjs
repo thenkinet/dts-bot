@@ -1,5 +1,6 @@
 // The pause flag next to the engine (PR #40): a new pause flag starts paused; it is named and placed
 // by ENGINE_REGION; a retired engine keeps its saved H1 rows readable, then clears itself.
+import { CroGate, CroDesk } from '../src/cro.js';
 import assert from 'node:assert/strict';
 const { default: worker, Engine, Control } = await import('../src/worker.js');
 
@@ -142,6 +143,9 @@ await t('Guard (PR #57): pause flag and account value read at the same time; a p
     const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: ctl }) };
     const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'g' } }, { PARADEX_ENV: 'prod', MAX_DAILY_LOSS: '50', CONTROL });
     e._px = { accountInfo: acct };
+    // PR #164: the CRO's ticket for the real account (cro.js), as the engine keeps it: $1,000 start, Propr 1-Step.
+    e._cro = new CroGate();
+    e._cro.set(new CroDesk().report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 50 }], Date.now()).tickets, Date.now());
     return e;
   };
   const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
@@ -159,6 +163,31 @@ await t('Guard (PR #57): pause flag and account value read at the same time; a p
   // Not paused but the account read fails: the order stops.
   e = mk(async () => Response.json({ halted: null }), async () => { throw new Error('account down'); });
   await assert.rejects(() => e.guard(), /account down/);
+});
+
+await t('Guard (PR #164): the CRO on the live path: 80% of a Propr limit used or no fresh ticket = only reduce-only orders', async () => {
+  const mk = (value) => {
+    const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async () => Response.json({ halted: null }) }) };
+    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'g' } }, { PARADEX_ENV: 'prod', MAX_DAILY_LOSS: '50', CONTROL });
+    e._px = { accountInfo: async () => ({ account_value: String(value) }) };
+    e._cro = new CroGate();
+    return e;
+  };
+  // $1,000 at 00:00 UTC, 1-Step: daily limit 3% = $30 (under the $50 cap). Pause from $976 (80%), flatten from $973.
+  const ticket = (e) => e._cro.set(new CroDesk().report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 50 }], Date.now()).tickets, Date.now());
+  let e = mk(990); ticket(e);
+  assert.equal(await e.guard({ reduceOnly: false }), null, '$10 down (33%): allowed');
+  e = mk(980); ticket(e);
+  assert.equal(await e.guard({ reduceOnly: false }), null, '$20 down (67%, shrink): Track A still allowed');
+  e = mk(976); ticket(e);
+  assert.match(await e.guard({ reduceOnly: false }), /^CRO PAUSE/);
+  assert.equal(await e.guard({ reduceOnly: true }), null, 'reducing the position is always allowed');
+  e = mk(972); ticket(e);
+  assert.match(await e.guard({ reduceOnly: false }), /^CRO FLATTEN/);
+  e = mk(1000);   // no ticket at all (the CRO never answered): no new risk
+  assert.match(await e.guard({ reduceOnly: false }), /no CRO ticket/);
+  ticket(e); e._cro.tickets.account.until = Date.now() - 1;
+  assert.match(await e.guard(), /expired/);
 });
 
 console.log(fails ? `\n${fails} FAILED` : '\nall region tests passed');
