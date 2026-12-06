@@ -9,6 +9,8 @@
 // GET /        plain-text summary;  GET /?json=1  raw numbers
 // GET /rest/... Binance REST (public market data) through a container (PR #70)
 import { Container } from '@cloudflare/containers';
+import { SMALL_SLOTS } from './small-box.js';
+export { SmallBox } from './small-box.js';
 
 export class ProbeBox extends Container {
   defaultPort = 8080;
@@ -97,9 +99,11 @@ export function describe(r) {
 // Container slots: each name is its own container, placed somewhere in Asia-Pacific (Cloudflare does not
 // let us pick a city). /slots asks each where it runs, so the engine can use one that sits in Tokyo.
 export const SLOTS = ['relay-0', 'relay-1', 'relay-2', 'relay-3', 'relay-4'];
-const box = (env, slot) => env.BOX.getByName(slot, { locationHint: 'apac-ne' });
+// PR #159: the test slot "small-0" (small-box.js) lives in its own container app, bound as SMALL.
+const box = (env, slot) => (SMALL_SLOTS.includes(slot) ? env.SMALL : env.BOX).getByName(slot, { locationHint: 'apac-ne' });
+const known = (env, slot) => SLOTS.includes(slot) || (!!env.SMALL && SMALL_SLOTS.includes(slot));
 
-export async function slots(env, names = SLOTS) {
+export async function slots(env, names = env.SMALL ? [...SLOTS, ...SMALL_SLOTS] : SLOTS) {
   const rows = await Promise.all(names.map(async (slot) => {
     try {
       const r = await box(env, slot).fetch('http://container/where');
@@ -157,6 +161,7 @@ export function forgetPick() { picked = null; }
 
 export function describeSlots(rows) {
   const L = ['Relay container slots (each runs somewhere in Asia-Pacific). With PERP_RELAY_SLOT = "auto" the engine uses the one in Tokyo (colo=NRT) by itself:'];
+  if (rows['small-0']) L.push('  (small-0 = TEST: the smaller, cheaper container, 256 MB; never picked by "auto". Look at its city and CPU before switching.)');
   for (const [slot, r] of Object.entries(rows)) {
     L.push(`  ${slot}: ${r.error ? `FAILED ${r.error}` : `${r.where || '?'}, round trip to Binance ${r.clock?.rttMs ?? '?'} ms${r.relay?.clients ? `, relaying to ${r.relay.clients} client(s)` : ''}${r.relay?.messages ? ` (Binance ${r.relay.messages} msgs, sent ${r.relay.sent ?? '?'}, newer best replaced ${r.relay.merged ?? '?'}, packed with a trade ${r.relay.packed ?? 0}, trades skipped ${r.relay.skipped ?? '?'}, max buffer ${r.relay.maxBuffered ?? '?'} B)` : ''}${r.rest?.calls || r.rest?.refused || r.rest?.limited ? `\n      REST (PR #70): ${r.rest.calls} calls to Binance, ${r.rest.refused} refused (not allowed), ${r.rest.limited} over the limit, Binance weight used ${r.rest.lastWeight ?? '?'}/min` : ''}${r.relay?.health?.cpuPct != null ? `\n      container: CPU ${r.relay.health.cpuPct}% of a core, timer delay up to ${r.relay.health.loopLagMs} ms, reads ${r.relay.health.ratePerS} Binance msgs/s, best bid/ask ${r.relay.health.ageMs ?? '?'} ms old when read` : ''}`}`);
   }
@@ -169,7 +174,7 @@ export default {
     // The relay: the engine's WebSocket goes to the container named by ?slot= (PR #52).
     if (url.pathname === '/perp') {
       let slot = url.searchParams.get('slot');
-      if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
+      if (slot !== 'auto' && !known(env, slot)) return new Response('unknown slot', { status: 400 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
       if (slot === 'auto') {
         const p = await pickSlot(env, { hint: url.searchParams.get('last') });
@@ -187,7 +192,7 @@ export default {
       if (request.method !== 'GET') return new Response('GET only', { status: 405 });
       let slot = url.searchParams.get('slot') || 'auto';
       url.searchParams.delete('slot');   // not passed to Binance
-      if (slot !== 'auto' && !SLOTS.includes(slot)) return new Response('unknown slot', { status: 400 });
+      if (slot !== 'auto' && !known(env, slot)) return new Response('unknown slot', { status: 400 });
       if (slot === 'auto') {
         const p = await pickSlot(env);
         if (!p) return new Response('no relay slot answered', { status: 503 });

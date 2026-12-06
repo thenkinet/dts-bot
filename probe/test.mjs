@@ -1,8 +1,8 @@
 // dts-probe tests: the three routes are reported side by side; nothing but GETs and one WS listen.
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s === '@cloudflare/containers') return { url: 'data:text/javascript,export class Container {}', shortCircuit: true }; return n(s, c); }`));
-const { ProbeBox, default: worker, runProbe, describe, slots, describeSlots, pickSlot, forgetPick } = await import('./src/index.js');
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s === '@cloudflare/containers') return { url: 'data:text/javascript,export class Container {}', shortCircuit: true }; if (s === 'cloudflare:workers') return { url: 'data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }', shortCircuit: true }; return n(s, c); }`));
+const { ProbeBox, SmallBox, default: worker, runProbe, describe, slots, describeSlots, pickSlot, forgetPick } = await import('./src/index.js');
 
 const net = (blocked) => async (url, init) => {
   if (init?.method && init.method !== 'GET') throw new Error('only reads');
@@ -130,6 +130,45 @@ forgetPick();
   b.container = { running: true }; await b.onActivityExpired(); assert.equal(destroyed, 1);
   b.container = { running: false }; await b.onActivityExpired(); assert.equal(destroyed, 1, 'nothing to stop');
   assert.equal(b.sleepAfter, '3m');
+}
+// PR #159: the small test container (own app, durable_object policy): started at the small size, proxied,
+// stopped hard by its alarm once idle, never while a relay socket is open; reachable only as slot small-0.
+{
+  const { SMALL_SIZE, SMALL_IDLE_MS } = await import('./src/small-box.js');
+  const started = []; let destroyed = 0; const alarms = [];
+  const container = { running: false, images: { base: 'img@sha' },
+    start(o) { started.push(o); this.running = true; },
+    getTcpPort: (p) => ({ fetch: async (u) => new Response(`port ${p} ${typeof u === 'string' ? u : u}`) }),
+    async destroy() { destroyed++; this.running = false; } };
+  const sb = new SmallBox({ container, storage: { setAlarm: async (t) => alarms.push(t) } }, {});
+  const r1 = await sb.fetch(new Request('https://dts-probe/where?quick=1'));
+  assert.match(await r1.text(), /port 8080 http:\/\/dts-probe\/where\?quick=1/);
+  assert.deepEqual(started, [{ image: 'img@sha', instance: SMALL_SIZE, enableInternet: true }]);
+  assert.deepEqual(SMALL_SIZE, { vcpu: 0.25, memoryMib: 256, diskMb: 2000 });
+  assert.equal(alarms.length, 1, 'a check is planned once started');
+  await sb.alarm(); assert.equal(destroyed, 0, 'just used: keeps running'); assert.equal(alarms.length, 2);
+  sb.lastUse -= SMALL_IDLE_MS; sb.sockets = 1;
+  await sb.alarm(); assert.equal(destroyed, 0, 'a relay socket is open: keeps running');
+  sb.sockets = 0;
+  await sb.alarm(); assert.equal(destroyed, 1, 'idle 3 min, no socket: stopped hard');
+  await sb.alarm(); assert.equal(destroyed, 1, 'already stopped: nothing to do');
+  const boom = new SmallBox({ container: { running: false, images: { base: 'x' }, start() { this.running = true; }, getTcpPort: () => ({ fetch: async () => { throw new Error('not yet'); } }) }, storage: { setAlarm: async () => {} } }, {});
+  const t0 = Date.now(); let fake = t0;
+  await assert.rejects(boom.ready(() => (fake += 31_000)), /did not start in 30 s/);
+  // routing: small-0 goes to the SMALL binding, only when it exists; "auto" never picks it
+  const got = [];
+  const smallEnv = { BOX: { getByName: (n) => ({ fetch: async () => Response.json({ where: 'colo=HKG' }) }) }, SMALL: { getByName: (n, o) => { got.push([n, o]); return { fetch: async (req) => (typeof req === 'string' ? Response.json({ where: 'colo=NRT', clock: { rttMs: 3 } }) : new Response('small upgraded')) }; } } };
+  assert.equal(await (await worker.fetch(up('https://dts-probe/perp?slot=small-0'), smallEnv)).text(), 'small upgraded');
+  assert.deepEqual(got.at(-1), ['small-0', { locationHint: 'apac-ne' }]);
+  assert.equal((await worker.fetch(up('https://dts-probe/perp?slot=small-0'), { BOX: smallEnv.BOX })).status, 400, 'no SMALL binding: unknown slot');
+  const rows = await slots(smallEnv);
+  assert.deepEqual(Object.keys(rows), ['relay-0', 'relay-1', 'relay-2', 'relay-3', 'relay-4', 'small-0']);
+  assert.match(describeSlots(rows), /small-0 = TEST[\s\S]*small-0: colo=NRT, round trip to Binance 3 ms/);
+  forgetPick();
+  const n0 = got.length;
+  await worker.fetch(up('https://dts-probe/perp?slot=auto'), smallEnv);
+  assert.equal(got.length, n0, '"auto" never asks the small test slot');
+  forgetPick();
 }
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
