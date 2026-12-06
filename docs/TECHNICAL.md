@@ -58,6 +58,7 @@ src/indicators.js       PR #148: shared indicators for every strategy slot (ctx.
 src/replay-depth.js     PR #150: /replay on every recorded change of Paradex's book (h1d:/h1dr:, top 15): best, 2nd level, VAMP by the live formula; the 100 ms rows elsewhere
 src/live-oms.js         PR #151: the LIVE order manager, same interface as the paper book; SWITCHED OFF (not used by the engine; unarmed it sends nothing)
 src/strategies/maker-slot.js  PR #152: the market maker as a slot family (mk-pro, mk-rpi, mk-nohang, mk-rpinohang); REPLAY ONLY (/replay SLOT_MK_PRO=on), same fills/PnL as the paper books; runner event hooks onReference/onTrade/onFill
+src/slot-view.js        PR #156: a strategy slot seen by the dashboard like a paper book (Chart/Stats switch, second row); rows under h1qs:<slot>: / h1ms:<slot>:
 src/order-budget.js     Paradex profile rules for paper accounts: order limits, fees and (PR #144) delays; Retail orders wait ~315 ms, cancels ~11 ms
 src/replay-quotes.js    step 2 replayed over recorded data (the engine's /replay, and test/quote-replay.mjs)
 src/market-view.js      PR #129: what the quoting sees of the market (Binance reference, snapshot, gate), one set of rules for the live paper books and /replay

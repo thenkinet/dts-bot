@@ -18,7 +18,7 @@ import { describeStrategies } from './runner.js';
 import { runDataJob, minuteReader, jobSettings } from './data-run.js';
 import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush } from './live-push.js';
-import { chartData, liveForView, livePanel, BOOKS, BOOK_LABEL, parseBook } from './dashboard.js';
+import { chartData, liveForView, livePanel, BOOKS, BOOK_LABEL, parseBook, parseView } from './dashboard.js';
 import { DTS_PREFIXES } from './archive/source-dts.js';
 import { BINANCE_LIVE_PREFIXES } from './archive/source-binance-live.js';
 import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
@@ -305,7 +305,7 @@ export async function routeLive(eng, url, request) {
   server.accept();
   server.addEventListener('message', () => {});   // the page sends nothing that matters
   // PR #94: one push per paper book (?book=rpi = Pro + RPI, PR #100: ?book=nohang = No hanging exit)
-  const book = parseBook(url.searchParams.get('book'));
+  const book = parseView(url.searchParams.get('book'));
   eng._pushes ||= {};
   eng._pushes[book] ||= new LivePush(() => ({ obs: eng._h1, maker: eng.makerFor(book), rec: eng._h1?.book(book) ?? null }));
   eng._pushes[book].add(server);
@@ -318,7 +318,7 @@ export async function routeLive(eng, url, request) {
 export async function routeLiveStart(eng, url, request) {
   if (!eng.deskLiveOn()) return Response.json({ refused: 'DESK_DASHBOARD is not "on" or the desk binding is missing' }, { status: 409 });
   eng.ensureFeed();
-  const book = parseBook(url.searchParams.get('book'));
+  const book = parseView(url.searchParams.get('book'));
   eng._pushes ||= {};
   eng._pushes[book] ||= new LivePush(() => ({ obs: eng._h1, maker: eng.makerFor(book), rec: eng._h1?.book(book) ?? null }));
   eng._hubs ||= {};
@@ -340,7 +340,7 @@ export async function routeChart(eng, url, request) {
     // PR #94: ?book=rpi = the "Pro + RPI" paper book, PR #100: ?book=nohang = "No hanging exit"; otherwise
     // "Pro only" (the main one). PR #65: ?tf=1m|15m|1h|4h|1D = candles per timeframe (UTC+1).
     const q = Object.fromEntries(['view', 'tf', 'from', 'to', 'step', 'book'].map((k) => [k, url.searchParams.get(k)]));
-    const book = parseBook(q.book);
+    const book = parseView(q.book);
     const mk = eng.makerFor(book);
     const rec = h ? h.book(book) : null;
     const live = rec ? rec.unsaved() : null;
@@ -348,7 +348,7 @@ export async function routeChart(eng, url, request) {
     // PR #103 (Thierry): ?same=1 = "same start": every view cut to start when the youngest running book started.
     const same = url.searchParams.get('same') === '1' ? await eng.sameStart(now) : null;
     const since = same?.since ?? null;
-    const panel = async () => ({ ...livePanel(h, mk, now, await eng.riskPanel()), book, books: { rpi: Boolean(eng._makers?.rpi), nohang: Boolean(eng._makers?.nohang), rpinohang: Boolean(eng._makers?.rpinohang) }, same });
+    const panel = async () => ({ ...livePanel(h, mk, now, await eng.riskPanel()), book, books: { rpi: Boolean(eng._makers?.rpi), nohang: Boolean(eng._makers?.nohang), rpinohang: Boolean(eng._makers?.rpinohang) }, slots: Object.keys(eng._slotViews || {}), same });   // PR #156: + the slots running
     const resting = q.view === 'orders' && mk ? mk.oms.resting() : [];
     // PR #128: ?part=live = only what the engine alone knows (the minute not saved yet, the side panel, the paper
     // book now). The Worker then has the saved minutes read in the desk Worker (dts-desk), off this thread.

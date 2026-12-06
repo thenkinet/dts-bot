@@ -31,7 +31,15 @@ export const BOOK_LABEL = { pro: 'Pro only', rpi: 'Pro + RPI', nohang: 'No hangi
 export const parseBook = (b) => (BOOKS.includes(b) ? b : 'pro');
 const PREFIXES = { pro: { q: H1_QUOTE_PREFIX, m: H1_MIN_PREFIX }, rpi: { q: H1_QUOTE_RPI_PREFIX, m: H1_MIN_RPI_PREFIX }, nohang: { q: H1_QUOTE_NOHANG_PREFIX, m: H1_MIN_NOHANG_PREFIX },
   rpinohang: { q: H1_QUOTE_RPI_NOHANG_PREFIX, m: H1_MIN_RPI_NOHANG_PREFIX } };
-export const bookPrefixes = (book) => PREFIXES[book] || PREFIXES.pro;
+// PR #156 (Thierry: "Can I follow the qmm strategy on my dashboard"): the strategy slots (slots.js SLOT_IDS; a test
+// checks they match) can be picked like a book. Their quotes, fills, orders and markouts are saved by the same rules
+// (slot-view.js) under h1qs:<slot>: and h1ms:<slot>:, from this PR on.
+export const SLOT_VIEWS = ['fsq', 'pfa', 'pfb', 'trd', 'tkr', 'twp', 'qmm'];
+export const isSlotView = (v) => SLOT_VIEWS.includes(v);
+// Any ?book= value -> a book or a slot ('pro' when unknown). The dashboard's views use this; /quotes keeps parseBook.
+export const parseView = (b) => (BOOKS.includes(b) || isSlotView(b) ? b : 'pro');
+export const slotPrefixes = (id) => ({ q: `h1qs:${id}:`, m: `h1ms:${id}:` });
+export const bookPrefixes = (book) => PREFIXES[book] || (isSlotView(book) ? slotPrefixes(book) : PREFIXES.pro);
 // PR #103 (Thierry): "Same start". The books started at different times (Pro only from the start, Pro + RPI with PR #94,
 // No hanging exit with PR #100), so their totals were not comparable. bookStarts() = when each book's first paper row was
 // saved (its oldest h1q* key; the 7-day clean-up moves it forward), sameStart() = the youngest of them. With "same start"
@@ -741,7 +749,7 @@ export function livePanel(obs, maker, now = Date.now(), risk = null) {
         fillsPerH: s.fillsPerH ?? null, fillTarget: s.cfg?.fillTargetPerH ?? null, fillMult: s.fillMult ?? null, adapt: s.cfg?.adapt ?? null,
       } : null,
       limit: s.cfg?.maxPosition ?? null,
-      marti: s.cfg ? { levels: s.cfg.martiLevels, used: s.entry?.marti ?? 0, resting: s.resting.some((o) => o.role === 'avg'), placed: s.stats.martiPlaced, filled: s.stats.martiFilled,
+      marti: s.cfg && s.cfg.martiLevels != null ? { levels: s.cfg.martiLevels, used: s.entry?.marti ?? 0, resting: s.resting.some((o) => o.role === 'avg'), placed: s.stats.martiPlaced, filled: s.stats.martiFilled,
         stepBps: s.cfg.martiStepBps ?? null, timeMs: s.cfg.martiTimeMs ?? null, since: s.entry?.since ?? null } : null,   // PR #91: the triggers, for the Monitor
     };
   }
@@ -753,7 +761,7 @@ export function livePanel(obs, maker, now = Date.now(), risk = null) {
 // liveForView's small form). cfg: the paper book's limits (perf). resting: the paper orders resting now (orders).
 // since: "same start" cut, or null. Returns the view's JSON without the side panel (the engine adds it).
 export async function chartData({ list, q = {}, now = Date.now(), live = null, cfg = null, resting = [], since = null }) {
-  const book = parseBook(q.book);
+  const book = parseView(q.book);   // PR #156: a book or a strategy slot
   const to = Math.min(now, Number(q.to) || now);
   const from = Number(q.from) || to - 3_600_000;
   if (q.view === 'orders') return readOrders({ list, from, to, live, resting, now, book, since });
@@ -766,7 +774,7 @@ const SNAP_PREFIX = 'h1s:';   // recorder.js H1_SNAP_PREFIX (a test checks they 
 // The earliest saved minute a view may read (a little early on purpose), and the prefixes it reads: the desk
 // answers only when its copy holds all of them from there.
 export function chartReads(q = {}, now = Date.now()) {
-  const P = bookPrefixes(parseBook(q.book));
+  const P = bookPrefixes(parseView(q.book));
   const to = Math.min(now, Number(q.to) || now);
   let from = Number(q.from) || to - 3_600_000;
   if (q.tf && TIMEFRAMES[q.tf]) {

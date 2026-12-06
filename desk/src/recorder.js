@@ -11,7 +11,7 @@
 // Read-only for the market: no network, no key, no order. Methods are called over Durable Object RPC.
 import { DurableObject } from 'cloudflare:workers';
 import { runDataJob, minuteReader, DESK_FILE_MAX, deskCovers } from '../../src/data-run.js';
-import { chartData, chartReads } from '../../src/dashboard.js';
+import { chartData, chartReads, parseView } from '../../src/dashboard.js';
 import { LiveHub, CHECK_MS, hibernationSockets } from './live-hub.js';
 import { bbIncidents, bbBeat, bbAlarm, bbRead, bbOn } from './blackbox-store.js';
 
@@ -127,7 +127,7 @@ export class Recorder extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname !== '/live') return new Response('not found', { status: 404 });
     if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
-    const book = ['pro', 'rpi', 'nohang', 'rpinohang'].includes(url.searchParams.get('book')) ? url.searchParams.get('book') : 'pro';
+    const book = parseView(url.searchParams.get('book'));   // PR #156: a paper book or a strategy slot
     const [client, server] = Object.values(new WebSocketPair());
     this.hub().add(book, server);   // PR #131: held by Cloudflare (hibernation): the object sleeps between frames
     await this.wakeForCheck();
