@@ -15,6 +15,7 @@ import { archiveStatus } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { describeIncidents } from './blackbox.js';
 import { croStub, describeCro } from './cro-do.js';
+import { ProprClient, proprLook, describePropr } from './propr-client.js';
 import { blackbox, controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
@@ -55,6 +56,12 @@ export async function runCommand(env, line, out) {
       const [s, g] = await Promise.allSettled([timed(stub.state(), 10_000, 'CRO'), timed(engine(env).fetch('https://engine/crogate').then((r) => r.json()), 5_000, 'engine')]);
       await out.pre(s.status === 'fulfilled' ? describeCro(s.value, g.status === 'fulfilled' ? g.value : null) : `CRO: could not read it (${String(s.reason?.message || s.reason).slice(0, 200)}).`);
     }
+  }
+  if (cmd === '/propr') {
+    // PR #168, READ-ONLY: the Propr challenge account (balance, positions, open orders) and how far Propr is from us
+    // (round trip of its public health check). Nothing here can send an order (propr-client.js has no such code).
+    const client = new ProprClient({ key: env.PROPR_API_KEY, base: env.PROPR_API });
+    await out.pre(describePropr(await proprLook(client)));
   }
   if (cmd === '/check') {
     // A post-only bid 10% below the market cannot fill; it is cancelled at once.
@@ -186,7 +193,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {},
+  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {}, propr: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
