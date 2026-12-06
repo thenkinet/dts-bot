@@ -10,6 +10,7 @@
 // through, book cross, RPI rules), passed in as `exchange`. Same rules as before, so the same fills.
 
 import { PaperExchange } from './paper-exchange.js';
+import { PRO_FEES } from './order-budget.js';
 
 let seq = 0;
 
@@ -21,7 +22,7 @@ export class PaperOms {
   // Fees (PR #143, Paradex's fee page docs.paradex.trade/trading/trading-fees, read 5 Dec 2026, as Thierry asked): Pro
   // maker 0.5 bp flat; Pro taker 4.5 bp (tier Pro 0, under 1M USD of 14-day volume; tiers down to 3.5 bp, discounts
   // never below 1.75 bp); Retail 0 maker and 0 taker (order-budget.js RETAIL_FEES). Our account's own rate: unverified.
-  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = 0.5, rpiFeeBps = makerFeeBps, takerFeeBps = 4.5, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
+  constructor({ ackMs = 14, cancelMs = 11, makerFeeBps = PRO_FEES.makerFeeBps, rpiFeeBps = makerFeeBps, takerFeeBps = PRO_FEES.takerFeeBps, onFill = null, onDone = null, now = () => Date.now(), idPrefix = '', exchange = null } = {}) {
     Object.assign(this, { makerFeeBps, rpiFeeBps, takerFeeBps, onFill, onDone, now, idPrefix });
     this.takes = [];           // build step 4: taker orders sent, not at Paradex yet ({ id, side, size, limitPx, sentAt, liveAt, taker: true })
     this.exchange = exchange || new PaperExchange({ ackMs, cancelMs });
