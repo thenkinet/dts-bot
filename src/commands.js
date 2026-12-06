@@ -14,6 +14,7 @@ import { randomId } from './app/passkey.js';
 import { archiveStatus } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { describeIncidents } from './blackbox.js';
+import { croStub, describeCro } from './cro-do.js';
 import { blackbox, controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
@@ -43,6 +44,16 @@ export async function runCommand(env, line, out) {
       let r = null, err = null;
       try { r = await timed(bb.readIncidents({ since: Date.now() - hours * 3_600_000 }), 10_000, 'black box'); } catch (e) { err = String(e?.message || e).slice(0, 200); }
       await out.pre(err ? `Black box: could not read it (${err}). dts-desk may be deploying: try again in a minute.` : describeIncidents(r, { hours }));
+    }
+  }
+  if (cmd === '/cro') {
+    // PR #164, read-only: the CRO's levels per scope, limits and last changes. Read from the CRO object itself, so it
+    // answers even while the engine is stuck; the engine's copy of the tickets is added when the engine answers.
+    const stub = croStub(env);
+    if (!stub) await out.text('CRO: not bound (wrangler.toml CRO). Without it nothing may add risk.');
+    else {
+      const [s, g] = await Promise.allSettled([timed(stub.state(), 10_000, 'CRO'), timed(engine(env).fetch('https://engine/crogate').then((r) => r.json()), 5_000, 'engine')]);
+      await out.pre(s.status === 'fulfilled' ? describeCro(s.value, g.status === 'fulfilled' ? g.value : null) : `CRO: could not read it (${String(s.reason?.message || s.reason).slice(0, 200)}).`);
     }
   }
   if (cmd === '/check') {
@@ -175,7 +186,7 @@ export async function runCommand(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {},
+  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -225,6 +236,7 @@ export async function appCommand(request, env, store, url) {
 
 export const COMMANDS = [
   { command: 'status', description: 'Position, limits, last signal' },
+  { command: 'cro', description: 'Risk officer: levels, Propr limits, last changes' },
   { command: 'check', description: 'Check: tiny order far from the price, cancelled' },
   { command: 'spread', description: 'Paradex health: price vs mark, spread, speed (7d, full)' },
   { command: 'latency', description: 'Bar close to order, by module (7d, full)' },

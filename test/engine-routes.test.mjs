@@ -12,7 +12,7 @@ const OLD = { '/placeprobe': null, '/egress': null, '/signal': null, '/tick': nu
   '/latencytest': 'POST', '/log': 'POST', '/logs': null, '/archive/account': null, '/depthsize': null, '/feed': null,
   '/replay': 'POST', '/export': 'POST', '/flow': 'POST', '/exportfile': null, '/quotes': null, '/strategies': null, '/live': null,
   '/live/start': null, '/chart': null, '/probe': null, '/binance': null, '/latency': null, '/tg': null, '/market': null,
-  '/version': null, '/state': null };
+  '/version': null, '/state': null, '/crogate': null };   // PR #164: + /crogate (the CRO tickets, read-only)
 
 await t('every old path is in the table, with the same method rule; nothing more', async () => {
   const all = { ...EARLY_ROUTES, ...ROUTES };

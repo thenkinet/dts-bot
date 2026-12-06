@@ -3,17 +3,48 @@
 // and it lives apart from the engine: if the engine freezes, the CRO's state and its record of every level change
 // stay readable. The engine reports each scope's equity every 30 s and gets back the tickets (valid 3 min); with no
 // fresh ticket the engine's own gate pauses (cro.js CroGate). The CRO never places, changes or cancels an order.
+//
+// PR #164: it also speaks and acts on its own, independent of the engine:
+//   - alerts on the real account's level changes (shrink, pause: WARNING; flatten: CRITICAL; back to allow: INFO),
+//     and on a paper scope reaching flatten (INFO); every change goes to the technical log and the black box;
+//   - the real account at flatten (90%): the CRO sets the pause flag itself (Control /halt?by=cro). Positions are
+//     not closed by it: /flatten does that (the live order path stays locked);
+//   - its own minute alarm: when the engine has not reported for TICKET_MS, every ticket has expired (no new risk
+//     anywhere) and it says so once (WARNING), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
-import { CroDesk } from './cro.js';
-import { slot } from './common.js';
+import { CroDesk, TICKET_MS } from './cro.js';
+import { slot, controlCall, blackbox } from './common.js';
+import { alert } from './telegram.js';
 
 const EVENTS_KEEP = 200;
+const ALARM_MS = 60_000;
 
 export const croName = (env) => `cro${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
 export const croStub = (env) => (env.CRO ? env.CRO.get(env.CRO.idFromName(croName(env)), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined) : null);
 
+const pct = (x) => `${Math.round(100 * (x || 0))}%`;
+const usd = (x) => (Number.isFinite(x) ? `$${x.toFixed(2)}` : '?');
+
+// What is said for one level change (null = nothing sent, the technical log only).
+export function croMessage(c, book) {
+  const real = c.scope === 'account';
+  if (c.start) return null;
+  if (!real && c.to !== 'flatten') return null;
+  const L = book?.limits || {};
+  const used = `${pct(book?.used)} of the ${book?.rule || 'limit'} used (daily loss limit ${usd(L.dailyLossUsd)}, max drawdown ${usd(L.maxDrawdownUsd)}${L.plan ? `, ${L.plan}` : ''}); equity ${usd(c.equity)}`;
+  const who = real ? 'real account' : `paper ${c.scope}`;
+  if (c.to === 'flatten') {
+    return real
+      ? { level: 'critical', text: `CRO FLATTEN (real account): ${used}. The CRO has PAUSED the bot. Positions are untouched: /flatten closes them.` }
+      : { level: 'info', text: `CRO flatten (${who}): ${used}. Its position is being closed on paper.` };
+  }
+  if (c.to === 'pause') return { level: 'warning', text: `CRO PAUSE (${who}): ${used}. No new risk: only orders that reduce the position.` };
+  if (c.to === 'shrink') return { level: 'warning', text: `CRO SHRINK (${who}): ${used}. Half size, quotes 1.5x wider, q* at most half.` };
+  return { level: 'info', text: `CRO back to normal (${who}): ${used}.` };
+}
+
 export class Cro extends DurableObject {
-  // RPC from the engine. reports: [{ scope, equity, limits: { dailyLossUsd, maxDrawdownUsd }, session, label }].
+  // RPC from the engine. reports: [{ scope, equity, limits | plan, base, capUsd, session, label }].
   // Returns { tickets, changes }: one ticket per scope, and the level changes of this report.
   async report(reports, t = Date.now()) {
     const st = this.ctx.storage;
@@ -21,15 +52,69 @@ export class Cro extends DurableObject {
     const out = desk.report(reports, t);
     const events = (await st.get('events')) || [];
     for (const c of out.changes) events.push(c);
+    const silent = await st.get('silentSince');
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
+    if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: 'CRO: the engine reports again; fresh tickets sent.' }); }
+    if (!(await st.getAlarm())) await st.setAlarm(Date.now() + ALARM_MS);
+    for (const c of out.changes) {
+      if (c.start) continue;
+      console.log(JSON.stringify({ event: 'cro.level', scope: c.scope, from: c.from, to: c.to, used: c.used, rule: c.rule, level: c.to === 'flatten' || c.to === 'pause' ? 'warning' : 'info' }));
+      const bb = blackbox(this.env);
+      if (bb && c.scope === 'account') bb.incidents([[t, c.to === 'flatten' ? 'critical' : 'warning', `cro_${c.to}`, 'cro', { from: c.from, used: c.used, rule: c.rule }]]).catch(() => {});
+      if (c.scope === 'account' && c.to === 'flatten') await controlCall(this.env, '/halt?by=cro').catch((e) => console.log(JSON.stringify({ event: 'cro.halt_failed', error: String(e?.message || e) })));
+      const m = croMessage(c, desk.books[c.scope]);
+      if (m) await this.say(m);
+    }
     return out;
+  }
+
+  async say(m) { try { await alert(this.env, m.level, m.text); } catch { /* an alert that fails never stops the CRO */ } }
+
+  // Every minute while it has ever been asked: has the engine gone silent (its tickets all expired)?
+  async alarm() {
+    const st = this.ctx.storage, now = Date.now();
+    const last = await st.get('lastReportAt');
+    if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
+      await st.put('silentSince', now);
+      await this.say({ level: 'warning', text: `CRO: no report from the engine for ${Math.round((now - last) / 60_000)} min. Every ticket has expired, so nothing may add risk (paper and live). Check /status and /incidents.` });
+      const bb = blackbox(this.env);
+      if (bb) await bb.incidents([[now, 'warning', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
+    }
+    await st.setAlarm(now + ALARM_MS);
   }
 
   // Read-only: every scope's bookkeeping and level, the last level changes, when the engine last reported.
   async state() {
     const st = this.ctx.storage;
-    return { books: (await st.get('books')) || {}, holds: (await st.get('holds')) || {}, events: ((await st.get('events')) || []).slice(-50), lastReportAt: (await st.get('lastReportAt')) || null };
+    return { books: (await st.get('books')) || {}, holds: (await st.get('holds')) || {}, events: ((await st.get('events')) || []).slice(-50),
+      lastReportAt: (await st.get('lastReportAt')) || null, silentSince: (await st.get('silentSince')) || null };
   }
 
   async fetch() { return Response.json(await this.state()); }
+}
+
+// The /cro answer (fixed-width text, Telegram and the app). s: state(); gate: the engine's CroGate status or null.
+export function describeCro(s, gate = null, now = Date.now()) {
+  const n = (x, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '-');
+  const ago = (t) => (t ? `${Math.max(0, Math.round((now - t) / 1000))} s ago` : 'never');
+  const lines = ['CRO (risk officer): can only reduce risk. 60% of a limit used = shrink, 80% = pause, 90% = flatten.', ''];
+  lines.push(`Last report from the engine: ${ago(s?.lastReportAt)}${s?.silentSince ? ' — ENGINE SILENT: every ticket expired, no new risk' : ''}`);
+  if (gate) lines.push(`Engine's copy of the tickets: received ${ago(gate.receivedAt)}`);
+  const books = Object.entries(s?.books || {}).sort(([a], [b]) => (a === 'account' ? -1 : b === 'account' ? 1 : a < b ? -1 : 1));
+  if (!books.length) { lines.push('', 'No scope reported yet.'); return lines.join('\n'); }
+  lines.push('', `${'scope'.padEnd(13)}${'level'.padEnd(9)}${'used'.padStart(6)}${'day$'.padStart(9)}${'dd$'.padStart(9)}${'limit/d'.padStart(9)}${'limit dd'.padStart(9)}`);
+  for (const [k, b] of books) {
+    const L = b.limits || {};
+    const lvl = gate?.scopes?.[k]?.level && gate.scopes[k].level !== b.level ? `${gate.scopes[k].level}*` : b.level;
+    lines.push(`${k.slice(0, 12).padEnd(13)}${String(lvl).padEnd(9)}${`${Math.round(100 * (b.used || 0))}%`.padStart(6)}${n(b.equity - b.dayStart).padStart(9)}${n(b.equity - b.start).padStart(9)}${n(L.dailyLossUsd).padStart(9)}${n(L.maxDrawdownUsd).padStart(9)}`);
+  }
+  lines.push('day$ = equity change since 00:00 UTC; dd$ = since the start (paper: since the engine started). * = the engine sees a newer level between reports.');
+  const plan = books.find(([, b]) => b.limits?.plan)?.[1]?.limits?.plan;
+  if (plan) lines.push(`Plan: ${plan}. Real account: MAX_DAILY_LOSS stays an extra dollar cap (the smaller wins).`);
+  const ev = (s?.events || []).filter((e) => !e.start).slice(-8);
+  if (ev.length) {
+    lines.push('', 'Last level changes (UTC):');
+    for (const e of ev) lines.push(`  ${new Date(e.t).toISOString().slice(5, 16).replace('T', ' ')}  ${e.scope}: ${e.from} -> ${e.to}${e.used != null ? ` (${Math.round(100 * e.used)}% of the ${e.rule})` : ''}`);
+  }
+  return lines.join('\n');
 }

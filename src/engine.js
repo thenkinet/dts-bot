@@ -34,7 +34,7 @@ import { H1_DEPTH_PREFIX, H1_DEPTH_RETAIL_PREFIX } from './depth-rec.js';
 import { compareAccount } from './reconcile.js';
 import { Indicators, IND_KEY } from './indicators.js';
 import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
-import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance } from './cro.js';
+import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance, levelFromTicket } from './cro.js';
 import { croStub } from './cro-do.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
@@ -555,7 +555,7 @@ export class Engine extends DurableObject {
       const marks = { start: Date.now() };                     // timing of this signal (read-only)
       const report = await executeSignal(timedClient(this.px(), marks), run, execConfig(env), {
         log: (m) => console.log(m),
-        guard: () => this.guard(),                               // before EVERY order (D2, D3)
+        guard: (o) => this.guard(o),                             // before EVERY order (D2, D3); o.reduceOnly for the CRO
       });
       report.skipped = skipped;
       await st.put({ last: report, target: report.target, [`report:${Date.now()}`]: report,
@@ -707,7 +707,11 @@ export class Engine extends DurableObject {
   // Known only while the live feed runs (it reads the state every 5 s); without it, no opinion.
   paradexBlocking() { return this._h1?.paradexState?.blocking() || null; }
 
-  async guard() {
+  // PR #164: the CRO on the live order path. The real account's ticket (from the CRO object, cro.js) is compared with
+  // the account value this guard has just read anyway: a local check, nothing more is awaited. At 80% of a Propr limit
+  // used (pause), at 90% (flatten), with no ticket or an expired one (the CRO not answering), only an order that
+  // reduces the position (reduceOnly) may go. Shrink (60%) does not stop Track A's fixed small orders.
+  async guard(o = {}) {
     const down = this.paradexBlocking();                       // PR #61: no new order during a Paradex release
     if (down) return `${down}: no new orders`;
     const [ctl, loss] = await Promise.allSettled([controlCall(this.env, ''), this.dailyLoss()]);
@@ -716,6 +720,8 @@ export class Engine extends DurableObject {
     if (loss.status === 'rejected') throw loss.reason;
     const d = loss.value;
     if (d.breached) return `MAX_DAILY_LOSS reached (lost ${d.loss.toFixed(2)} since ${d.date} 00:00 UTC): engine HALTED`;
+    const cro = levelFromTicket(this._cro?.tickets?.account, d.value - (this._cro?.tickets?.account?.base || 0), Date.now());
+    if ((cro.level === 'pause' || cro.level === 'flatten') && !o?.reduceOnly) return `CRO ${cro.level.toUpperCase()}: ${cro.why || 'held'}. Only orders that reduce the position may go`;
     return null;
   }
 

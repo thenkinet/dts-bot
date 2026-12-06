@@ -2,7 +2,7 @@
 // and slot obeys it; at 60 / 80 / 90% of a loss limit it shrinks, pauses, flattens.
 import assert from 'node:assert/strict';
 import { CRO_STEPS, TICKET_MS, SHRINK, PLANS, DEFAULT_PLAN, planOf, planLimits, paperBalance, croLimits, roll, usage, levelFor, floors, levelFromTicket, vetoFor, mergeVetoes, CroDesk, CroGate, gateVeto, ReplayCro, NO_CRO } from '../src/cro.js';
-import { Cro, croName } from '../src/cro-do.js';
+import { Cro, croName, croMessage, describeCro } from '../src/cro-do.js';
 import { applyVeto } from '../src/quoter.js';
 import { StrategyRunner } from '../src/runner.js';
 import { PaperOms } from '../src/paper-oms.js';
@@ -125,7 +125,8 @@ await t('the desk: one ticket per scope, level changes recorded, a hold keeps a 
 
 await t('the CRO object keeps its bookkeeping in storage and answers tickets (RPC report, state)', async () => {
   const m = new Map();
-  const storage = { get: async (k) => m.get(k), put: async (o) => { for (const [k, v] of Object.entries(o)) m.set(k, v); } };
+  let alarm = null;
+  const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
   const cro = new Cro({ storage }, {});
   const r1 = await cro.report([{ scope: 'account', equity: 100, limits: LIM }], T0);
   assert.ok(r1.tickets.account);
@@ -266,6 +267,41 @@ await t('engine: reports every book, slot, the portfolio and the real account to
   Object.assign(bare, { env: {}, _cro: new CroGate(), _croNext: 0, _croBusy: false });
   bare.croTick(T0);
   assert.equal(bare._cro.veto([{ scope: 'slot:fsq', equity: 0 }], T0).pause, true);
+});
+
+await t('PR #164: the CRO object alerts on the real account, pauses the bot itself at flatten, and says when the engine goes silent', async () => {
+  const m = new Map(), halts = [];
+  let alarm = null;
+  const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+  const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { halts.push(String(u)); return Response.json({ halted: { by: 'cro' } }); } }) };
+  const cro = new Cro({ storage }, { CONTROL });
+  const said = []; cro.say = async (x) => { said.push(x); };
+  const rep = (eq, tt) => cro.report([{ scope: 'account', equity: eq, plan: 'propr-1step', capUsd: 10 }, { scope: 'slot:a', equity: 333 + (eq - 1000) / 3, base: 333, plan: 'propr-1step', session: 1 }], tt);
+  await rep(1000, T0);
+  assert.equal(said.length, 0, 'the first reading says nothing'); assert.ok(alarm, 'its own minute alarm runs');
+  await rep(993, T0 + 60_000);   // $7 of $10 (cap under 3% of $1,000): shrink
+  assert.equal(said.at(-1).level, 'warning'); assert.match(said.at(-1).text, /CRO SHRINK \(real account\)/);
+  await rep(990.5, T0 + 120_000);   // 95%: flatten
+  assert.equal(said.at(-1).level, 'critical'); assert.match(said.at(-1).text, /CRO FLATTEN[\s\S]*PAUSED the bot/);
+  assert.equal(halts.length, 1); assert.match(halts[0], /\/halt\?by=cro/);
+  assert.ok(!said.some((x) => /paper slot:a/.test(x.text) && x.level !== 'info'), 'paper scopes never WARN or CRITICAL');
+  // The engine stops reporting: after 3 min the CRO says every ticket has expired, once; and when it is back.
+  const real = Date.now; Date.now = () => T0 + 120_000 + TICKET_MS + 1;
+  try { await cro.alarm(); await cro.alarm(); } finally { Date.now = real; }
+  assert.equal(said.filter((x) => /no report from the engine/.test(x.text)).length, 1);
+  await rep(990.5, T0 + 600_000);
+  assert.match(said.at(-1).text, /reports again/);
+  const text = describeCro(await cro.state(), null, T0 + 600_000);
+  assert.match(text, /account\s+flatten/); assert.match(text, /Plan: Propr 1-Step/); assert.match(text, /account: shrink -> flatten/);
+});
+
+await t('PR #164: alert texts: real account shrink/pause WARNING, flatten CRITICAL, back INFO; paper only its flatten (INFO)', () => {
+  const b = { used: 0.65, rule: 'daily loss', limits: { dailyLossUsd: 10, maxDrawdownUsd: 60, plan: 'Propr 1-Step' } };
+  assert.equal(croMessage({ scope: 'account', to: 'pause', equity: 1 }, b).level, 'warning');
+  assert.equal(croMessage({ scope: 'account', to: 'allow', equity: 1 }, b).level, 'info');
+  assert.equal(croMessage({ scope: 'slot:x', to: 'pause', equity: 1 }, b), null);
+  assert.equal(croMessage({ scope: 'slot:x', to: 'flatten', equity: 1 }, b).level, 'info');
+  assert.equal(croMessage({ scope: 'account', start: true, to: 'allow' }, b), null);
 });
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
