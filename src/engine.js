@@ -99,7 +99,7 @@ export class Engine extends DurableObject {
     const feeds = {};
     for (const s of this._h1?.sockets || []) feeds[s.name] = { state: s.state, ago: s.stats?.lastAt != null ? now - s.stats.lastAt : null };
     const running = [...(this._running?.values() || [])].map((r) => ({ path: r.path, ms: now - r.at })).sort((x, y) => y.ms - x.ms).slice(0, 5);
-    return { boot: this.bornAt, version: VERSION, busy: b ? { p99: b.p99, max: b.max } : null, feeds, running, desk: this._desk?.status?.().pending ?? null };
+    return { boot: this.bornAt, version: VERSION, busy: b ? { p99: b.p99, max: b.max } : null, feeds, running, desk: this._desk?.status?.().pending ?? null, relay: this._h1?.relayWatch?.status?.() ?? null };
   }
 
   // One Paradex client per Engine instance, so its login token is reused (review D8).

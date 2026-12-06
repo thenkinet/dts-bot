@@ -60,6 +60,10 @@ function perpMessage(m, at, onEvent) {
   if (m.e === 'relayHello') {
     // PR #58: the relay says which slot and city it is (slot "auto" picks one in Tokyo).
     onEvent({ kind: 'perpRelay', symbol: '', slot: String(m.slot || '?'), where: String(m.where || '?'), at });
+  } else if (m.e === 'relayHealth') {
+    // PR #161: every 30 s, how busy the relay container is (watched by relay-watch.js, kept by the black box).
+    const n = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    onEvent({ kind: 'perpRelayHealth', symbol: '', slot: String(m.slot || '?'), vcpu: n(m.vcpu), cpuPct: n(m.cpuPct), loopLagMs: n(m.loopLagMs), ratePerS: n(m.ratePerS), ageMs: n(m.ageMs), at });
   } else if (m.e === 'bookTicker' && Number(m.b) > 0 && Number(m.a) > 0) {
     onEvent({ kind: 'perpBbo', symbol: sym, bid: Number(m.b), ask: Number(m.a), bidSize: Number(m.B), askSize: Number(m.A), exchTs: ts, at });
   } else if (m.e === 'aggTrade' && Number(m.p) > 0) {

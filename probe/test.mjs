@@ -143,7 +143,7 @@ forgetPick();
   const sb = new SmallBox({ container, storage: { setAlarm: async (t) => alarms.push(t) } }, {});
   const r1 = await sb.fetch(new Request('https://dts-probe/where?quick=1'));
   assert.match(await r1.text(), /port 8080 http:\/\/dts-probe\/where\?quick=1/);
-  assert.deepEqual(started, [{ image: 'img@sha', instance: SMALL_SIZE, enableInternet: true }]);
+  assert.deepEqual(started, [{ image: 'img@sha', instance: SMALL_SIZE, enableInternet: true, env: { RELAY_VCPU: '1' } }]);
   assert.deepEqual(SMALL_SIZE, { vcpu: 1, memoryMib: 256, diskMb: 2000 });
   assert.equal(alarms.length, 1, 'a check is planned once started');
   await sb.alarm(); assert.equal(destroyed, 0, 'just used: keeps running'); assert.equal(alarms.length, 2);

@@ -29,7 +29,7 @@ export const BB_QUIET_MS = 5_000;        // a feed connection open but silent th
 export const BB_COLS = ['t', 'level', 'kind', 'where', 'detail'];
 
 const LEVEL = { start: 'warning', drop: 'warning', retry: 'warning', reconnect: 'info', quiet: 'info', stall: 'warning', freeze: 'critical',
-  slow: 'warning', feed_alert: 'warning', no_answer: 'critical', answer_again: 'info', silent: 'critical', back: 'warning', error: 'error' };
+  slow: 'warning', feed_alert: 'warning', no_answer: 'critical', answer_again: 'info', silent: 'critical', back: 'warning', error: 'error', relay_busy: 'warning', relay_ok: 'info' };
 
 // Only these request settings are kept with a slow request (never a token or an id).
 const SAFE_PARAMS = ['range', 'tf', 'hours', 'book', 'kind', 'full', 'part', 'from', 'to'];
@@ -103,6 +103,11 @@ export function dur(ms) {
 }
 const feedName = (f) => String(f || 'feed').replace(/^binance /, 'Binance ').replace(/^paradex/, 'Paradex');
 
+// PR #161: the Binance perp relay's last health report, in a few words.
+export function relayLine(r) {
+  return `perp relay ${r.slot || '?'}: CPU ${r.busy ?? '?'}% busy (share ${r.vcpu ?? '?'} CPU), timer delay ${r.lagMs ?? '?'} ms, ${r.perS ?? '?'} Binance msgs/s`;
+}
+
 // The last state the engine sent before it went quiet, in one line.
 export function describeState(s) {
   if (!s) return 'no state received';
@@ -112,6 +117,7 @@ export function describeState(s) {
   if (feeds.length) parts.push(feeds.join(', '));
   const run = (s.running || []).map((r) => `${r.path} (running ${dur(r.ms)})`);
   parts.push(run.length ? `requests running: ${run.join(', ')}` : 'no request running');
+  if (s.relay) parts.push(relayLine(s.relay));
   return parts.join('; ');
 }
 
@@ -131,6 +137,8 @@ export function describeIncident(row) {
     case 'stall': return `Engine stuck ${dur(d.lateMs)}: a 50 ms timer ran that late, so market messages waited too.${more}`;
     case 'freeze': return `ENGINE FROZEN or paused ${dur(d.lateMs)} (from ${hms(d.from)}): its own timer did not run in all that time.`;
     case 'slow': return `Slow request ${d.path}: ${dur(d.ms)}${d.status ? `, answer ${d.status}` : ''}.${more}`;
+    case 'relay_busy': return `Binance perp relay ${d.slot} STRUGGLING: CPU ${d.busy ?? '?'}% busy, timer delay ${d.lagMs ?? '?'} ms, ${d.perS ?? '?'} msgs/s (two reports in a row).${more}`;
+    case 'relay_ok': return `Binance perp relay ${d.slot} fine again: CPU ${d.busy ?? '?'}% busy, timer delay ${d.lagMs ?? '?'} ms.${more}`;
     case 'feed_alert': return `Feed alert sent: ${String(d.text || '').replace(/\s+/g, ' ').slice(0, 160)}`;
     case 'no_answer': return `ENGINE NOT ANSWERING (seen by the 10-min check from the front door): ${d.error || ''}, for ${d.minutes ?? '?'} min so far.`;
     case 'answer_again': return `Engine answering again (the 10-min check), after about ${d.minutes ?? '?'} min.`;
@@ -155,11 +163,12 @@ export function describeIncidents(r, { hours = 24, show = 30 } = {}) {
     out.push(ago <= 75_000
       ? `Engine: alive, last heartbeat ${dur(ago)} ago, code ${L.version || '?'}, this copy up since ${dhm(L.boot)}.`
       : `Engine: SILENT, last heartbeat ${hms(L.beatAt)} (${dur(ago)} ago). Its last state: ${describeState(L.snap)}.`);
+    if (ago <= 75_000 && L.snap?.relay) out.push(`Binance ${relayLine(L.snap.relay)} (PR #161, every 30 s).`);
   }
   const n = (f) => rows.filter(f).reduce((a, x) => a + 1 + (x[4]?.more || 0), 0);
   out.push(`In this window: ${n((x) => isFreeze(x[2]))} freezes or silences, ${n((x) => x[2] === 'start')} starts`
     + ` (${n((x) => x[2] === 'start' && x[4]?.deploy)} deploys), ${n((x) => x[2] === 'drop')} feed drops, ${n((x) => x[2] === 'retry')} failed connects,`
-    + ` ${n((x) => x[2] === 'stall')} engine stalls, ${n((x) => x[2] === 'slow')} slow requests.`);
+    + ` ${n((x) => x[2] === 'stall')} engine stalls, ${n((x) => x[2] === 'slow')} slow requests, ${n((x) => x[2] === 'relay_busy')} relay struggles.`);
   if (!rows.length) { out.push('', 'Nothing recorded: no incident.'); return out.join('\n'); }
   const pick = rows.slice(-show).reverse();
   out.push('', `Newest first${rows.length > show ? ` (${show} of ${rows.length})` : ''}:`);
