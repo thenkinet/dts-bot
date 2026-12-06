@@ -2,8 +2,9 @@
 //
 // Thierry asked whether the cancel policy is profitable. For every paper order that is cancelled, we keep a
 // "ghost" of it for WINDOW_MS after its cancel lands (one rest period, 30 s): the order as if it had stayed.
-// The ghost fills by the same paper rules as a real order (paper-oms.js): a trade through its price (PR #92 rules,
-// RPI orders only on RPI trades and strictly through), or the Pro best price reaching it (book cross, never RPI).
+// The ghost fills by the same paper rules as a real order (paper-exchange.js, PR #165 full cross): a trade strictly
+// through its price (RPI orders only on RPI trades), or the Pro best price strictly through it, up to the size at that
+// price, once per crossing (book cross, never RPI).
 // Each ghost fill is then judged like a real fill (markout.js, PR #99): its 1 min markout = the gap between the
 // fill price and the fair price 1 min later (fair = our centre at that moment, moved with the Binance perp), and
 // its $ = that markout x size, minus the maker fee.
@@ -67,22 +68,22 @@ export class CancelCheck {
     const rpiTrade = tr.rpi === true || String(tr.kind ?? '').toUpperCase() === 'RPI';
     for (const g of this.ghosts) {
       if (t < g.from || (g.role === 'rpi' && !rpiTrade)) continue;
-      const strict = tr.strict || g.role === 'rpi';
-      const through = (side === 'SELL' && g.side === 'BUY' && (strict ? tr.px < g.price : tr.px <= g.price))
-        || (side === 'BUY' && g.side === 'SELL' && (strict ? tr.px > g.price : tr.px >= g.price));
+      const through = (side === 'SELL' && g.side === 'BUY' && tr.px < g.price) || (side === 'BUY' && g.side === 'SELL' && tr.px > g.price);
       if (through) this.fill(g, Math.min(g.remaining, tr.sz), t);
     }
   }
 
-  // The same Pro best bid / ask the paper book saw (book cross, PR #92).
-  onBook(t, bid, ask) {
+  // The same Pro best bid / ask (and sizes) the paper book saw (book cross, PR #165 full-cross rule).
+  onBook(t, bid, ask, bidSz = null, askSz = null) {
     if (!(bid > 0) || !(ask > 0) || ask < bid) return;
     this.prune(t);
     for (const g of this.ghosts) {
       if (g.role === 'rpi' || t < g.from) continue;
-      const crossed = g.side === 'BUY' ? ask <= g.price : bid >= g.price;
-      if (!crossed) { g.clear = true; continue; }
-      if (g.clear) this.fill(g, g.remaining, t);
+      const buy = g.side === 'BUY', avail = buy ? askSz : bidSz;
+      if (buy ? ask > g.price : bid < g.price) { g.clear = true; continue; }
+      if (!(buy ? ask < g.price : bid > g.price) || !g.clear || !(avail > 0)) continue;
+      g.clear = false;
+      this.fill(g, Math.min(g.remaining, avail), t);
     }
   }
 

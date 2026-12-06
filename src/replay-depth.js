@@ -41,7 +41,7 @@ export function depthToEvents(minute, book) {
 }
 
 // Turns the 100 ms rows' Paradex events and the recorded book changes into the Paradex events every replay reads:
-// { at, kind: 'paradex', level, bid, ask, bid2, ask2, vamp, retailVamp, rb, ra, src: 'depth' | 'row' }.
+// { at, kind: 'paradex', level, bid, ask, bidSz, askSz, bid2, ask2, vamp, retailVamp, rb, ra, src: 'depth' | 'row' }.
 export class BookMerge {
   constructor({ depthUsd = DEPTH_USD } = {}) {
     this.depthUsd = depthUsd;
@@ -51,7 +51,7 @@ export class BookMerge {
   // A recorded book change.
   onBook(e) {
     const vp = vampOf(e.bids, e.asks, this.depthUsd);
-    const b = { at: e.at, bids: e.bids, asks: e.asks, bid: e.bids[0]?.[0] ?? null, ask: e.asks[0]?.[0] ?? null, vamp: vp?.filled ? vp.fair : null };
+    const b = { at: e.at, bids: e.bids, asks: e.asks, bid: e.bids[0]?.[0] ?? null, ask: e.asks[0]?.[0] ?? null, bidSz: e.bids[0]?.[1] ?? null, askSz: e.asks[0]?.[1] ?? null, vamp: vp?.filled ? vp.fair : null };
     if (e.book === 'retail') this.retail = b; else this.api = b;
     this.stats.bookEvents++;
     return this.row ? this.build(e.at) : null;   // nothing before the first row (its fair price and retail fallback)
@@ -65,7 +65,7 @@ export class BookMerge {
     const rb = ret ? ret.bid : r.rb, ra = ret ? ret.ask : r.ra;
     const vamp = api?.vamp ?? r.vamp, retailVamp = ret?.vamp ?? r.retailVamp;
     this.stats[api ? 'fromDepth' : 'fromRows']++;
-    return { at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : vamp, bid: api ? api.bid : r.bid, ask: api ? api.ask : r.ask,
+    return { at: t, kind: 'paradex', level: rb && ra ? (rb + ra) / 2 : vamp, bid: api ? api.bid : r.bid, ask: api ? api.ask : r.ask, bidSz: api ? api.bidSz : r.bidSz ?? null, askSz: api ? api.askSz : r.askSz ?? null,
       bid2: api?.bids[1]?.[0] ?? null, ask2: api?.asks[1]?.[0] ?? null, vamp, retailVamp, rb, ra, src: api ? 'depth' : 'row' };
   }
 }

@@ -71,8 +71,9 @@ export class Maker {
     this.oms.sweep?.(t);
     const m = this.market.snapshot(t);
     this.oms.onTakes?.(t, m.apiBid, m.apiAsk);   // a CRO flatten's closing order that has reached Paradex (none otherwise)
-    // PR #92: a resting paper order that Paradex's best opposite price has reached fills (book cross).
-    if (this.cfg.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk);
+    // PR #92 / #165: a resting paper order that Paradex's best opposite price has gone strictly through fills (book
+    // cross), up to the size at that price.
+    if (this.cfg.bookCross && this.oms.onBook) this.oms.onBook(t, m.apiBid, m.apiAsk, m.apiBidSz, m.apiAskSz);
     // Paradex's own level against Binance: the Retail mid when fresh (tight book), else the API VAMP.
     const level = m.retailMid > 0 ? m.retailMid : m.apiVamp;
     if (m.reference?.price > 0 && level > 0) this.premium.update(t, level, m.reference.price);
@@ -477,11 +478,12 @@ export function marketFromFeed(obs) {
       // One sort per side gives the best price and the 2nd level (ref-skew quoter, slot qmm): no extra work per tick.
       const lbs = f.lob.receivedAt != null ? f.lob.levels('BUY') : null, las = lbs ? f.lob.levels('SELL') : null;
       const bid = bbo?.bid ?? lbs?.[0]?.[0], ask = bbo?.ask ?? las?.[0]?.[0];
+      const bidSz = bbo ? bbo.bidSize : lbs?.[0]?.[1], askSz = bbo ? bbo.askSize : las?.[0]?.[1];   // PR #165: size at the best price
       const rb = fresh(f.lobRetail.receivedAt, 5000) ? f.lobRetail.best() : null;
       const rv = rb ? f.lobRetail.vamp({ depthUsd: f.depthUsd }) : null;
       // PR #129: the snapshot is built by market-view.js, the same builder /replay uses.
       return marketSnapshot({
-        reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null,
+        reference: f.reference(t), apiVamp: f.fair()?.fair ?? null, apiBid: bid ?? null, apiAsk: ask ?? null, apiBidSz: bidSz ?? null, apiAskSz: askSz ?? null,
         apiBid2: lbs?.[1]?.[0] ?? null, apiAsk2: las?.[1]?.[0] ?? null,
         retailBid: rb?.bid, retailAsk: rb?.ask, retailVamp: rv?.fair ?? null,   // PR #94: where RPI orders rest
       });
@@ -601,6 +603,6 @@ export function describeMaker(st) {
   }
   lines.push(`  position ${n(st.position, 5)} BTC (max ${n(s.maxAbsPos, 5)}), PnL ${n(st.pnl, 2)} USD after ${n(st.fees, 3)} fees, worst drawdown ${n(s.maxDrawdown, 2)} USD`);
   if (st.cfg?.martiLevels) lines.push(`  martingale (max ${st.cfg.martiLevels} level${st.cfg.martiLevels > 1 ? 's' : ''}): placed ${s.martiPlaced} (${s.martiByTime || 0} on the timer), filled ${s.martiFilled}, skipped at MAX_POSITION ${s.martiNoRoom}${st.cfg.lastResortMs > 0 ? `; last resort (${Math.round(st.cfg.lastResortMs / 60_000)} min after the martingale, then ${st.cfg.lastResortBpsPerMin} bp/min): started ${s.lastResorts || 0}, closed ${s.lastResortCloses || 0}, largest loss accepted ${s.lastResortMaxBps || 0} bp` : ''}`);
-  lines.push('', 'Paper fills assume any trade through our price would have hit us: a rough guide, not a forecast.');
+  lines.push('', 'Paper fills (PR #165 full-cross rule) count only a trade or a best price strictly through our price, never one at it: a rough guide, not a forecast.');
   return lines.join('\n');
 }

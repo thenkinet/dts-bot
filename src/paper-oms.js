@@ -7,7 +7,7 @@
 //
 // PR #134 (build step 2, quantpylib gap 3): this file now only KEEPS our orders, position, cash, fees and records.
 // WHEN the market would have filled an order is decided by the paper exchange (paper-exchange.js: delays, trade
-// through, book cross, RPI rules), passed in as `exchange`. Same rules as before, so the same fills.
+// through, book cross, RPI rules), passed in as `exchange`. PR #165: the full-cross rule lives there.
 
 import { PaperExchange } from './paper-exchange.js';
 import { PRO_FEES } from './order-budget.js';
@@ -117,10 +117,11 @@ export class PaperOms {
   }
 
   // PR #92: Paradex's best bid / ask at time t; the paper exchange says which orders the opposite best price reached.
-  onBook(t, bid, ask) {
+  // PR #165: + the size at the best bid / ask (the most a book cross can fill).
+  onBook(t, bid, ask, bidSz = null, askSz = null) {
     if (!(bid > 0) || !(ask > 0) || ask < bid) return [];
     this.sweep(t);
-    const out = this.exchange.matchBook(this.orders.values(), t, bid, ask).map(({ o, q }) => {
+    const out = this.exchange.matchBook(this.orders.values(), t, bid, ask, bidSz, askSz).map(({ o, q }) => {
       this.counts.crossFills = (this.counts.crossFills || 0) + 1;
       return this.fill(o, q, t, 'book');
     });

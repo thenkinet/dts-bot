@@ -1,8 +1,11 @@
 // paper-exchange.test.mjs: PR #134 (build step 2 of the portfolio design): the paper exchange (fill rules) apart from the
-// paper order book (paper-oms.js). Same rules as before; a different exchange can be plugged in without touching the book.
+// paper order book (paper-oms.js); a different exchange can be plugged in without touching the book.
+// PR #165: the full-cross rule (strictly through our price; book-cross size capped by the size at the crossing price).
 import assert from 'node:assert/strict';
 import { PaperExchange } from '../src/paper-exchange.js';
 import { PaperOms } from '../src/paper-oms.js';
+import { rowsToEvents, ReplayMarket } from '../src/replay-quotes.js';
+import { BookMerge } from '../src/replay-depth.js';
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -25,13 +28,25 @@ t('trade through: best price first, up to the trade size, at our price', () => {
   assert.equal(oms.position, 1.5);
 });
 
-t('book cross: only after the order was seen uncrossed; full size; counted', () => {
+t('PR #165 trade: a trade AT our price fills nothing; one tick through fills', () => {
   const oms = new PaperOms();
   oms.place({ side: 'BUY', price: 100, size: 1 }, 0);
-  assert.equal(oms.onBook(10, 98, 99).length, 0);    // not live yet
-  assert.equal(oms.onBook(20, 99, 101).length, 0);   // seen uncrossed
-  const f = oms.onBook(30, 98, 100);
-  assert.equal(f.length, 1); assert.equal(f[0].how, 'book'); assert.equal(oms.counts.crossFills, 1);
+  oms.place({ side: 'SELL', price: 102, size: 1 }, 0);
+  assert.equal(oms.onTrade({ at: 100, px: 100, sz: 5, side: 'SELL' }).length, 0);
+  assert.equal(oms.onTrade({ at: 100, px: 102, sz: 5, side: 'BUY' }).length, 0);
+  assert.equal(oms.onTrade({ at: 100, px: 99.9, sz: 5, side: 'SELL' }).length, 1);
+  assert.equal(oms.onTrade({ at: 100, px: 102.1, sz: 5, side: 'BUY' }).length, 1);
+});
+
+t('book cross (PR #165): only after the order was seen on its side; strictly through; size at that price; counted', () => {
+  const oms = new PaperOms();
+  oms.place({ side: 'BUY', price: 100, size: 1 }, 0);
+  assert.equal(oms.onBook(10, 98, 99, 5, 5).length, 0);    // not live yet
+  assert.equal(oms.onBook(20, 99, 101, 5, 5).length, 0);   // seen on its side
+  assert.equal(oms.onBook(30, 98, 100, 5, 5).length, 0);   // touching: no fill
+  const f = oms.onBook(40, 98, 99.9, 5, 0.25);
+  assert.equal(f.length, 1); assert.equal(f[0].how, 'book'); assert.equal(f[0].size, 0.25); assert.equal(oms.counts.crossFills, 1);
+  assert.equal(oms.resting()[0].remaining, 0.75, 'the rest keeps resting');
 });
 
 t('RPI orders: only RPI trades, strictly through the price, never a book cross', () => {
@@ -50,6 +65,18 @@ t('another exchange plugs in without touching the book (e.g. a queue rule that f
   oms.onTrade({ at: 1, px: 101, sz: 1, side: 'BUY' });
   assert.equal(oms.position, -0.5);
   assert.equal(oms.resting()[0].remaining, 0.5);
+});
+
+t('PR #165 replay: recorded rows and book changes carry the size at the best prices into the market view', () => {
+  const ev = rowsToEvents({ cols: ['t', 'bid', 'ask', 'bidSize', 'askSize', 'fair'], rows: [[1000, 99.9, 100.1, 0.4, 0.2, 100]] });
+  const px = ev.find((e) => e.kind === 'paradex');
+  assert.equal(px.bidSz, 0.4); assert.equal(px.askSz, 0.2);
+  const mkt = new ReplayMarket(); mkt.onParadex(px);
+  const m = mkt.snapshot(1000);
+  assert.equal(m.apiBidSz, 0.4); assert.equal(m.apiAskSz, 0.2);
+  const merge = new BookMerge(); merge.onRow(px);
+  const b = merge.onBook({ at: 1010, book: 'api', bids: [[99.95, 0.7]], asks: [[100.05, 0.9]] });
+  assert.equal(b.bidSz, 0.7); assert.equal(b.askSz, 0.9);
 });
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

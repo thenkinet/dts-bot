@@ -45,12 +45,13 @@ const pos = (x) => (x > 0 ? x : null);
 // The snapshot the maker reads every tick (maker.js tick()). Missing values are null.
 //   reference  the Binance reference (pickReference)
 //   apiBid, apiAsk, apiVamp       Paradex API (Pro) book: best prices and the VAMP fair price
+//   apiBidSz, apiAskSz            the size (BTC) at those best prices: the most a paper book cross fills (PR #165)
 //   apiBid2, apiAsk2              its 2nd-level prices (live only; recorded rows hold only the best prices)
 //   retailBid, retailAsk, retailVamp  Paradex Retail book (where RPI orders rest)
-export function marketSnapshot({ reference = null, apiBid = null, apiAsk = null, apiBid2 = null, apiAsk2 = null, apiVamp = null, retailBid = null, retailAsk = null, retailVamp = null } = {}) {
+export function marketSnapshot({ reference = null, apiBid = null, apiAsk = null, apiBidSz = null, apiAskSz = null, apiBid2 = null, apiAsk2 = null, apiVamp = null, retailBid = null, retailAsk = null, retailVamp = null } = {}) {
   const bid = pos(apiBid), ask = pos(apiAsk), rb = pos(retailBid), ra = pos(retailAsk);
   return {
-    reference, apiVamp: pos(apiVamp), apiBid: bid, apiAsk: ask, apiBid2: pos(apiBid2), apiAsk2: pos(apiAsk2),
+    reference, apiVamp: pos(apiVamp), apiBid: bid, apiAsk: ask, apiBidSz: bid ? pos(apiBidSz) : null, apiAskSz: ask ? pos(apiAskSz) : null, apiBid2: pos(apiBid2), apiAsk2: pos(apiAsk2),
     apiSpreadBps: bid && ask ? ((ask - bid) / ((ask + bid) / 2)) * 10_000 : null,
     retailBid: rb, retailAsk: ra,
     retailMid: rb && ra ? (rb + ra) / 2 : null, retailVamp: pos(retailVamp),

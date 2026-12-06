@@ -187,14 +187,15 @@ await t('RPI maker: quotes sit against the Retail book; only trades marked RPI f
   pro.feed([big]); rpi.feed([big]);
   assert.equal(pro.result().st.counts.fills, 1);
   assert.equal(rpi.result().st.counts.fills, 0, 'non-RPI trades never reach RPI orders');
-  // A Retail taker on RPI liquidity, exactly at our bid: fills the optimistic RPI row, not the strict one.
+  // A Retail taker on RPI liquidity, exactly at our bid: PR #165, no row fills at our price any more (full-cross rule).
   const atBid = { at: at + 2, kind: 'trade', px: b.price, sz: 0.0001, side: 'SELL', rpi: true };
   rpi.feed([atBid]); strict.feed([atBid]);
-  assert.equal(rpi.result().st.counts.fills, 1);
+  assert.equal(rpi.result().st.counts.fills, 0, 'PR #165: a trade at our price fills nothing');
   assert.equal(strict.result().st.counts.fills, 0, 'strict: RPI orders are last in line at their price');
-  strict.feed([{ ...atBid, at: at + 3, px: b.price - 0.1 }]);
+  rpi.feed([{ ...atBid, at: at + 3, px: b.price - 0.1 }]); strict.feed([{ ...atBid, at: at + 3, px: b.price - 0.1 }]);
+  assert.equal(rpi.result().st.counts.fills, 1, 'a trade through our price fills');
   assert.equal(strict.result().st.counts.fills, 1, 'strict: a trade through our price fills');
-  assert.equal(rpi.result().rpiTrades, 1);
+  assert.equal(rpi.result().rpiTrades, 2);
 });
 
 await t('RPI maker: no Retail book, no quotes; trades saved before PR #69 never fill it and /flow says so', async () => {
