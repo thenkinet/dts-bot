@@ -56,8 +56,6 @@ ARCHIVE_ACCOUNT_HISTORY = "on"   # PR #122: Paradex's own history of our real ac
 PARADEX_RETAIL_BOOK_FEED = "interactive@15@100ms"   # the Retail book (the app's, with RPI orders), on its own connection; "off" = not read
 PERP_RELAY_SLOT = "small-0"       # Binance perp through the dts-probe container (PR #52). PR #160 (cost): "small-0" = the small container
 PLACE_WATCH = "on"               # PR #176: checks the engine, pause flag and perp relay run in Tokyo (NRT) + venue round trips (/feed "Where things run"); WARNING if not. "off" = no checks
-CF_ACCOUNT_ID = "f0f93887ea8fee7008c7ebafef08aa8f"          # PR #184: for the freeze CPU profile (cpu-capture.js), so a key scoped to one Worker needs no account look-up
-CF_ENGINE_NAMESPACE = "67813b4daff840aea38cde75f29125ae"    # PR #184: the Engine class's Durable Object namespace (read 7 Dec via the Cloudflare API)
 PLACE_REROLL = "on"              # PR #176: a relay not in Tokyo is restarted to try another place (10 min apart, 3 per 6 h; dts-probe caps 6 a day, never while in Tokyo). "off" = warn only
                                  # (256 MB, 1 CPU, PR #159/#160), seen in Tokyo (colo=NRT, 5 ms to Binance) on 6 Dec. Back to "auto" (PR #58: dts-probe
                                  # picks a big relay slot, Tokyo first) if small-0 misbehaves; or a slot name (relay-0..4, see dts-probe /slots); "off" = not read.
