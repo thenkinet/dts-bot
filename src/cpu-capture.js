@@ -14,7 +14,8 @@
 // (blackbox/profiles/), where Claude reads it with Thierry's Cloudflare connector.
 //
 // OFF unless the OPTIONAL secret CF_PROFILE_TOKEN exists: a Cloudflare API token with ONLY "Workers Scripts: Read"
-// (it can read, never change, deploy or trade). Nothing else to set: the account and the Engine class's Durable Object
+// (it can read, never change, deploy or trade). PR #184: or a key scoped to dts-bot only, role "Content Read-only"
+// (Cloudflare's documented role for profiles); CF_ACCOUNT_ID and CF_ENGINE_NAMESPACE are then in wrangler.toml. Nothing else to set: the account and the Engine class's Durable Object
 // namespace are looked up with the same token (or taken from CF_ACCOUNT_ID / CF_ENGINE_NAMESPACE if set). Off the
 // trading path: it runs in the CRO object, in the background, and any failure is only written to the black box.
 export const PROFILE_API = 'https://api.cloudflare.com/client/v4';
