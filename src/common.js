@@ -32,7 +32,25 @@ export const MAX_ALERT_AGE_MS = 30_000;
 // lands each new object in one of a few data centres, so /placeprobe tries slots and we adopt the best.
 export const slot = (v) => (v && /^[0-9]{1,2}$/.test(String(v)) ? `~${v}` : '');
 export const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.ENGINE_SLOT)}`;
-export const engineId = (env) => env.ENGINE.idFromName(engineName(env));
+// PR #176 (standby engine): which engine slot leads is kept by the pause flag (Control), so a standby copy in
+// another slot can take over when the engine goes silent (cro-do.js), and only ONE engine may ever trade: an
+// engine that is not the leader stands down (engine.js) and its order guard refuses. Here, the leader seen last by
+// this isolate (null = never read = env.ENGINE_SLOT, the home slot). refreshLeader() reads it at most every 30 s.
+export const LEADER_TTL_MS = 30_000;
+const LEADER = { slot: null, at: 0 };
+export const leaderSlot = (env) => (LEADER.slot != null ? LEADER.slot : env.ENGINE_SLOT);
+export const setLeaderCache = (slotValue, at = Date.now()) => { LEADER.slot = slotValue == null ? null : String(slotValue); LEADER.at = at; };
+export async function refreshLeader(env, { force = false, now = Date.now() } = {}) {
+  if (!env.CONTROL || (!force && LEADER.at && now - LEADER.at < LEADER_TTL_MS)) return leaderSlot(env);
+  try {
+    const c = await timed(control(env).fetch('https://control/leader').then((r) => r.json()), 5_000, 'pause flag');
+    setLeaderCache(c?.leader ?? null, now);
+  } catch { /* keep the last known leader; an unreadable flag never moves the engine */ }
+  return leaderSlot(env);
+}
+// The name of the leading engine (the one commands, the dashboard and the watchdog talk to).
+export const leaderName = (env) => engineName({ ...env, ENGINE_SLOT: leaderSlot(env) });
+export const engineId = (env) => env.ENGINE.idFromName(leaderName(env));
 // PR #137: a promise with a time limit. A call to a stuck object would otherwise wait forever (no error, no answer).
 export function timed(p, ms, what) {
   let id;
@@ -56,7 +74,7 @@ export async function placeProbe(storage, env) {
   return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null };
 }
 export const PROBE_HINTS = ['apac-ne', 'apac'];
-export const PROBE_SLOTS = [1, 2, 3, 4];
+export const PROBE_SLOTS = [1, 2, 3, 4, 5, 6];   // PR #176: 5 and 6 too, to find a Tokyo slot for the standby engine
 // Asks probe objects of both kinds (engine, pause flag), for each hint and slot, where they landed.
 // The names are the ones the bot would use with ENGINE_REGION = hint and ENGINE_SLOT / CONTROL_SLOT = slot.
 export async function placeProbeAll(env) {

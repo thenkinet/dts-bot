@@ -26,6 +26,20 @@ export class Control extends DurableObject {
       await this.ctx.storage.put('lastHaltAt', Date.now());
     }
     if (url.pathname === '/resume') await this.ctx.storage.delete('halted');
-    return Response.json({ halted: (await this.ctx.storage.get('halted')) || null, lastHaltAt: (await this.ctx.storage.get('lastHaltAt')) || 0 });
+    // PR #176: which engine slot leads (null = the home slot, ENGINE_SLOT). A change of leader always pauses the
+    // bot too, so a standby never starts trading by itself: Thierry checks and sends /resume.
+    if (url.pathname === '/leader' && url.searchParams.has('to')) {
+      const to = url.searchParams.get('to');
+      if (!/^(home|[0-9]{1,2})$/.test(to)) return Response.json({ error: 'to = home or a slot number' }, { status: 400 });
+      const prev = (await this.ctx.storage.get('leader')) || null;
+      const next = to === 'home' ? null : to;
+      const epoch = ((await this.ctx.storage.get('leaderEpoch')) || 0) + 1;
+      await this.ctx.storage.put({ leaderEpoch: epoch, leaderSince: Date.now(), leaderBy: url.searchParams.get('by') || 'telegram', lastHaltAt: Date.now() });
+      if (next == null) await this.ctx.storage.delete('leader'); else await this.ctx.storage.put('leader', next);
+      if (!(await this.ctx.storage.get('halted'))) await this.ctx.storage.put('halted', { at: Date.now(), by: `leader change ${prev ?? 'home'} -> ${next ?? 'home'}` });
+    }
+    const s = this.ctx.storage;
+    return Response.json({ halted: (await s.get('halted')) || null, lastHaltAt: (await s.get('lastHaltAt')) || 0,
+      leader: (await s.get('leader')) ?? null, leaderEpoch: (await s.get('leaderEpoch')) || 0, leaderSince: (await s.get('leaderSince')) || null, leaderBy: (await s.get('leaderBy')) || null });
   }
 }
