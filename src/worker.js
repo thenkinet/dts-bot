@@ -41,6 +41,7 @@ import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
+import { refreshLeader } from './common.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, blackbox, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
@@ -69,6 +70,9 @@ export default {
 
   async handle(request, env, ctx) {
     const url = new URL(request.url);
+    // PR #177: which engine slot leads (read from the pause flag at most every 30 s per isolate), so commands, the
+    // dashboard and the watchdog reach the standby engine after a takeover. Not on the trading path.
+    if (url.pathname !== '/health') await refreshLeader(env);
 
     if (url.pathname === '/health') {
       const secrets = Object.fromEntries([...SECRET_NAMES, ...OPTIONAL_SECRETS].map((n) => [n, looksSet(env[n])]));
@@ -353,6 +357,7 @@ export default {
   // still keeps go to the private R2 bucket, oldest first. The engine only answers short read calls; the compressing
   // and uploading happen here, off the trading thread.
   async scheduled(event, env, ctx) {
+    await refreshLeader(env, { force: true });   // PR #177: the watchdog pings the engine that leads
     // PR #137: first, is the engine answering? (a stuck engine is told to the phone, not found by chance)
     if (env.ARCHIVE) {
       await engineWatch({

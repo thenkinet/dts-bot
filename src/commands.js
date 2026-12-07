@@ -16,7 +16,7 @@ import { SOURCES } from './archive/sources.js';
 import { describeIncidents } from './blackbox.js';
 import { croStub, describeCro } from './cro-do.js';
 import { ProprClient, proprLook, describePropr } from './propr-client.js';
-import { blackbox, controlCall, engine, list, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
+import { blackbox, controlCall, engine, list, setLeaderCache, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
 import { telegram } from './telegram.js';
@@ -28,7 +28,7 @@ export async function runCommand(env, line, out) {
   const cmd = line.trim().split(/\s+/)[0].replace(/@\w+$/, '');
   // PR #122: every command run is a line of the technical log (risk actions as warnings).
   console.log(JSON.stringify({ event: 'command', cmd, args: line.trim().split(/\s+/).slice(1, 4).join(' ').slice(0, 40), via: out.to === 'app' ? 'app' : 'telegram',
-    ...(['/killall', '/flatten', '/resume', '/latencytest', '/check'].includes(cmd) ? { level: 'warning' } : {}) }));
+    ...(['/killall', '/flatten', '/resume', '/latencytest', '/check'].includes(cmd) || (cmd === '/leader' && line.trim().split(/\s+/).length > 1) ? { level: 'warning' } : {}) }));
   if (cmd === '/logs') {
     // PR #122, read-only: the technical log: counts, the latest warnings and errors. "/logs 6" = last 6 hours.
     const h = Math.min(24, Math.max(1, Number(line.trim().split(/\s+/)[1]) || 1));
@@ -45,6 +45,18 @@ export async function runCommand(env, line, out) {
       let r = null, err = null;
       try { r = await timed(bb.readIncidents({ since: Date.now() - hours * 3_600_000 }), 10_000, 'black box'); } catch (e) { err = String(e?.message || e).slice(0, 200); }
       await out.pre(err ? `Black box: could not read it (${err}). dts-desk may be deploying: try again in a minute.` : describeIncidents(r, { hours }));
+    }
+  }
+  if (cmd === '/leader') {
+    // PR #177: which engine slot leads (home = ENGINE_SLOT, standby = ENGINE_STANDBY_SLOT). "/leader" reads;
+    // "/leader home" or "/leader <slot>" hands the lead over, which also PAUSES the bot (then /resume).
+    const to = (line.trim().split(/\s+/)[1] || '').toLowerCase();
+    if (to && !/^(home|[0-9]{1,2})$/.test(to)) await out.text('Use /leader, /leader home or /leader <slot number>.');
+    else if (to && to !== 'home' && to !== String(env.ENGINE_STANDBY_SLOT) && to !== String(env.ENGINE_SLOT)) await out.text(`Slot ${to} is neither the home slot (${env.ENGINE_SLOT}) nor the standby slot (${env.ENGINE_STANDBY_SLOT || 'not set'}).`);
+    else {
+      const c = await controlCall(env, to ? `/leader?to=${to === String(env.ENGINE_SLOT) ? 'home' : to}&by=${out.to === 'app' ? 'app' : 'telegram'}` : '/leader');
+      setLeaderCache(c.leader ?? null);
+      await out.text(describeLeader(env, c) + (to ? ' The bot is PAUSED: check /feed and /status, then /resume.' : ''));
     }
   }
   if (cmd === '/cro') {
@@ -267,6 +279,7 @@ export const COMMANDS = [
   { command: 'archive', description: 'Long-term archive (R2): hours saved, still to save, gaps' },
   { command: 'depthsize', description: 'Depth size test: how big saving every order book change would be' },
   { command: 'logs', description: 'Technical log: errors, warnings, most frequent events, e.g. /logs 6' },
+  { command: 'leader', description: 'Which engine slot leads (home or standby); /leader home|<slot> hands over and pauses' },
   { command: 'incidents', description: 'Black box: freezes, feed drops, restarts, slow requests (24 h; /incidents 7d)' },
 ];
 export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setMyCommands`, {
@@ -322,4 +335,11 @@ export async function flatten(env) {
     .filter((p) => Number(p.size ?? 0) !== 0 && (!p.status || p.status === 'OPEN'))
     .map((p) => `${p.market} ${p.side || ''} ${p.size}`);
   return { orders: sent, positionsLeft: left };
+}
+
+// PR #177: the /leader answer in one line.
+export function describeLeader(env, c) {
+  const lead = c?.leader ?? env.ENGINE_SLOT;
+  const since = c?.leaderSince ? `, since ${new Date(c.leaderSince + 3_600_000).toISOString().slice(5, 16).replace('T', ' ')} UTC+1 (by ${c.leaderBy || '?'})` : '';
+  return `Leading engine: slot ${lead} (${c?.leader == null ? 'home' : 'STANDBY'})${since}. Home slot ${env.ENGINE_SLOT}, standby slot ${env.ENGINE_STANDBY_SLOT || 'not set: no automatic takeover'}.`;
 }

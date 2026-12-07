@@ -13,12 +13,16 @@
 //     anywhere) and it says so once (CRITICAL since PR #173), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
-import { slot, controlCall, blackbox, paradex } from './common.js';
+import { slot, controlCall, blackbox, paradex, engineName, timed } from './common.js';
 import { guardianCancel, guardianText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
 import { alert } from './telegram.js';
 import { cfStatus } from './cf-health.js';
 
 const EVENTS_KEEP = 200;
+// PR #177: after this long without a report, the standby engine slot (ENGINE_STANDBY_SLOT) takes over, at most once
+// per FAILOVER_GAP_MS (no ping-pong if both are down).
+export const FAILOVER_MS = 180_000;
+export const FAILOVER_GAP_MS = 30 * 60_000;
 const ALARM_MS = GUARD_CHECK_MS;   // PR #175: every 20 s (was 60 s), so the guardian acts ~60-80 s after the engine's last report
 
 export const croName = (env) => `cro${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
@@ -91,6 +95,11 @@ export class Cro extends DurableObject {
       await st.put('guardedAt', now);
       try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
     }
+    // PR #177: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
+    if (last && now - last > FAILOVER_MS && this.env.ENGINE_STANDBY_SLOT && now - ((await st.get('lastFailoverAt')) || 0) > FAILOVER_GAP_MS) {
+      await st.put('lastFailoverAt', now);
+      try { await this.failover(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.failover_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
+    }
     if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
       await st.put('silentSince', now);
       // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
@@ -116,6 +125,28 @@ export class Cro extends DurableObject {
     if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
     await this.say({ level: 'critical', text: guardianText(r, silentMs) });
     return r;
+  }
+
+  // PR #177: hand the lead to the other slot (home <-> standby), which also pauses the bot, then wake the new engine.
+  async failover(silentMs) {
+    const env = this.env;
+    const flag = await controlCall(env, '');
+    const fromSlot = flag?.leader ?? env.ENGINE_SLOT;
+    const toHome = String(fromSlot) === String(env.ENGINE_STANDBY_SLOT);
+    const toSlot = toHome ? env.ENGINE_SLOT : env.ENGINE_STANDBY_SLOT;
+    const after = await controlCall(env, `/leader?to=${toHome ? 'home' : encodeURIComponent(toSlot)}&by=cro`);
+    let woke = 'yes';
+    try {
+      const stub = env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: toSlot })), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+      const r = await timed(stub.fetch('https://engine/state'), 15_000, 'new engine');
+      if (!r.ok) woke = `HTTP ${r.status}`;
+    } catch (e) { woke = String(e?.message || e).slice(0, 80); }
+    const bb = blackbox(env);
+    if (bb) await bb.incidents([[Date.now(), 'critical', 'failover', 'cro', { from: fromSlot, to: toSlot, silentMs, woke, halted: Boolean(after?.halted) }]]).catch(() => {});
+    await this.say({ level: 'critical', text: `FAILOVER: the engine (slot ${fromSlot}) has been silent ${Math.round(silentMs / 60_000)} min, so the standby engine (slot ${toSlot}) now leads. `
+      + `New engine started: ${woke}. The bot is PAUSED (${after?.halted ? 'confirmed' : 'NOT confirmed'}); the old engine stands down if it wakes. `
+      + 'Check /feed and /status, then /resume. /leader shows or changes which slot leads.' });
+    return { from: fromSlot, to: toSlot, woke };
   }
 
   // Read-only: every scope's bookkeeping and level, the last level changes, when the engine last reported.

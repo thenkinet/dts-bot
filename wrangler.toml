@@ -10,6 +10,7 @@ MARKET = "BTC-USD-PERP"
 PARADEX_INTERACTIVE = "false"    # Pro (normal API) orders: no 300 ms speed bump, 800 orders/s; Pro fees (maker 0.5 bp, taker 4.5 bp). "true" = Retail: zero fees, RPI, 300 ms bump, 1,000 orders/day
 ENGINE_REGION = "apac-ne"        # engine AND pause flag in Northeast Asia, near Paradex (AWS Tokyo). Change only when flat; a new pause flag starts paused.
 ENGINE_SLOT = "3"                # /placeprobe 2026-11-29: this engine object sits in Tokyo (NRT), 7 ms to Paradex. Change only when flat.
+ENGINE_STANDBY_SLOT = ""       # PR #177: the standby engine slot that takes over after 3 min of silence (cro-do.js failover). Empty = off. Pick a slot that /placeprobe shows in Tokyo (NRT), not 3.
 CONTROL_SLOT = "4"               # /placeprobe 2026-11-29: this pause-flag object sits in Tokyo (NRT). A new one starts paused.
 
 # Telegram: TELEGRAM_CHAT_ID and TELEGRAM_USER_IDS (comma-separated) are set as Cloudflare
