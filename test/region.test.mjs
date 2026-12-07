@@ -133,8 +133,10 @@ await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 an
     assert.equal(probes.length, 24);
     assert.ok(probes.some(([k, id, h]) => k === 'engine' && id === 'BTC-USD-PERP@apac-ne~3' && h === 'apac-ne'));
     assert.ok(probes.some(([k, id, h]) => k === 'control' && id === 'account@apac~1' && h === 'apac'));
-    const text = sent.find((x) => /Where would a new engine land/.test(x));
-    assert.match(text, /Best engine: apac-ne slot 3, NRT \(JP\), 3 ms\. Pause flag in the same place: apac-ne slot 3\./);
+    // PR #180: the slot search text (best slot per venue; here only Paradex answered)
+    const text = sent.find((x) => /Slot search: where would an engine be fastest/.test(x));
+    assert.match(text, /Best slot per venue:\n  Paradex         apac-ne ~3 \(NRT \(JP\)\), 3 ms/);
+    assert.match(text, /Pause flags: [^\n]*apac-ne ~3 NRT \(JP\)/);
   } finally { globalThis.fetch = realFetch; }
 });
 

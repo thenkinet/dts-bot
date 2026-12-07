@@ -13,8 +13,9 @@ export const READ_ONLY = new Set(['/logs', '/incidents', '/leader', '/cro', '/pr
 // What the cron refreshes: every run (10 min), on the first run of each hour, once a day (first run after 00:00 UTC).
 // /binance and /egress listen for seconds on purpose: only when someone asks.
 export const CRON_EVERY = ['/status', '/feed', '/cro', '/leader', '/incidents 6', '/version'];
-export const CRON_HOURLY = ['/archive', '/spread', '/latency', '/quotes', '/strategies', '/oi', '/logs 1', '/propr'];
-export const CRON_DAILY = ['/placeprobe', '/depthsize'];
+// PR #180: /placeprobe (the slot search) hourly, so a day holds 24 runs per slot and per venue.
+export const CRON_HOURLY = ['/archive', '/spread', '/latency', '/quotes', '/strategies', '/oi', '/logs 1', '/propr', '/placeprobe'];
+export const CRON_DAILY = ['/depthsize'];
 export const LOOKUP_WAIT_MS = 20_000;
 
 // Is this line a read-only look-up we save? (/leader only without a slot: with one it hands the lead over.)

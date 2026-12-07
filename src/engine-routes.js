@@ -32,7 +32,8 @@ import { LOGS, LOG_PREFIX, describeLogs } from './logbook.js';
 // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
 // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
 export async function routePlaceprobe(eng, url, request) {
-  return Response.json(await placeProbe(eng.ctx.storage, eng.env));
+  // PR #180: engine probes measure every venue (slot search); ?quick=1 = where only.
+  return Response.json(await placeProbe(eng.ctx.storage, eng.env, { venues: true, quick: url.searchParams.get('quick') === '1' }));
 }
 
 // /egress (read-only): which country we are seen from, by the normal path and the Gateway path
