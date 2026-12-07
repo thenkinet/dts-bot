@@ -37,6 +37,8 @@ import { viewFor } from './venue-view.js';
 import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
 import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance, levelFromTicket } from './cro.js';
 import { croStub } from './cro-do.js';
+import { PlaceWatch } from './place-watch.js';
+import { ProprClient, proprPing } from './propr-client.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
 // in the alarm handler (alarms never overlap). Latest signal wins: older queued signals are
@@ -110,6 +112,45 @@ export class Engine extends DurableObject {
     return { boot: this.bornAt, version: VERSION, busy: b ? { p99: b.p99, max: b.max } : null, feeds, running, desk: this._desk?.status?.().pending ?? null, relay: this._h1?.relayWatch?.status?.() ?? null };
   }
 
+  // PR #176: where the engine, the pause flag and the perp relay run, and each venue's round trip (place-watch.js).
+  // The relay re-roll goes through the private link to dts-probe; dts-probe refuses it while the relay is in Tokyo.
+  place() {
+    const env = this.env;
+    if (!this._place) {
+      const slotOf = (slot) => slot || env.PERP_RELAY_SLOT;
+      this._place = new PlaceWatch({
+        alert: (level, text) => alert(env, level, text),
+        note: (kind, d) => this.bb()?.note(kind, d, kind.endsWith('_ok') ? 'info' : 'warning'),
+        reroll: env.PERP_RELAY && env.PLACE_REROLL !== 'off'
+          ? async (slot) => (await env.PERP_RELAY.fetch(`https://dts-probe/reroll?slot=${encodeURIComponent(slotOf(slot))}`, { method: 'POST' })).json()
+          : null,
+      });
+    }
+    return this._place;
+  }
+
+  // PR #176: from the minute alarm, in the background (never awaited): engine + Control city once an hour, Paradex and
+  // Propr round trips every 10 minutes. Each check has a time limit; a failure just shows as "no answer" in /feed.
+  async placeCheck() {
+    const env = this.env, pw = this.place(), t = Date.now(), d = pw.due(t);
+    if (d.colo) {
+      pw.lastColoAt = t;
+      await Promise.all([
+        timed(whereAmI(), 5000, 'engine place').then((w) => pw.seeColo('engine', w)).catch(() => null),
+        timed(controlCall(env, '/where'), 5000, 'control place').then((r) => pw.seeColo('control', r?.where)).catch(() => null),
+      ]);
+    }
+    if (d.venues) {
+      pw.lastVenueAt = t;
+      const p = await timed(pingParadex(BASES[env.PARADEX_ENV] || BASES.prod, { n: 3, fetchFn: (u, i) => fetch(u, i) }), 5000, 'paradex ping').catch(() => null);
+      pw.seeVenue('paradex', p?.n ? { median: p.rttMedian, best: p.rttMin } : { err: 'no answer' });
+      if (env.PLACE_PROPR !== 'off') {
+        const r = await timed(proprPing(new ProprClient({ key: env.PROPR_API_KEY, base: env.PROPR_API })), 8000, 'propr ping').catch((e) => ({ err: String(e?.message || e) }));
+        pw.seeVenue('propr', r?.median != null ? r : { err: r?.err || 'no answer' });
+      }
+    }
+  }
+
   // One Paradex client per Engine instance, so its login token is reused (review D8).
   // How long reading the pause flag takes from here, and where both objects live. Read-only: the
   // Control object only answers its state; nothing is set or cleared.
@@ -156,6 +197,8 @@ export class Engine extends DurableObject {
       // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
       onAlert: (text, level) => { this.bb()?.note('feed_alert', { text: String(text).slice(0, 200), feed: String(text).slice(0, 30) }, level === 'critical' ? 'critical' : 'warning'); return alert(env, level, text); },   // PR #108: level from health.js / paradex-state.js; PR #153 black box
       onIncident: (kind, d) => this.bb()?.note(kind, d),   // PR #153: drops, reconnects, silences per connection
+      // PR #176: the relay's city (hello, health note) and Hyperliquid's pong round trip, to the place watch.
+      onPlace: env.PLACE_WATCH === 'off' ? null : (kind, e) => (kind === 'relay' ? this.place().seeRelay(e) : this.place().seeVenue(kind, { ms: e.rttMs })),
       // PR #61: Paradex's system state (public, no key): releases every weekday ~04:30 UTC (paradex-state.js).
       readState: async () => {
         const r = await fetch(`${BASES[env.PARADEX_ENV || 'prod'] || BASES.prod}/system/state`, { headers: { 'User-Agent': 'dts-bot (Cloudflare Workers)' } });
@@ -485,6 +528,8 @@ export class Engine extends DurableObject {
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
+    // PR #176: where things run + venue round trips (background, never awaited; nothing new wakes the engine).
+    if (this.env.PLACE_WATCH !== 'off') this.placeCheck().catch((e) => console.log(JSON.stringify({ event: 'place.check_failed', error: String(e.message || e) })));
     // PR #147: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
     if (this._spec && !this._specReading && (this._spec.readAt == null || Date.now() - this._spec.readAt >= SPEC_REFRESH_MS)) this.refreshSpec();
     // PR #148: the shared indicators' minute closes, so a restart does not start them from nothing (~4 KB).

@@ -30,6 +30,8 @@ assert.equal(trades.length, 5);
 const health = got.filter((m) => m.e === 'relayHealth');
 assert.ok(health.length >= 1, 'a relay health note arrives');
 assert.equal(health[0].slot, 'relay-3'); assert.equal(health[0].vcpu, 1); assert.ok('cpuPct' in health[0] && 'loopLagMs' in health[0]);
+// PR #176: the relay's city and its round trip to Binance ride in the same note (city may be null until known).
+assert.ok('where' in health[0] && 'binanceRttMs' in health[0]);
 assert.ok(best.length >= 1 && best.length <= 3, `best bid/ask merged, got ${best.length}`);
 assert.equal(best.at(-1).u, 49, 'the newest best bid/ask is delivered');
 const stats = await (await fetch('http://127.0.0.1:8080/where')).json().catch(() => null);

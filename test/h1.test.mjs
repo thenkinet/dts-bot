@@ -445,7 +445,10 @@ await t('Binance perp through the relay (PR #52): private link, bid/ask and age,
   const sockH = binancePerpSocket({ relayFetch: relayH, slot: 'small-0', onEvent: (e) => hs.push(e), now: () => clock });
   await sockH.start();
   relayH.sockets[0].emit({ e: 'relayHealth', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57 });
-  assert.deepEqual(hs.at(-1), { kind: 'perpRelayHealth', symbol: '', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57, at: 1000 });
+  assert.deepEqual(hs.at(-1), { kind: 'perpRelayHealth', symbol: '', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57, where: null, binanceRttMs: null, at: 1000 });
+  // PR #176: with the relay's city and its round trip to Binance
+  relayH.sockets[0].emit({ e: 'relayHealth', slot: 'small-0', vcpu: 1, cpuPct: 21, loopLagMs: 3, ratePerS: 1087, ageMs: -57, where: 'colo=NRT loc=JP', binanceRttMs: 5 });
+  assert.equal(hs.at(-1).where, 'colo=NRT loc=JP'); assert.equal(hs.at(-1).binanceRttMs, 5);
   sockH.stop?.();
   // PR #136: the next connection tells dts-probe which slot to ask first.
   const relay3 = fakeFetch();
