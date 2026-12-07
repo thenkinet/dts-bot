@@ -74,7 +74,11 @@ export class SmallBox extends DurableObject {
     if (request.headers.get('Upgrade') !== 'websocket') { const r = await port.fetch(url, request); this.touch(); return r; }
     const res = await port.fetch(url, request);
     if (!res.webSocket) return res;
-    // Same as the Container class: accept both ends and pass messages along (counted as use).
+    // PR #181 (cost): pass the relay socket straight through. Before, this object accepted both ends and copied every
+    // message itself, so Cloudflare billed each relay message twice (here and at the engine; ~110 msgs/s, ~$2 a month
+    // here). Returned as is, the runtime joins the two ends without our code in between. The idle check below then asks
+    // the container how many relay sockets are open. BOX_PASSTHROUGH = "off" goes back to the old copy (rollback).
+    if (this.env?.BOX_PASSTHROUGH !== 'off') { this.touch(); return res; }
     const inner = res.webSocket;
     const [client, server] = Object.values(new WebSocketPair());
     inner.accept(); server.accept();
@@ -91,12 +95,20 @@ export class SmallBox extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  // PR #181: open relay sockets, as the container counts them (null = no answer).
+  async containerClients() {
+    try { const j = await (await this.ctx.container.getTcpPort(PORT).fetch('http://container/clients')).json(); return Number.isFinite(j?.clients) ? j.clients : null; } catch { return null; }
+  }
+
   // Every minute while the container runs: a hard stop once idle (no open relay socket, nothing for 3 min).
   // An object woken only by this alarm has no sockets and an old lastUse, so a forgotten container stops too.
   async alarm() {
     const c = this.ctx.container;
     if (!c?.running) return;
-    if (this.sockets === 0 && Date.now() - this.lastUse >= SMALL_IDLE_MS) { await c.destroy(); return; }
+    if (this.sockets === 0 && Date.now() - this.lastUse >= SMALL_IDLE_MS) {
+      // PR #181: a passed-through relay socket is not counted here, so ask the container before stopping it.
+      if (((await this.containerClients()) ?? 0) > 0) this.touch(); else { await c.destroy(); return; }
+    }
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
   }
 }

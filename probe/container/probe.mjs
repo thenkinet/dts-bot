@@ -235,6 +235,9 @@ http.createServer(async (req, res) => {
     // For /slots: where this container runs and how far Binance is.
     const [loc, clk] = await Promise.all([where(), clock()]);
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay, rest: restStats }));
+  } else if (req.url.startsWith('/clients')) {
+    // PR #181: how many relay sockets are open, for the small box's idle check (it no longer sees the sockets itself).
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ clients: relay.clients }));
   } else if (req.url.startsWith('/probe')) {
     const out = await probe().catch((e) => ({ error: String(e) }));
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out));
