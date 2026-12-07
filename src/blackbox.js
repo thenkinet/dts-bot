@@ -149,6 +149,7 @@ export function describeIncident(row) {
     case 'relay_ok': return `Binance perp relay ${d.slot} fine again: CPU ${d.busy ?? '?'}% busy, timer delay ${d.lagMs ?? '?'} ms.${more}`;
     case 'feed_alert': return `Feed alert sent: ${String(d.text || '').replace(/\s+/g, ' ').slice(0, 160)}`;
     case 'no_answer': return `ENGINE NOT ANSWERING (seen by the 10-min check from the front door): ${d.error || ''}, for ${d.minutes ?? '?'} min so far.`;
+    case 'engine_profile': return d.key ? `CPU profile of the silent engine saved (${d.key}, ${d.bytes} bytes): it names the code that was running.` : d.skipped ? `No CPU profile of the silent engine: ${d.skipped}.` : `CPU profile of the silent engine FAILED: ${d.error || '?'}.`;
     case 'answer_again': return `Engine answering again (the 10-min check), after about ${d.minutes ?? '?'} min.`;
     case 'silent': return `ENGINE SILENT: no heartbeat since ${hms(d.since)} (seen by the desk). Its last state: ${describeState(d.before)}.`;
     case 'back': return `Engine heard again after ${dur(d.silentMs)} silent (${hms(d.from)} to ${hms(d.to)}). ${d.restarted ? (d.deploy ? `It restarted with new code ${d.version}.` : 'It restarted (same code: a Cloudflare restart).') : 'Same copy, NOT restarted: it was stuck and came back by itself.'}`

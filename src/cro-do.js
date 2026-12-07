@@ -13,10 +13,11 @@
 //     anywhere) and it says so once (CRITICAL since PR #173), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
-import { slot, controlCall, blackbox, paradex, engineName, timed } from './common.js';
+import { slot, controlCall, blackbox, paradex, engineName, timed, refreshLeader, engineId } from './common.js';
 import { guardianCancel, guardianText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
 import { alert } from './telegram.js';
 import { cfStatus } from './cf-health.js';
+import { captureSilentEngine } from './cpu-capture.js';
 
 const EVENTS_KEEP = 200;
 // PR #177: after this long without a report, the standby engine slot (ENGINE_STANDBY_SLOT) takes over, at most once
@@ -53,7 +54,8 @@ export function croMessage(c, book) {
 const hm = (t) => new Date(t + 3_600_000).toISOString().slice(11, 16);
 export function silentText(last, now) {
   return `ENGINE SILENT: no report to the CRO since ${hm(last)} (${Math.round((now - last) / 60_000)} min). Every ticket has expired, so nothing may add risk (paper and live). `
-    + 'Cloudflare usually restarts it by itself; if it is still silent in 15 min, roll back one version in the Cloudflare dashboard (dts-bot > Deployments). Details: /incidents.';
+    + 'Most likely the engine is stuck in its own code (PR #183: 6 times 3-7 Dec, 17-96 min); Cloudflare has reset it by itself each time. '
+    + 'A CPU profile is taken automatically if CF_PROFILE_TOKEN is set. Details: /incidents.';
 }
 export const backText = (since, t) => `CRO: the engine reports again (silent alert raised at ${hm(since)}, back at ${hm(t)}); fresh tickets sent.`;
 
@@ -68,6 +70,7 @@ export class Cro extends DurableObject {
     for (const c of out.changes) events.push(c);
     const silent = await st.get('silentSince');
     if (await st.get('guardedAt')) await st.delete('guardedAt');   // PR #175: the guardian may act again next time
+    if (await st.get('profiledAt')) await st.delete('profiledAt');   // PR #183: the next silence gets its own CPU profile
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
     if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: backText(silent, t) }); }
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + ALARM_MS);
@@ -95,6 +98,13 @@ export class Cro extends DurableObject {
       await st.put('guardedAt', now);
       try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
     }
+    // PR #183: once per silence, a 20 s CPU profile of the silent engine, kept in R2 (cpu-capture.js). In the
+    // background (it takes ~20 s); off unless CF_PROFILE_TOKEN is set; never trades, never alerts.
+    if (last && now - last > GUARD_SILENT_MS && !(await st.get('profiledAt'))) {
+      await st.put('profiledAt', now);
+      const job = this.profile(now - last).catch(() => {});
+      if (this.ctx.waitUntil) this.ctx.waitUntil(job);
+    }
     // PR #177: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
     if (last && now - last > FAILOVER_MS && this.env.ENGINE_STANDBY_SLOT && now - ((await st.get('lastFailoverAt')) || 0) > FAILOVER_GAP_MS) {
       await st.put('lastFailoverAt', now);
@@ -102,7 +112,7 @@ export class Cro extends DurableObject {
     }
     if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
       await st.put('silentSince', now);
-      // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
+      // PR #173: CRITICAL, not WARNING. 7 Dec a freeze lasted 34 min (PR #183: the engine stuck at ~100% CPU in its own code, not Cloudflare); this is the
       // first alert that sees it (~3 min), the watchdog's own CRITICAL waits for the next 10-min check.
       await this.say({ level: 'critical', text: `${silentText(last, now)}\n${(await cfStatus()).line}` });   // PR #174: + Cloudflare's status page
       const bb = blackbox(this.env);
@@ -124,6 +134,19 @@ export class Cro extends DurableObject {
       bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
     if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
     await this.say({ level: 'critical', text: guardianText(r, silentMs) });
+    return r;
+  }
+
+  // PR #183: the silent engine's CPU profile (cpu-capture.js), noted in the black box whatever happens.
+  async profile(silentMs) {
+    const env = this.env;
+    if (!env.ENGINE) return { skipped: 'no ENGINE binding' };
+    await refreshLeader(env).catch(() => null);
+    const actor = engineId(env).toString();
+    const r = await (this.capture || captureSilentEngine)({ env, actor, silentMs });
+    console.log(JSON.stringify({ event: 'cro.engine_profile', level: r.error ? 'warning' : 'info', ...r }));
+    const bb = blackbox(env);
+    if (bb) await bb.incidents([[Date.now(), r.key ? 'warning' : 'info', 'engine_profile', 'cro', r]]).catch(() => {});
     return r;
   }
 
