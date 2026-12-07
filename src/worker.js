@@ -37,6 +37,7 @@ import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
 import { cfStatus, copyBlackBox, cfAnalytics, CF_ANALYTICS_PREFIX } from './cf-health.js';
+import { cronLookups } from './lookups.js';
 import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
@@ -383,6 +384,15 @@ export default {
       const a = await cfAnalytics({ token: env.CF_ANALYTICS_TOKEN, account: env.CF_ACCOUNT_ID, from, to });
       console.log(JSON.stringify({ event: 'cf.analytics', ...a }));
       await env.ARCHIVE.put(`${CF_ANALYTICS_PREFIX}${new Date(from).toISOString().slice(0, 13)}.json`, JSON.stringify(a), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
+    }
+    // PR #179: the read-only look-ups (/status, /feed, /cro...) saved to the archive by the cron itself (lookups.js),
+    // in the background so the archive run below never waits for them. LOOKUPS_CRON = "off" stops them.
+    if (env.ARCHIVE && env.LOOKUPS_CRON !== 'off') {
+      ctx.waitUntil(cronLookups({ at: event?.scheduledTime || Date.now(),
+        run: async (line) => { const parts = []; const cap = { to: 'archive', text: async (t) => { parts.push({ kind: 'text', text: String(t) }); }, pre: async (t) => { parts.push({ kind: 'pre', text: String(t) }); } }; await runCommand(env, line, cap); return parts; },
+        save: async () => {} })   // runCommand already saves each answer (via cron)
+        .then((r) => console.log(JSON.stringify({ event: 'lookups.cron', ...r, level: r.failed.length ? 'warning' : 'info' })))
+        .catch((e) => console.log(JSON.stringify({ event: 'lookups.cron_failed', error: String(e?.message || e).slice(0, 200) }))));
     }
     // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.
     if (env.ARCHIVE && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
