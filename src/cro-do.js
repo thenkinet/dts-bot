@@ -10,7 +10,7 @@
 //   - the real account at flatten (90%): the CRO sets the pause flag itself (Control /halt?by=cro). Positions are
 //     not closed by it: /flatten does that (the live order path stays locked);
 //   - its own minute alarm: when the engine has not reported for TICKET_MS, every ticket has expired (no new risk
-//     anywhere) and it says so once (WARNING), and once more when the reports are back (INFO).
+//     anywhere) and it says so once (CRITICAL since PR #173), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
 import { slot, controlCall, blackbox } from './common.js';
@@ -43,6 +43,14 @@ export function croMessage(c, book) {
   return { level: 'info', text: `CRO back to normal (${who}): ${used}.` };
 }
 
+// PR #173: the engine-silent alert and its all-clear, in plain words, with Malta times (UTC+1).
+const hm = (t) => new Date(t + 3_600_000).toISOString().slice(11, 16);
+export function silentText(last, now) {
+  return `ENGINE SILENT: no report to the CRO since ${hm(last)} (${Math.round((now - last) / 60_000)} min). Every ticket has expired, so nothing may add risk (paper and live). `
+    + 'Cloudflare usually restarts it by itself; if it is still silent in 15 min, roll back one version in the Cloudflare dashboard (dts-bot > Deployments). Details: /incidents.';
+}
+export const backText = (since, t) => `CRO: the engine reports again (silent alert raised at ${hm(since)}, back at ${hm(t)}); fresh tickets sent.`;
+
 export class Cro extends DurableObject {
   // RPC from the engine. reports: [{ scope, equity, limits | plan, base, capUsd, session, label }].
   // Returns { tickets, changes }: one ticket per scope, and the level changes of this report.
@@ -54,7 +62,7 @@ export class Cro extends DurableObject {
     for (const c of out.changes) events.push(c);
     const silent = await st.get('silentSince');
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
-    if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: 'CRO: the engine reports again; fresh tickets sent.' }); }
+    if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: backText(silent, t) }); }
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + ALARM_MS);
     for (const c of out.changes) {
       if (c.start) continue;
@@ -76,9 +84,11 @@ export class Cro extends DurableObject {
     const last = await st.get('lastReportAt');
     if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
       await st.put('silentSince', now);
-      await this.say({ level: 'warning', text: `CRO: no report from the engine for ${Math.round((now - last) / 60_000)} min. Every ticket has expired, so nothing may add risk (paper and live). Check /status and /incidents.` });
+      // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
+      // first alert that sees it (~3 min), the watchdog's own CRITICAL waits for the next 10-min check.
+      await this.say({ level: 'critical', text: silentText(last, now) });
       const bb = blackbox(this.env);
-      if (bb) await bb.incidents([[now, 'warning', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
+      if (bb) await bb.incidents([[now, 'critical', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
     }
     await st.setAlarm(now + ALARM_MS);
   }

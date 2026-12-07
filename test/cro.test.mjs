@@ -288,7 +288,8 @@ await t('PR #164: the CRO object alerts on the real account, pauses the bot itse
   // The engine stops reporting: after 3 min the CRO says every ticket has expired, once; and when it is back.
   const real = Date.now; Date.now = () => T0 + 120_000 + TICKET_MS + 1;
   try { await cro.alarm(); await cro.alarm(); } finally { Date.now = real; }
-  assert.equal(said.filter((x) => /no report from the engine/.test(x.text)).length, 1);
+  assert.equal(said.filter((x) => /ENGINE SILENT: no report to the CRO/.test(x.text)).length, 1);
+  assert.equal(said.find((x) => /ENGINE SILENT/.test(x.text)).level, 'critical', 'PR #173: a silent engine is CRITICAL');
   await rep(990.5, T0 + 600_000);
   assert.match(said.at(-1).text, /reports again/);
   const text = describeCro(await cro.state(), null, T0 + 600_000);
