@@ -4,6 +4,7 @@ import { describeLag, describeFollow } from '../leadlag.js';
 import { describeHealth } from '../health.js';
 import { describeState } from '../paradex-state.js';
 import { describeRace } from '../race.js';
+import { describeRates } from '../msg-rates.js';
 
 // PR #167: which price the reference is, in words; funding as % per 8 h (hours = the venue's own funding period).
 const refName = (r) => {
@@ -132,6 +133,7 @@ export function describeFeed(st, lags, rest, ping, ctrl) {
     `H1 live feed (read-only), up ${Math.round(st.upMs / 60_000)} min, snapshot every ${st.snapshotMs} ms`,
     ...sock,
     `Own orders/fills: ${own}`,
+    ...describeRates(st.msgRates),
     '',
     ...describeState(st.paradexState),
     ...describeHealth(st.health),

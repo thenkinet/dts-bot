@@ -8,6 +8,7 @@
 //   4. On demand (/feed), measure who leads, Binance spot or Paradex, and by how many ms.
 //
 // It NEVER TRADES. Nothing here can place, change or cancel an order. The /feed text is in reports/feed.js.
+import { MsgRates } from './msg-rates.js';
 import { RelayWatch } from './relay-watch.js';
 import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, HL_BBO_COLS, CTX_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
@@ -113,6 +114,7 @@ export class Observer {
     this.books = new Map();   // PR #94: extra paper books (name -> BookRecorder), saved under their own keys
     this.runners = new Set(); // PR #130: strategy slots (runner.js attachRunner), each a tick function; paper only
     this.startedAt = now();
+    this.msgRates = new MsgRates();   // PR #172: messages a second per feed (cost)
     this.sockets = [
       paradexSocket({ env: cfg.env, market: cfg.market, book: cfg.book, getJwt, fetchFn, now, setTimer,
         onData: (fam, data, at) => this.feed.onParadex(fam, data, at) }),
@@ -187,6 +189,7 @@ export class Observer {
     // PR #59: drop any silent connection so it reconnects, then follow each feed's health.
     for (const s of this.sockets) { try { s.watch?.(t); } catch { /* a check never breaks the tick */ } }
     try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
+    try { this.msgRates.maybeSample(t, Object.fromEntries(this.sockets.map((s) => [s.name, s.stats?.messages || 0]))); } catch { /* counting never breaks the tick */ }
     this.maybeReadBinanceContext(t);
     try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
@@ -328,6 +331,7 @@ export class Observer {
     return {
       upMs: now - this.startedAt, snapshotMs: this.cfg.snapshotMs, depthUsd: this.cfg.depthUsd, rowsThisMinute: this.rows.length,
       sockets: this.sockets.map((s) => ({ name: s.name, state: s.state, ...s.stats })),
+      msgRates: this.msgRates.rates(),
       ...this.feed.status(now),
       health: this.health.status(now),
       paradexState: this.paradexState?.view(now) || null,
