@@ -71,3 +71,4 @@ await t('Every stream is public BTCUSDT market data (no key, no private stream)'
 
 console.log(fails ? `\n${fails} FAILED` : '\nall binance-stream tests passed');
 process.exit(fails ? 1 : 0);
+

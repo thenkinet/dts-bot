@@ -62,6 +62,7 @@ export function h1Config(env) {
     // PR #167: Hyperliquid BTC perp straight from Cloudflare (best bid/ask, trades, open interest, funding): recorded for
     // the archive and the backup price when the Binance perp is silent. "off" = not connected.
     hyperliquid: env.H1_HYPERLIQUID === 'on',
+    spotBook: env.SPOT_BOOK === 'light' ? 'light' : 'live',   // PR #182 (wrangler.toml sets light; unset = every change)
     hlCoin: env.HL_COIN || String(env.MARKET || 'BTC').split('-')[0],
     // PR #167: the Binance perp's open interest and funding, read through the relay every N s (0 = never). Binance has
     // no WebSocket for open interest. Only with the relay (its slot is named, so no other container is woken).
@@ -126,7 +127,7 @@ export class Observer {
         // looks like a dead connection. Its data is left to the main connection.
         only: [`order_book.${cfg.market}.${cfg.retailBook}`, `trades.${cfg.market}`, `markets_summary.${cfg.market}`],
         onData: (fam, data, at) => { if (fam !== 'markets_summary') this.feed.onParadex(fam === 'order_book' ? 'order_book_retail' : fam, data, at); } })] : []),
-      ...binanceSockets({ symbol: cfg.binanceSymbol, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
+      ...binanceSockets({ symbol: cfg.binanceSymbol, spotBook: cfg.spotBook, fetchFn, now, setTimer, onEvent: (e) => this.feed.onBinance(e) }),
       // Binance perp, through the relay (needs the PERP_RELAY link and a slot).
       // PR #161: the relay's health note (every 30 s) goes to the relay watch, not to the market feed.
       ...(relayFetch && cfg.perpSlot ? [binancePerpSocket({ relayFetch, slot: cfg.perpSlot, symbol: cfg.binanceSymbol, now, setTimer,
