@@ -358,7 +358,8 @@ await t('Engine (PR #123): each saved minute also goes to the desk Recorder, in 
   const storage = fakeStorage();
   const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ H1_FEED: 'on', DESK_COPY: 'on', DESK_RECORDER, ENGINE_REGION: 'apac-ne', H1_KEEP_DAYS: '7' }));
   const h = e.ensureFeed();
-  const key = `h1s:${String(1_796_000_000_000).padStart(15, '0')}`;
+  // PR #170: a minute from now (a fixed date fell outside H1_KEEP_DAYS = 7 on 7 Dec 2026 and was cleaned away).
+  const key = `h1s:${String(Math.floor(Date.now() / 60_000) * 60_000).padStart(15, '0')}`;
   await h.save({ [key]: { rows: [[1]] } });
   await e.deskLink().flushing;
   assert.deepEqual(storage.m.get(key), { rows: [[1]] }, 'the engine still saves its own copy first');
