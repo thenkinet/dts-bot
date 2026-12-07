@@ -32,7 +32,7 @@ export const MAX_ALERT_AGE_MS = 30_000;
 // lands each new object in one of a few data centres, so /placeprobe tries slots and we adopt the best.
 export const slot = (v) => (v && /^[0-9]{1,2}$/.test(String(v)) ? `~${v}` : '');
 export const engineName = (env) => `${env.MARKET || 'BTC-USD-PERP'}${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.ENGINE_SLOT)}`;
-// PR #176 (standby engine): which engine slot leads is kept by the pause flag (Control), so a standby copy in
+// PR #177 (standby engine): which engine slot leads is kept by the pause flag (Control), so a standby copy in
 // another slot can take over when the engine goes silent (cro-do.js), and only ONE engine may ever trade: an
 // engine that is not the leader stands down (engine.js) and its order guard refuses. Here, the leader seen last by
 // this isolate (null = never read = env.ENGINE_SLOT, the home slot). refreshLeader() reads it at most every 30 s.
@@ -74,7 +74,7 @@ export async function placeProbe(storage, env) {
   return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null };
 }
 export const PROBE_HINTS = ['apac-ne', 'apac'];
-export const PROBE_SLOTS = [1, 2, 3, 4, 5, 6];   // PR #176: 5 and 6 too, to find a Tokyo slot for the standby engine
+export const PROBE_SLOTS = [1, 2, 3, 4, 5, 6];   // PR #177: 5 and 6 too, to find a Tokyo slot for the standby engine
 // Asks probe objects of both kinds (engine, pause flag), for each hint and slot, where they landed.
 // The names are the ones the bot would use with ENGINE_REGION = hint and ENGINE_SLOT / CONTROL_SLOT = slot.
 export async function placeProbeAll(env) {

@@ -1,4 +1,4 @@
-// standby.test.mjs (PR #176): one leading engine slot, kept by the pause flag; the standby takes over after 3 min
+// standby.test.mjs (PR #177): one leading engine slot, kept by the pause flag; the standby takes over after 3 min
 // of silence (CRO), the bot is paused at every change, and an engine that does not lead never trades.
 import assert from 'node:assert/strict';
 import { Control } from '../src/control.js';

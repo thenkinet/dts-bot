@@ -412,14 +412,14 @@ export class Engine extends DurableObject {
   }
 
   // PR #149: every route is a function in engine-routes.js (moved there word for word); fetch() only finds it.
-  // PR #176: is this object the home slot or the standby slot of the current region (as opposed to a retired one)?
+  // PR #177: is this object the home slot or the standby slot of the current region (as opposed to a retired one)?
   isOwnSlot() {
     const id = this.ctx.id.toString(), env = this.env;
     return [env.ENGINE_SLOT, env.ENGINE_STANDBY_SLOT].filter((x) => x != null && x !== '')
       .some((k) => env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })).toString() === id);
   }
 
-  // PR #176: is this object the leader the pause flag names (c = the flag's answer)? Unknown = yes (home behaviour).
+  // PR #177: is this object the leader the pause flag names (c = the flag's answer)? Unknown = yes (home behaviour).
   isLeader(c) {
     if (!c || !('leader' in c)) return true;
     const k = c.leader == null ? this.env.ENGINE_SLOT : c.leader;
@@ -450,7 +450,7 @@ export class Engine extends DurableObject {
   }
 
   async alarm() {
-    // PR #176: which slot leads (the pause flag keeps it; read at most every 30 s). The home slot or the standby
+    // PR #177: which slot leads (the pause flag keeps it; read at most every 30 s). The home slot or the standby
     // slot that is NOT the leader stands down without forgetting anything: feeds stopped, no trading (its order
     // guard refuses too), checked again every minute, so it can lead again later (failback).
     await refreshLeader(this.env);
@@ -559,7 +559,7 @@ export class Engine extends DurableObject {
         return;
       }
       const ctl = await controlCall(env, '');
-      halted = ctl.halted || (!this.isLeader(ctl) && { by: 'not the leading engine' });   // PR #176
+      halted = ctl.halted || (!this.isLeader(ctl) && { by: 'not the leading engine' });   // PR #177
     } catch (e) {
       const tries = (sig.startTries || 0) + 1;
       await st.delete('inflight');
@@ -746,7 +746,7 @@ export class Engine extends DurableObject {
     const [ctl, loss] = await Promise.allSettled([controlCall(this.env, ''), this.dailyLoss()]);
     if (ctl.status === 'rejected') throw ctl.reason;
     if (ctl.value.halted) return 'HALTED';
-    if (!this.isLeader(ctl.value)) return 'NOT THE LEADING ENGINE (another slot took over): no orders';   // PR #176
+    if (!this.isLeader(ctl.value)) return 'NOT THE LEADING ENGINE (another slot took over): no orders';   // PR #177
     if (loss.status === 'rejected') throw loss.reason;
     const d = loss.value;
     if (d.breached) return `MAX_DAILY_LOSS reached (lost ${d.loss.toFixed(2)} since ${d.date} 00:00 UTC): engine HALTED`;

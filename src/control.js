@@ -26,7 +26,7 @@ export class Control extends DurableObject {
       await this.ctx.storage.put('lastHaltAt', Date.now());
     }
     if (url.pathname === '/resume') await this.ctx.storage.delete('halted');
-    // PR #176: which engine slot leads (null = the home slot, ENGINE_SLOT). A change of leader always pauses the
+    // PR #177: which engine slot leads (null = the home slot, ENGINE_SLOT). A change of leader always pauses the
     // bot too, so a standby never starts trading by itself: Thierry checks and sends /resume.
     if (url.pathname === '/leader' && url.searchParams.has('to')) {
       const to = url.searchParams.get('to');

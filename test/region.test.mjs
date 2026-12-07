@@ -116,7 +116,7 @@ await t('/placeprobe on an engine or a pause flag: answers where it is, writes o
   } finally { globalThis.fetch = realFetch; }
 });
 
-await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #176: 5 and 6 added), with the names the bot would use; slots set the live names', async () => {
+await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 and 6 added), with the names the bot would use; slots set the live names', async () => {
   const asked = [];
   const kind = (k) => ({ idFromName: (n) => n, get: (id, opts) => ({ fetch: async () => { asked.push([k, id, opts.locationHint]); return Response.json({ where: id.endsWith('~3') && opts.locationHint === 'apac-ne' ? 'NRT (JP)' : 'ICN (KR)', rttMin: id.endsWith('~3') ? 3 : 40 }); } }) });
   const ADMIN = 'a'.repeat(20);

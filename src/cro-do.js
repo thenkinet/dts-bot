@@ -19,7 +19,7 @@ import { alert } from './telegram.js';
 import { cfStatus } from './cf-health.js';
 
 const EVENTS_KEEP = 200;
-// PR #176: after this long without a report, the standby engine slot (ENGINE_STANDBY_SLOT) takes over, at most once
+// PR #177: after this long without a report, the standby engine slot (ENGINE_STANDBY_SLOT) takes over, at most once
 // per FAILOVER_GAP_MS (no ping-pong if both are down).
 export const FAILOVER_MS = 180_000;
 export const FAILOVER_GAP_MS = 30 * 60_000;
@@ -95,7 +95,7 @@ export class Cro extends DurableObject {
       await st.put('guardedAt', now);
       try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
     }
-    // PR #176: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
+    // PR #177: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
     if (last && now - last > FAILOVER_MS && this.env.ENGINE_STANDBY_SLOT && now - ((await st.get('lastFailoverAt')) || 0) > FAILOVER_GAP_MS) {
       await st.put('lastFailoverAt', now);
       try { await this.failover(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.failover_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
@@ -127,7 +127,7 @@ export class Cro extends DurableObject {
     return r;
   }
 
-  // PR #176: hand the lead to the other slot (home <-> standby), which also pauses the bot, then wake the new engine.
+  // PR #177: hand the lead to the other slot (home <-> standby), which also pauses the bot, then wake the new engine.
   async failover(silentMs) {
     const env = this.env;
     const flag = await controlCall(env, '');

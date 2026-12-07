@@ -48,7 +48,7 @@ export async function runCommand(env, line, out) {
     }
   }
   if (cmd === '/leader') {
-    // PR #176: which engine slot leads (home = ENGINE_SLOT, standby = ENGINE_STANDBY_SLOT). "/leader" reads;
+    // PR #177: which engine slot leads (home = ENGINE_SLOT, standby = ENGINE_STANDBY_SLOT). "/leader" reads;
     // "/leader home" or "/leader <slot>" hands the lead over, which also PAUSES the bot (then /resume).
     const to = (line.trim().split(/\s+/)[1] || '').toLowerCase();
     if (to && !/^(home|[0-9]{1,2})$/.test(to)) await out.text('Use /leader, /leader home or /leader <slot number>.');
@@ -337,7 +337,7 @@ export async function flatten(env) {
   return { orders: sent, positionsLeft: left };
 }
 
-// PR #176: the /leader answer in one line.
+// PR #177: the /leader answer in one line.
 export function describeLeader(env, c) {
   const lead = c?.leader ?? env.ENGINE_SLOT;
   const since = c?.leaderSince ? `, since ${new Date(c.leaderSince + 3_600_000).toISOString().slice(5, 16).replace('T', ' ')} UTC+1 (by ${c.leaderBy || '?'})` : '';

@@ -70,7 +70,7 @@ export default {
 
   async handle(request, env, ctx) {
     const url = new URL(request.url);
-    // PR #176: which engine slot leads (read from the pause flag at most every 30 s per isolate), so commands, the
+    // PR #177: which engine slot leads (read from the pause flag at most every 30 s per isolate), so commands, the
     // dashboard and the watchdog reach the standby engine after a takeover. Not on the trading path.
     if (url.pathname !== '/health') await refreshLeader(env);
 
@@ -357,7 +357,7 @@ export default {
   // still keeps go to the private R2 bucket, oldest first. The engine only answers short read calls; the compressing
   // and uploading happen here, off the trading thread.
   async scheduled(event, env, ctx) {
-    await refreshLeader(env, { force: true });   // PR #176: the watchdog pings the engine that leads
+    await refreshLeader(env, { force: true });   // PR #177: the watchdog pings the engine that leads
     // PR #137: first, is the engine answering? (a stuck engine is told to the phone, not found by chance)
     if (env.ARCHIVE) {
       await engineWatch({
