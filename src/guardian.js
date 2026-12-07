@@ -1,6 +1,6 @@
 // guardian.js (PR #175, resilience): when the engine goes silent, something OUTSIDE it takes our quotes off Paradex.
 //
-// 7 Dec 2026 the engine was silent 34 min (5 Dec: 45 min) because of a Cloudflare-side hang. While live, its resting
+// 7 Dec 2026 the engine was silent 34 min (5 Dec: 45 min) (PR #183: stuck at ~100% CPU in its own code, not a Cloudflare hang as first thought). While live, its resting
 // quotes would have stayed on the book with nobody watching them. The CRO object (cro-do.js), which already lives
 // apart from the engine and hears from it every 30 s, runs this after GUARD_SILENT_MS without a report:
 //   1. the pause flag is set first (nothing may trade until Thierry's /resume),

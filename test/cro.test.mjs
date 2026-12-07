@@ -334,4 +334,27 @@ await t('PR #175: the guardian acts once per silence, after 60 s, only when the 
   } finally { Date.now = real; }
 });
 
+await t('PR #183: once per silence (after 60 s) the CRO takes one CPU profile of the silent engine, in the background', async () => {
+  const m = new Map(); let alarm = null; const jobs = [];
+  const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+  const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async () => Response.json({ halted: { by: 'x' }, leader: null }) }) };
+  const ENGINE = { idFromName: (n) => ({ toString: () => `id:${n}` }) };
+  const cro = new Cro({ storage, waitUntil: (p) => jobs.push(p) }, { CONTROL, ENGINE, MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', ENGINE_SLOT: '3' });
+  cro.say = async () => {};
+  const caught = []; cro.capture = async (x) => { caught.push(x); return { skipped: 'test' }; };
+  const real = Date.now;
+  try {
+    Date.now = () => T0; await cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    Date.now = () => T0 + 50_000; await cro.alarm(); await Promise.all(jobs);
+    assert.equal(caught.length, 0, 'not before 60 s');
+    Date.now = () => T0 + 61_000; await cro.alarm(); await cro.alarm(); await Promise.all(jobs);
+    assert.equal(caught.length, 1, 'once per silence');
+    assert.equal(caught[0].actor, 'id:BTC-USD-PERP@apac-ne~3', 'the leading engine');
+    assert.ok(caught[0].silentMs >= 60_000);
+    Date.now = () => T0 + 120_000; await cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0 + 120_000);
+    Date.now = () => T0 + 190_000; await cro.alarm(); await Promise.all(jobs);
+    assert.equal(caught.length, 2, 'the next silence gets its own profile');
+  } finally { Date.now = real; }
+});
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

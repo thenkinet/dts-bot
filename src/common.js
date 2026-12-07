@@ -154,7 +154,7 @@ export const telegramLinked = (env) => Boolean(env.TELEGRAM_CHAT_ID) && allowedU
 
 // Secrets the bot needs, by name. /health reports which are set, never their values.
 export const SECRET_NAMES = ['PARADEX_ACCOUNT', 'PARADEX_PRIVATE_KEY', 'TELEGRAM_BOT_TOKEN', 'SIGNAL_SECRET', 'ADMIN_TOKEN'];
-export const OPTIONAL_SECRETS = ['PARADEX_KILL_PRIVATE_KEY', 'ALERT_SECRET', 'TICK_SECRET', 'CF_ANALYTICS_TOKEN'];   // PR #174: CF_ANALYTICS_TOKEN = read-only analytics, optional
+export const OPTIONAL_SECRETS = ['PARADEX_KILL_PRIVATE_KEY', 'ALERT_SECRET', 'TICK_SECRET', 'CF_ANALYTICS_TOKEN', 'CF_PROFILE_TOKEN'];   // PR #174: CF_ANALYTICS_TOKEN = read-only analytics; PR #183: CF_PROFILE_TOKEN = read-only Workers Scripts Read (CPU profile of a frozen engine); both optional
 export const looksSet = (v) => typeof v === 'string' && v.trim().length > 0 && !/^(later|todo|x|-)$/i.test(v.trim());
 
 export const page = (title, body) => new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
