@@ -114,7 +114,7 @@ setInterval(() => {
   Object.assign(relay.health, { cpuPct: Math.round((c.user + c.system) / 10 / (n - t0)), loopLagMs: lagMax, ratePerS: Math.round((relay.messages - msg0) * 1000 / (n - t0)) });
   cpu0 = process.cpuUsage(); t0 = n; msg0 = relay.messages; lagMax = 0;
 }, 10000).unref();
-// PR #174: how far Binance is from the relay (the best of the 5 clock pings), every 5 minutes while an engine is
+// PR #176: how far Binance is from the relay (the best of the 5 clock pings), every 5 minutes while an engine is
 // connected, sent in the 30 s health note with the relay's city. 5 small REST calls per 5 minutes; nothing on the data path.
 const RTT_EVERY_MS = Number(process.env.RELAY_RTT_MS || 300_000);
 relay.binance = { rttMs: null, at: null };
@@ -136,7 +136,7 @@ wss.on('connection', (client, req) => {
   const hello = (w) => { if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHello', slot, where: w })); };
   hello(whereKnown || '?');
   if (!whereKnown) where().then((w) => { if (whereKnown) hello(w); });
-  if (relay.binance.rttMs == null) measureRtt();   // PR #174: the first measure at once, not 5 minutes later
+  if (relay.binance.rttMs == null) measureRtt();   // PR #176: the first measure at once, not 5 minutes later
   // PR #161: every 30 s a short health note to the engine (its black box watches the relay). VCPU = this
   // container's CPU share (set by the small relay; the big "basic" slots have 1/4), so busy = cpuPct / share.
   const healthTimer = setInterval(() => {

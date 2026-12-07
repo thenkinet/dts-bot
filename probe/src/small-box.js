@@ -17,7 +17,7 @@ export const SMALL_IDLE_MS = 3 * 60_000;   // stopped 3 minutes after the last u
 const CHECK_MS = 60_000;                   // the alarm's look while the container runs
 const READY_MS = 30_000;                   // how long a cold start may take before giving up
 const PORT = 8080;
-export const REROLL_HOME = 'NRT';             // PR #174: Tokyo, where Binance's and Paradex's servers are
+export const REROLL_HOME = 'NRT';             // PR #176: Tokyo, where Binance's and Paradex's servers are
 export const REROLL_GAP_MS = 10 * 60_000;     // at most one re-roll every 10 minutes...
 export const REROLL_MAX_DAY = 6;              // ...and 6 a day
 
@@ -46,7 +46,7 @@ export class SmallBox extends DurableObject {
     }
   }
 
-  // PR #174: "re-roll". The engine asks this when the relay's container does not run in Tokyo (NRT): the container is
+  // PR #176: "re-roll". The engine asks this when the relay's container does not run in Tokyo (NRT): the container is
   // stopped, the engine's relay connection drops, and its reconnect starts a fresh container, which Cloudflare may place
   // elsewhere. Safe to leave open on the internet: it does nothing while the container runs in Tokyo, at most once every
   // REROLL_GAP_MS and REROLL_MAX_DAY times a day (counted here, so an engine restart cannot loop).

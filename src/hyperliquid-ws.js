@@ -65,7 +65,7 @@ export function hyperliquidSocket({ coin = 'BTC', onEvent, fetchFn, now = () => 
     onOpen(s) { for (const sub of subs) s.send(sub); pingAt = now(); },
     onText(text, at) {
       let m; try { m = JSON.parse(text); } catch { return; }
-      // PR #174: the pong to our ping = Hyperliquid's round trip from the engine, for free (place-watch.js).
+      // PR #176: the pong to our ping = Hyperliquid's round trip from the engine, for free (place-watch.js).
       if (m?.channel === 'pong' && pingAt) { onEvent({ kind: 'hlPong', rttMs: at - pingAt, at }); return; }
       for (const e of hlEvents(m, at)) { if (!e.coin || e.coin === coin) onEvent(e); }
     },

@@ -112,7 +112,7 @@ export class Engine extends DurableObject {
     return { boot: this.bornAt, version: VERSION, busy: b ? { p99: b.p99, max: b.max } : null, feeds, running, desk: this._desk?.status?.().pending ?? null, relay: this._h1?.relayWatch?.status?.() ?? null };
   }
 
-  // PR #174: where the engine, the pause flag and the perp relay run, and each venue's round trip (place-watch.js).
+  // PR #176: where the engine, the pause flag and the perp relay run, and each venue's round trip (place-watch.js).
   // The relay re-roll goes through the private link to dts-probe; dts-probe refuses it while the relay is in Tokyo.
   place() {
     const env = this.env;
@@ -129,7 +129,7 @@ export class Engine extends DurableObject {
     return this._place;
   }
 
-  // PR #174: from the minute alarm, in the background (never awaited): engine + Control city once an hour, Paradex and
+  // PR #176: from the minute alarm, in the background (never awaited): engine + Control city once an hour, Paradex and
   // Propr round trips every 10 minutes. Each check has a time limit; a failure just shows as "no answer" in /feed.
   async placeCheck() {
     const env = this.env, pw = this.place(), t = Date.now(), d = pw.due(t);
@@ -197,7 +197,7 @@ export class Engine extends DurableObject {
       // PR #59: one Telegram message when a feed goes stale, one when it is back (health.js).
       onAlert: (text, level) => { this.bb()?.note('feed_alert', { text: String(text).slice(0, 200), feed: String(text).slice(0, 30) }, level === 'critical' ? 'critical' : 'warning'); return alert(env, level, text); },   // PR #108: level from health.js / paradex-state.js; PR #153 black box
       onIncident: (kind, d) => this.bb()?.note(kind, d),   // PR #153: drops, reconnects, silences per connection
-      // PR #174: the relay's city (hello, health note) and Hyperliquid's pong round trip, to the place watch.
+      // PR #176: the relay's city (hello, health note) and Hyperliquid's pong round trip, to the place watch.
       onPlace: env.PLACE_WATCH === 'off' ? null : (kind, e) => (kind === 'relay' ? this.place().seeRelay(e) : this.place().seeVenue(kind, { ms: e.rttMs })),
       // PR #61: Paradex's system state (public, no key): releases every weekday ~04:30 UTC (paradex-state.js).
       readState: async () => {
@@ -503,7 +503,7 @@ export class Engine extends DurableObject {
       return;
     }
     try { this.ensureFeed(); } catch (e) { console.log(JSON.stringify({ event: 'h1.start_failed', error: String(e.message || e) })); }
-    // PR #174: where things run + venue round trips (background, never awaited; nothing new wakes the engine).
+    // PR #176: where things run + venue round trips (background, never awaited; nothing new wakes the engine).
     if (this.env.PLACE_WATCH !== 'off') this.placeCheck().catch((e) => console.log(JSON.stringify({ event: 'place.check_failed', error: String(e.message || e) })));
     // PR #147: Paradex's tick, size step and minimum order value, read in the background (never awaited here).
     if (this._spec && !this._specReading && (this._spec.readAt == null || Date.now() - this._spec.readAt >= SPEC_REFRESH_MS)) this.refreshSpec();

@@ -1,4 +1,4 @@
-// place-watch.js (PR #174): are the engine, the pause flag (Control) and the Binance perp relay still in Tokyo, and how
+// place-watch.js (PR #176): are the engine, the pause flag (Control) and the Binance perp relay still in Tokyo, and how
 // far is each trading venue from the engine? Thierry (7 Dec 2026): "make sure we have the lowest latency on both, by
 // choosing Tokyo, and that this is stable in time"; and the same check for each venue we add.
 //

@@ -169,10 +169,10 @@ forgetPick();
   await worker.fetch(up('https://dts-probe/perp?slot=auto'), smallEnv);
   assert.equal(got.length, n0, '"auto" never asks the small test slot');
   forgetPick();
-  // PR #174: /reroll goes to small slots only
+  // PR #176: /reroll goes to small slots only
   assert.equal((await worker.fetch(new Request('https://dts-probe/reroll?slot=relay-1'), smallEnv)).status, 400);
 }
-// PR #174: the re-roll restarts the small relay only when it is NOT in Tokyo, at most once in 10 min and 6 a day.
+// PR #176: the re-roll restarts the small relay only when it is NOT in Tokyo, at most once in 10 min and 6 a day.
 {
   const { REROLL_GAP_MS, REROLL_MAX_DAY } = await import('./src/small-box.js');
   let colo = 'HKG', destroyed = 0;

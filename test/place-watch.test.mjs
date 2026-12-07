@@ -1,4 +1,4 @@
-// PR #174: the place watch (place-watch.js): Tokyo checks for the engine, Control and relay; capped relay re-roll;
+// PR #176: the place watch (place-watch.js): Tokyo checks for the engine, Control and relay; capped relay re-roll;
 // venue round trips; the /feed lines; the relay's city and Hyperliquid's pong reach it.
 import assert from 'node:assert/strict';
 import { PlaceWatch, describePlaces, coloOf, REROLL_GAP_MS, REROLL_MAX, REROLL_WINDOW_MS, COLO_EVERY_MS, VENUE_EVERY_MS, IN_A_ROW } from '../src/place-watch.js';

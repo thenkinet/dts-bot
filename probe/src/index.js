@@ -203,7 +203,7 @@ export default {
       out.headers.set('x-relay-slot', slot);
       return out;
     }
-    // PR #174: restart a small relay slot that does not run in Tokyo (see SmallBox.reroll: does nothing in Tokyo, capped).
+    // PR #176: restart a small relay slot that does not run in Tokyo (see SmallBox.reroll: does nothing in Tokyo, capped).
     if (url.pathname === '/reroll') {
       const slot = url.searchParams.get('slot');
       if (!env.SMALL || !SMALL_SLOTS.includes(slot)) return Response.json({ done: false, reason: 'only small slots re-roll ("auto" already picks Tokyo among the big ones)' }, { status: 400 });
