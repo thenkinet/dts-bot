@@ -15,8 +15,9 @@
 //
 // OFF unless the OPTIONAL secret CF_PROFILE_TOKEN exists: a Cloudflare API token with ONLY "Workers Scripts: Read"
 // (it can read, never change, deploy or trade). PR #184: or a key scoped to dts-bot only, role "Content Read-only"
-// (Cloudflare's documented role for profiles); CF_ACCOUNT_ID and CF_ENGINE_NAMESPACE are then in wrangler.toml. Nothing else to set: the account and the Engine class's Durable Object
-// namespace are looked up with the same token (or taken from CF_ACCOUNT_ID / CF_ENGINE_NAMESPACE if set). Off the
+// (Cloudflare's documented role for profiles). PR #185: the account and Engine namespace ids are constants below
+// (not secrets), NOT wrangler.toml vars: PR #184's two vars took dts-bot to 129 text bindings, over Cloudflare's
+// limit of 128, and its deploy failed. CF_ACCOUNT_ID / CF_ENGINE_NAMESPACE, if ever set, still win. Off the
 // trading path: it runs in the CRO object, in the background, and any failure is only written to the black box.
 export const PROFILE_API = 'https://api.cloudflare.com/client/v4';
 export const PROFILE_MS = 20_000;                 // Cloudflare accepts 1,000 to 50,000 ms
@@ -53,21 +54,24 @@ export async function captureProfile({ token, account, script = 'dts-bot', names
   } catch (e) { return { error: String(e?.message || e).slice(0, 200) }; }
 }
 
-// The account and the Engine namespace ids, from the settings or looked up with the token (read-only GETs).
-export async function profileTarget({ env, script = 'dts-bot', className = 'Engine', fetchFn = fetch }) {
+// dts-bot's account and the Engine class's Durable Object namespace (read 7 Dec via the Cloudflare API).
+export const PROFILE_IDS = { account: 'f0f93887ea8fee7008c7ebafef08aa8f', namespace: '67813b4daff840aea38cde75f29125ae' };
+
+// The account and the Engine namespace ids: settings, else PROFILE_IDS, else looked up with the token (read-only GETs).
+export async function profileTarget({ env, script = 'dts-bot', className = 'Engine', fetchFn = fetch, ids = PROFILE_IDS }) {
   const get = async (path) => {
     const r = await fetchFn(`${PROFILE_API}${path}`, { headers: { authorization: `Bearer ${env.CF_PROFILE_TOKEN}` } });
     const j = await r.json().catch(() => null);
     if (!r.ok || !j?.success) throw new Error(`${path.split('?')[0]}: ${String(j?.errors?.[0]?.message || `HTTP ${r.status}`).slice(0, 120)}`);
     return j.result;
   };
-  let account = String(env.CF_ACCOUNT_ID || '').trim();
+  let account = String(env.CF_ACCOUNT_ID || ids?.account || '').trim();
   if (!account) {
     const list = await get('/accounts?per_page=5');
     if (list?.length !== 1) throw new Error(`the token sees ${list?.length || 0} accounts: set CF_ACCOUNT_ID`);
     account = list[0].id;
   }
-  let namespace = String(env.CF_ENGINE_NAMESPACE || '').trim();
+  let namespace = String(env.CF_ENGINE_NAMESPACE || ids?.namespace || '').trim();
   if (!namespace) {
     const ns = (await get(`/accounts/${encodeURIComponent(account)}/workers/durable_objects/namespaces?per_page=100`)) || [];
     namespace = ns.find((n) => n.script === script && n.class === className)?.id;
@@ -77,11 +81,11 @@ export async function profileTarget({ env, script = 'dts-bot', className = 'Engi
 }
 
 // The CRO's call: capture the silent engine and keep the profile in R2. Returns what the black box notes.
-export async function captureSilentEngine({ env, actor, silentMs, now = Date.now(), fetchFn = fetch }) {
+export async function captureSilentEngine({ env, actor, silentMs, now = Date.now(), fetchFn = fetch, ids = PROFILE_IDS }) {
   const miss = profileMissing(env);
   if (miss) return { skipped: `not set up: ${miss.join(', ')}` };
   let target;
-  try { target = await profileTarget({ env, fetchFn }); } catch (e) { return { error: String(e?.message || e).slice(0, 200), silentMs }; }
+  try { target = await profileTarget({ env, fetchFn, ids }); } catch (e) { return { error: String(e?.message || e).slice(0, 200), silentMs }; }
   const r = await captureProfile({ token: env.CF_PROFILE_TOKEN, account: target.account, namespace: target.namespace, actor, fetchFn });
   if (r.error) return { error: r.error, silentMs };
   const key = profileKey(now);

@@ -34,17 +34,17 @@ await t('off without the optional token: nothing is called, the black box says w
 
 await t('account and Engine namespace are looked up with the token (read-only GETs); settings win when set', async () => {
   const api = fakeApi();
-  assert.deepEqual(await profileTarget({ env: { CF_PROFILE_TOKEN: 'tok' }, fetchFn: api }), { account: 'acc1', namespace: 'nsEng' });
+  assert.deepEqual(await profileTarget({ env: { CF_PROFILE_TOKEN: 'tok' }, fetchFn: api, ids: null }), { account: 'acc1', namespace: 'nsEng' });
   assert.ok(api.calls.every((c) => c.method === 'GET' && c.auth === 'Bearer tok'));
   const api2 = fakeApi();
   assert.deepEqual(await profileTarget({ env: { CF_PROFILE_TOKEN: 'tok', CF_ACCOUNT_ID: 'a9', CF_ENGINE_NAMESPACE: 'n9' }, fetchFn: api2 }), { account: 'a9', namespace: 'n9' });
   assert.equal(api2.calls.length, 0);
-  await assert.rejects(profileTarget({ env: { CF_PROFILE_TOKEN: 'tok' }, fetchFn: fakeApi({ accounts: [{ id: 'a' }, { id: 'b' }] }) }), /set CF_ACCOUNT_ID/);
+  await assert.rejects(profileTarget({ env: { CF_PROFILE_TOKEN: 'tok' }, fetchFn: fakeApi({ accounts: [{ id: 'a' }, { id: 'b' }] }), ids: null }), /set CF_ACCOUNT_ID/);
 });
 
 await t('one 20 s CPU profile of the engine instance, saved to R2 blackbox/profiles/', async () => {
   const api = fakeApi(), r2 = fakeR2(), now = Date.parse('2026-12-07T15:04:13Z');
-  const r = await captureSilentEngine({ env: { CF_PROFILE_TOKEN: 'tok', ARCHIVE: r2 }, actor: ACTOR, silentMs: 61_000, now, fetchFn: api });
+  const r = await captureSilentEngine({ env: { CF_PROFILE_TOKEN: 'tok', ARCHIVE: r2 }, actor: ACTOR, silentMs: 61_000, now, fetchFn: api, ids: null });
   assert.equal(r.key, 'blackbox/profiles/2026-12-07T15-04-13Z-cpu.pprof.gz');
   assert.equal(r.key, profileKey(now));
   assert.ok(r.key.startsWith(PROFILE_PREFIX));
@@ -62,6 +62,20 @@ await t('failures never throw: refused token, bad id', async () => {
   assert.match(r.error, /Authentication error/);
   assert.match((await captureProfile({ token: 't', account: 'a', namespace: 'n', actor: 'nope', fetchFn: fakeApi() })).error, /not a Durable Object id/);
   assert.match(describeIncident([1, 'info', 'engine_profile', 'cro', r]), /FAILED: Authentication error/);
+});
+
+
+// PR #185: PR #184 added two [vars] and dts-bot hit 129 text bindings (vars + secrets), over Cloudflare's 128: the
+// deploy failed. dts-bot has 11 secrets (7 Dec); keep [vars] at 116 or fewer, or the next deploy fails the same way.
+await t('wrangler.toml [vars] stay under the 128 text-binding limit; profile ids default to constants', async () => {
+  const { readFileSync } = await import('node:fs');
+  const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  const vars = toml.split(/^\[vars\]$/m)[1].split(/^\[/m)[0].split('\n').filter((l) => /^[A-Z_0-9]+\s*=/.test(l));
+  assert.ok(vars.length <= 116, `${vars.length} [vars] + 11 secrets > 128 text bindings`);
+  let called = 0;
+  const target = await profileTarget({ env: { CF_PROFILE_TOKEN: 'tok' }, fetchFn: async () => { called++; throw new Error('no lookup expected'); } });
+  assert.deepEqual(target, { account: 'f0f93887ea8fee7008c7ebafef08aa8f', namespace: '67813b4daff840aea38cde75f29125ae' });
+  assert.equal(called, 0);
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
