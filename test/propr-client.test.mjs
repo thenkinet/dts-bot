@@ -7,8 +7,13 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 const KEY = 'pk_live_test_only';
 
-function fakePropr({ attempt = { status: 'active', accountId: 'urn:prp-account:abc12345', initialBalance: '5000', balance: '5012.5', totalPnl: '12.5' },
-  positions = [{ asset: 'BTC', positionSide: 'long', quantity: '0.025', entryPrice: '90000', markPrice: '90500', unrealizedPnl: '12.5', cumulativeTradingFees: '1.69' }, { asset: 'BTC', positionSide: 'short', quantity: '0' }],
+function fakePropr({ attempt = { attemptId: 'urn:prp-attempt:1', status: 'active', accountId: 'urn:prp-account:abc12345' },
+  detail = { currentPhase: { order: 1, status: 'active', startingBalance: '5000', startedAt: '2026-12-06T14:00:00Z' } },
+  positions = [
+    { status: 'open', asset: 'BTC', positionSide: 'long', quantity: '0.025', entryPrice: '90000', markPrice: '90500', unrealizedPnl: '12.5', realizedPnl: '0', cumulativeTradingFees: '1.69', cumulativeFunding: '-0.1', createdAt: '2026-12-07T08:00:00Z' },
+    { status: 'open', asset: 'BTC', positionSide: 'short', quantity: '0', realizedPnl: '0', cumulativeTradingFees: '0', createdAt: '2026-12-07T08:00:00Z' },
+    { status: 'closed', asset: 'BTC', positionSide: 'long', quantity: '0', realizedPnl: '20', cumulativeTradingFees: '3.4', cumulativeFunding: '0', createdAt: '2026-12-06T15:00:00Z' },
+    { status: 'closed', asset: 'BTC', positionSide: 'long', quantity: '0', realizedPnl: '999', cumulativeTradingFees: '0', createdAt: '2026-12-01T15:00:00Z' }],
   orders = [], down = false } = {}) {
   const calls = [];
   let clock = 0;
@@ -21,6 +26,7 @@ function fakePropr({ attempt = { status: 'active', accountId: 'urn:prp-account:a
     if (p === '/health') return json({ status: 'OK' });
     if (init.headers['X-API-Key'] !== KEY) return json({ message: 'unauthorized' }, 401);
     if (p === '/challenge-attempts') return json({ data: attempt ? [attempt] : [] });
+    if (p.startsWith('/challenge-attempts/')) return json({ ...attempt, ...detail });
     if (p.endsWith('/positions')) return json({ data: positions });
     if (p.endsWith('/orders')) return json({ data: orders });
     return json({ message: 'not found' }, 404);
@@ -46,13 +52,25 @@ await t('/propr: round trip, balance, positions (zero ones left out), no orders;
   assert.equal(L.ping.n, 3);
   assert.match(txt, /READ ONLY/);
   assert.match(txt, /round trip 40 ms/);
-  assert.match(txt, /Balance: 5,012\.50 USD \(start 5,000\.00\)/);
+  assert.match(txt, /phase 1/);
+  // PR #170: balance = 5,000 + realized 20 - fees (1.69 + 3.4) + funding -0.1 = 5,014.81 (the 999 is before this phase)
+  assert.match(txt, /Balance: 5,014\.81 USD \(start 5,000\.00, realized 20\.00, fees 5\.09, funding -0\.10\)/);
+  assert.match(txt, /Equity: 5,027\.31 USD \(balance \+ open PnL 12\.50\)/);
+  assert.match(txt, /Profit\/loss: 27\.31 USD \(0\.55%\)/);
   assert.match(txt, /BTC long 0\.025/);
   assert.doesNotMatch(txt, /short 0\b/);
   assert.match(txt, /Open orders: none/);
   assert.ok(f.calls.every((x) => !x.url.includes(KEY)), 'key never in a URL');
   assert.ok(!txt.includes(KEY), 'key never shown');
   assert.equal(f.calls.find((x) => x.url.endsWith('/health')).init.headers['X-API-Key'], undefined, 'health without the key');
+});
+
+await t('PR #170: a fresh $5k challenge with no trades: balance and equity 5,000.00; no phase found -> says so', async () => {
+  const f = fakePropr({ positions: [] });
+  const txt = describePropr(await proprLook(new ProprClient({ key: KEY, fetcher: f.fetcher, now: f.now })));
+  assert.match(txt, /Balance: 5,000\.00 USD/); assert.match(txt, /Equity: 5,000\.00 USD/); assert.match(txt, /Positions: none/);
+  const g = fakePropr({ detail: {} });
+  assert.match(describePropr(await proprLook(new ProprClient({ key: KEY, fetcher: g.fetcher, now: g.now }))), /Balance: not given by Propr/);
 });
 
 await t('no key: only the public health check, and says how to add the key', async () => {
