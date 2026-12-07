@@ -86,7 +86,7 @@ await t('Worker cron (PR #114): no bucket = nothing; with a bucket, whole hours 
   const bucket = { list: async () => ({ objects: [], truncated: false }), put: async (k) => { puts.push(k); }, get: async () => null };
   const reads = [];
   const engines = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { reads.push(String(u)); return Response.json([]); } }) };
-  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off', ARCHIVE_ACCOUNT_HISTORY: 'off' }), ctx);
+  await worker.scheduled({ scheduledTime: Date.parse('2026-12-04T12:05:00Z') }, env({ ARCHIVE: bucket, ENGINE: engines, H1_KEEP_DAYS: '1', ARCHIVE_PARADEX_HISTORY: 'off', ARCHIVE_ACCOUNT_HISTORY: 'off', LOOKUPS_CRON: 'off' }), ctx);   // PR #179: look-ups tested in lookups.test.mjs
   await Promise.all(waits);
   // PR #137: the first call is the watchdog asking the engine's state; then only archive reads.
   assert.equal(reads[0], 'https://engine/state');

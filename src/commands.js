@@ -20,14 +20,25 @@ import { blackbox, controlCall, engine, list, setLeaderCache, looksSet, paradex,
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
 import { telegram } from './telegram.js';
+import { lookupName, saveLookup } from './lookups.js';
 
 // PR #113: one place for the bot's commands, shared by Telegram and the DTS app. line: the command
 // ("/replay 12h"); out: where answers go: out.text(t) plain, out.pre(t) fixed-width; out.to/out.id: where a
 // background job (/replay, /flow) answers ('app' = the app's results list, else the Telegram chat).
+// PR #179: read-only look-ups also go to the private archive (lookups.js), so Claude reads them without a copy/paste.
 export async function runCommand(env, line, out) {
+  if (!env.ARCHIVE || !lookupName(line) || out.noArchive) return runCommandNow(env, line, out);
+  const parts = [];
+  const tee = { ...out, text: async (t) => { parts.push({ kind: 'text', text: String(t) }); return out.text(t); }, pre: async (t) => { parts.push({ kind: 'pre', text: String(t) }); return out.pre(t); } };
+  try { return await runCommandNow(env, line, tee); }
+  finally { await saveLookup(env.ARCHIVE, line, parts, { via: out.to === 'app' ? 'app' : out.to === 'archive' ? 'cron' : 'telegram' }).catch((e) => console.log(JSON.stringify({ event: 'lookup.save_failed', error: String(e?.message || e).slice(0, 120) }))); }
+}
+
+// The commands themselves.
+async function runCommandNow(env, line, out) {
   const cmd = line.trim().split(/\s+/)[0].replace(/@\w+$/, '');
   // PR #122: every command run is a line of the technical log (risk actions as warnings).
-  console.log(JSON.stringify({ event: 'command', cmd, args: line.trim().split(/\s+/).slice(1, 4).join(' ').slice(0, 40), via: out.to === 'app' ? 'app' : 'telegram',
+  console.log(JSON.stringify({ event: 'command', cmd, args: line.trim().split(/\s+/).slice(1, 4).join(' ').slice(0, 40), via: out.to === 'app' ? 'app' : out.to === 'archive' ? 'cron' : 'telegram',
     ...(['/killall', '/flatten', '/resume', '/latencytest', '/check'].includes(cmd) || (cmd === '/leader' && line.trim().split(/\s+/).length > 1) ? { level: 'warning' } : {}) }));
   if (cmd === '/logs') {
     // PR #122, read-only: the technical log: counts, the latest warnings and errors. "/logs 6" = last 6 hours.
