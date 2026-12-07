@@ -50,6 +50,8 @@ new_sqlite_classes = ["SmallBox"]
 # Route 3 (Gateway, Workers VPC binding EGRESS) is off for now: the build's API token is not
 # allowed to create VPC bindings ("credentials are not authorized for the requested VPC resource").
 # It comes back once that token has the Workers VPC permission.
+[vars]
+BOX_PASSTHROUGH = "on"   # PR #181 (cost): the small box passes the relay socket straight through (no second billed copy). "off" = old copy
 
 [observability]
 enabled = true

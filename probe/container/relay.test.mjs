@@ -37,6 +37,8 @@ assert.equal(best.at(-1).u, 49, 'the newest best bid/ask is delivered');
 const stats = await (await fetch('http://127.0.0.1:8080/where')).json().catch(() => null);
 assert.equal(stats?.relay?.messages, 55);
 assert.ok(stats.relay.merged >= 47);
+// PR #181: the small box's idle check asks how many relay sockets are open.
+assert.equal((await (await fetch('http://127.0.0.1:8080/clients')).json()).clients, 1);
 // PR #136: pack=1: a trade takes the waiting best bid/ask along as [best, trade]; nothing is lost, the newest
 // best bid/ask still arrives, every trade arrives once, in Binance's order.
 const gotP = [];

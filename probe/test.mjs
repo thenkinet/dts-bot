@@ -152,6 +152,29 @@ forgetPick();
   sb.sockets = 0;
   await sb.alarm(); assert.equal(destroyed, 1, 'idle 3 min, no socket: stopped hard');
   await sb.alarm(); assert.equal(destroyed, 1, 'already stopped: nothing to do');
+  // PR #181: passthrough (default): the relay socket is returned as is, and the idle check asks the container.
+  {
+    const ws = { fake: 'socket' }; let clients = 1; const alarms2 = []; let killed = 0;
+    const c2 = { running: true, images: { base: 'x' }, start() {},
+      getTcpPort: () => ({ fetch: async (u) => (String(u).endsWith('/clients') ? Response.json({ clients }) : String(u).endsWith('/ready') ? new Response('ok') : { webSocket: ws, status: 101 }) }),
+      async destroy() { killed++; this.running = false; } };
+    const pb = new SmallBox({ container: c2, storage: { setAlarm: async (t) => alarms2.push(t) } }, {});
+    const r = await pb.fetch(new Request('https://dts-probe/perp?slot=small-0', { headers: { Upgrade: 'websocket' } }));
+    assert.equal(r.webSocket, ws, 'passed straight through, no copy');
+    assert.equal(pb.sockets, 0, 'not counted here');
+    pb.lastUse -= SMALL_IDLE_MS;
+    await pb.alarm(); assert.equal(killed, 0, 'the container still has a relay socket: keeps running');
+    assert.ok(Date.now() - pb.lastUse < 1000, 'and counts as used');
+    pb.lastUse -= SMALL_IDLE_MS; clients = 0;
+    await pb.alarm(); assert.equal(killed, 1, 'no relay socket and idle: stopped');
+    // rollback: BOX_PASSTHROUGH = "off" goes back to copying (accepts both ends)
+    let accepted = 0; const inner = { accept() { accepted++; }, addEventListener() {} };
+    globalThis.WebSocketPair ??= class { constructor() { return { 0: { accept() { accepted++; }, addEventListener() {} }, 1: { accept() { accepted++; }, addEventListener() {} } }; } };
+    const c3 = { ...c2, running: true, getTcpPort: () => ({ fetch: async (u) => (String(u).endsWith('/ready') ? new Response('ok') : { webSocket: inner, status: 101 }) }) };
+    const ob = new SmallBox({ container: c3, storage: { setAlarm: async () => {} } }, { BOX_PASSTHROUGH: 'off' });
+    try { await ob.fetch(new Request('https://dts-probe/perp', { headers: { Upgrade: 'websocket' } })); } catch { /* Response 101 may be refused by Node */ }
+    assert.equal(ob.sockets, 1, 'old copy path counts the socket'); assert.ok(accepted >= 2);
+  }
   const boom = new SmallBox({ container: { running: false, images: { base: 'x' }, start() { this.running = true; }, getTcpPort: () => ({ fetch: async () => { throw new Error('not yet'); } }) }, storage: { setAlarm: async () => {} } }, {});
   const t0 = Date.now(); let fake = t0;
   await assert.rejects(boom.ready(() => (fake += 31_000)), /did not start in 30 s/);
