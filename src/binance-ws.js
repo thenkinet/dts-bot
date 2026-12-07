@@ -8,7 +8,12 @@ export const SPOT_HOST = 'https://data-stream.binance.vision/ws/';
 
 // One socket per stream, on the path PR #23 proved works (/ws/<stream>).
 // onEvent({ kind: 'bbo'|'trade', symbol, bid, ask, price, size, exchTs, at })
-export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setTimer }) {
+// PR #182 (cost, Thierry 7 Dec: yes): spot best bid/ask 10 times a second (depth5@100ms, the top 5 levels each
+// 100 ms) instead of on every change (bookTicker, ~235 msgs/s = ~$4.50 a month in Cloudflare message billing; now
+// ~10/s). Spot is a cross-check only: quoting follows the Binance perp, Hyperliquid is the backup, and the engine
+// saves its rows every 100 ms anyway. SPOT_BOOK = "live" goes back to bookTicker (rollback).
+export const SPOT_LIGHT_STREAM = (s) => `${s}@depth5@100ms`;
+export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setTimer, spotBook = 'live' }) {
   const s = symbol.toLowerCase();
   // silentMs (PR #59): an open stream silent this long is dropped and reopened. BTCUSDT moves many
   // times a second.
@@ -24,7 +29,15 @@ export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setT
   const trade = (m, at) => (Number(m.p) > 0
     ? { kind: 'trade', symbol: String(m.s || '').toUpperCase(), price: Number(m.p), size: Number(m.q), side: m.m ? 'SELL' : 'BUY', exchTs: Number(m.E ?? m.T) || null, tradeTs: Number(m.T) || null, id: m.a ?? null, at }
     : null);
-  return [make(`${s}@bookTicker`, book, 15_000), make(`${s}@aggTrade`, trade, 30_000)];
+  // depth5@100ms: { lastUpdateId, bids: [[price, qty] x5], asks: [...] }, no symbol, no time: our arrival stamp.
+  const top = (m, at) => {
+    const b = m?.bids?.[0], a = m?.asks?.[0];
+    return Number(b?.[0]) > 0 && Number(a?.[0]) > 0
+      ? { kind: 'bbo', symbol: symbol.toUpperCase(), bid: Number(b[0]), ask: Number(a[0]), bidSize: Number(b[1]), askSize: Number(a[1]), exchTs: null, at }
+      : null;
+  };
+  const best = spotBook === 'live' ? make(`${s}@bookTicker`, book, 15_000) : make(SPOT_LIGHT_STREAM(s), top, 15_000);
+  return [best, make(`${s}@aggTrade`, trade, 30_000)];
 }
 
 // Binance PERP (USDT-M), through the relay (PR #52). Binance refuses a Worker's own fetch (403), but
