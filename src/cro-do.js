@@ -13,12 +13,13 @@
 //     anywhere) and it says so once (CRITICAL since PR #173), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
-import { slot, controlCall, blackbox } from './common.js';
+import { slot, controlCall, blackbox, paradex } from './common.js';
+import { guardianCancel, guardianText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
 import { alert } from './telegram.js';
 import { cfStatus } from './cf-health.js';
 
 const EVENTS_KEEP = 200;
-const ALARM_MS = 60_000;
+const ALARM_MS = GUARD_CHECK_MS;   // PR #175: every 20 s (was 60 s), so the guardian acts ~60-80 s after the engine's last report
 
 export const croName = (env) => `cro${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
 export const croStub = (env) => (env.CRO ? env.CRO.get(env.CRO.idFromName(croName(env)), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined) : null);
@@ -62,6 +63,7 @@ export class Cro extends DurableObject {
     const events = (await st.get('events')) || [];
     for (const c of out.changes) events.push(c);
     const silent = await st.get('silentSince');
+    if (await st.get('guardedAt')) await st.delete('guardedAt');   // PR #175: the guardian may act again next time
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
     if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: backText(silent, t) }); }
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + ALARM_MS);
@@ -83,6 +85,12 @@ export class Cro extends DurableObject {
   async alarm() {
     const st = this.ctx.storage, now = Date.now();
     const last = await st.get('lastReportAt');
+    // PR #175: the guardian, once per silence: after GUARD_SILENT_MS without a report, if the bot is not paused,
+    // pause it and take our LIMIT orders off Paradex (stop losses untouched). See guardian.js.
+    if (last && now - last > GUARD_SILENT_MS && !(await st.get('guardedAt'))) {
+      await st.put('guardedAt', now);
+      try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
+    }
     if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
       await st.put('silentSince', now);
       // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
@@ -92,6 +100,22 @@ export class Cro extends DurableObject {
       if (bb) await bb.incidents([[now, 'critical', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
     }
     await st.setAlarm(now + ALARM_MS);
+  }
+
+  // PR #175: the guardian's action. Skipped when the bot is already paused (no live quotes) or has no Paradex account.
+  async guard(silentMs) {
+    const env = this.env;
+    const flag = await controlCall(env, '').catch(() => null);
+    const bb = blackbox(env);
+    if (flag?.halted || !env.PARADEX_ACCOUNT) {
+      if (bb) await bb.incidents([[Date.now(), 'info', 'guardian_idle', 'cro', { silentMs, why: flag?.halted ? 'bot paused' : 'no Paradex account' }]]).catch(() => {});
+      return { skipped: true };
+    }
+    const r = await guardianCancel({ px: (this.px || paradex)(env, { kill: true }), market: env.MARKET, halt: () => controlCall(env, '/halt?by=guardian'),
+      bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
+    if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
+    await this.say({ level: 'critical', text: guardianText(r, silentMs) });
+    return r;
   }
 
   // Read-only: every scope's bookkeeping and level, the last level changes, when the engine last reported.
