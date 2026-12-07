@@ -34,9 +34,9 @@ t('sized as a $5k Propr 1-Step: CRO paper balance $5,000, 6% drawdown $300, at m
   assert.ok(ptf.settings.enterBps >= 15, 'enters only past a round trip of Propr fees');
 });
 
-t('propr profile: 7.5 bp maker and taker, guessed 150 ms delays, own new-order cap under Propr 1,200 a minute', () => {
+t('propr profile: taker 4.5 bp, maker 1.5 bp (Propr support, 7 Dec), guessed 150 ms delays, own new-order cap under Propr 1,200 a minute', () => {
   const oms = applyProfile(new PaperOms({ exchange: new PaperExchange() }), 'propr');
-  assert.equal(oms.makerFeeBps, PROPR_FEES.makerFeeBps); assert.equal(oms.takerFeeBps, 7.5);
+  assert.equal(oms.makerFeeBps, 1.5); assert.equal(oms.takerFeeBps, 4.5); assert.equal(PROPR_FEES.takerFeeBps, 4.5);
   assert.equal(oms.exchange.ackMs, PROFILE_DELAYS.propr.ackMs);
   const b = new OrderBudget('propr');
   assert.equal(b.profile, 'propr');
@@ -54,7 +54,7 @@ t('runner gives a solo ptf slot the Propr fees; warms up 60 min, then a steady u
     snapshot: () => ({ apiVamp: mk.ref, apiBid: mk.ref - 3, apiAsk: mk.ref + 3, reference: { price: mk.ref, src: 'perp' } }) };
   const oms = new PaperOms({ idPrefix: 'ptf' }), ind = new Indicators();
   const r = new StrategyRunner(ptf, { strategy: trendEma, market, oms, ind });
-  assert.equal(oms.takerFeeBps, 7.5, 'Propr fee on the solo slot');
+  assert.equal(oms.takerFeeBps, 4.5, 'Propr fee on the solo slot');
   let tt = 0;
   const run = (minutes, slope) => { for (let i = 0; i < minutes * 60; i++, tt += 1000) { mk.ref += slope / 60; ind.onRef(tt, mk.ref); r.tick(tt); } };
   run(30, 0);
@@ -84,7 +84,7 @@ t('PR #169: ptf trades on Hyperliquid prices: HL best bid/ask and mid, Binance r
   assert.equal(viewFor({ id: 'trd' }, base, feed), base, 'Paradex slots unchanged');
 });
 
-t('PR #169: a ptf taker order fills at Hyperliquid best ask (not Paradex), with the Propr fee', () => {
+t('PR #169: a ptf taker order fills at Hyperliquid best ask (not Paradex), with the Propr taker fee (4.5 bp)', () => {
   const mk = { ref: 60_000 }, feed = { hl: null };
   const base = { gate: () => ({ ok: true, reasons: [] }),
     snapshot: () => ({ apiVamp: mk.ref + 50, apiBid: mk.ref + 40, apiAsk: mk.ref + 60, reference: { price: mk.ref, src: 'perp' } }) };
@@ -99,7 +99,7 @@ t('PR #169: a ptf taker order fills at Hyperliquid best ask (not Paradex), with 
   // Each fill at Hyperliquid's best ask at that moment (ref + 1), never Paradex's (ref + 60).
   for (const f of oms.fills) assert.equal(f.price, hlAsk.get(f.at), `fill at ${f.at}: ${f.price} vs HL ask ${hlAsk.get(f.at)}`);
   const feeRate = oms.fees / (0.025 * mk.ref) * 10_000;
-  assert.ok(feeRate > 7 && feeRate < 8.5, `~7.5 bp fees (${feeRate.toFixed(2)})`);
+  assert.ok(feeRate > 4.3 && feeRate < 4.7, `~4.5 bp taker fees (${feeRate.toFixed(2)})`);
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
