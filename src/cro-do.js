@@ -15,6 +15,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
 import { slot, controlCall, blackbox } from './common.js';
 import { alert } from './telegram.js';
+import { cfStatus } from './cf-health.js';
 
 const EVENTS_KEEP = 200;
 const ALARM_MS = 60_000;
@@ -86,7 +87,7 @@ export class Cro extends DurableObject {
       await st.put('silentSince', now);
       // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
       // first alert that sees it (~3 min), the watchdog's own CRITICAL waits for the next 10-min check.
-      await this.say({ level: 'critical', text: silentText(last, now) });
+      await this.say({ level: 'critical', text: `${silentText(last, now)}\n${(await cfStatus()).line}` });   // PR #174: + Cloudflare's status page
       const bb = blackbox(this.env);
       if (bb) await bb.incidents([[now, 'critical', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
     }
