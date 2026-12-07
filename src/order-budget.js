@@ -39,10 +39,10 @@ export const HOUR_MS = 3_600_000;
 // settings (fee_config, shown by the hourly watch) list a lower base rate (taker 2 bp, maker 0): we keep the fee page's.
 export const PRO_FEES = { makerFeeBps: 0.5, takerFeeBps: 4.5 };
 export const RETAIL_FEES = { makerFeeBps: 0, rpiFeeBps: 0, takerFeeBps: 0 };
-// PR #166: Propr's fees. Its API docs (docs/api.md, read 6 Dec 2026) say 0.075% on every fill, maker and taker; its
-// rulebook says Hyperliquid's own fees at cost (0.015% maker, 0.045% taker at base tier). UNVERIFIED which applies
-// (Thierry asks Propr support): we charge the higher one on paper, so a strategy that wins here wins either way.
-export const PROPR_FEES = { makerFeeBps: 7.5, rpiFeeBps: 7.5, takerFeeBps: 7.5 };
+// PR #166: Propr's fees. PR #170: CONFIRMED by Propr support (7 Dec 2026): Hyperliquid's base rates with no markup,
+// on crypto taker 0.045% (4.5 bp) and maker 0.015% (1.5 bp); the order panel shows each asset's rate. (Its API docs
+// said 0.075% on every fill: outdated.)
+export const PROPR_FEES = { makerFeeBps: 1.5, rpiFeeBps: 1.5, takerFeeBps: 4.5 };
 // PR #144 (quantpylib review, gap F): Paradex's delays by profile, for the paper exchange (paper-exchange.js). Measured
 // from Tokyo by /latencytest (30 Nov 2026; Retail: 8 samples, unverified beyond that): a Pro order rests ~14 ms after it
 // is sent and a cancel lands ~11 ms after; a Retail order (and a Retail taker order) waits Paradex's speed bump, ~315 ms

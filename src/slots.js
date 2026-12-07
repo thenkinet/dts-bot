@@ -72,9 +72,9 @@ export const STRATEGY_SLOTS = [
     settings: { fastMin: 5, slowMin: 20, enterBps: 3, exitBps: 1, targetLots: 4, durationMin: 5, slices: 5, limitBps: 10 } },
   // PR #166 (Thierry, 6 Dec 2026: "Let's build it", Propr challenge): the trend follower as it would run on a $5k
   // Propr Classic 1-Step account (Thierry 6 Dec 13:11: buys the $5k), alone, on paper. Same strategy file as trd, its own settings:
-  //   - Propr profile (order-budget.js): 7.5 bp on every fill (Propr's API docs; unverified vs its rulebook), Propr's
-  //     request limit, guessed 150 ms delays. A round trip costs ~15 bp, so it only enters when the fast average is
-  //     20 bp past the slow one (trd: 3 bp) and on slower averages (15 / 60 min), else fees eat it.
+  //   - Propr profile (order-budget.js): taker 4.5 bp, maker 1.5 bp (Propr support, 7 Dec: Hyperliquid's base fees, no
+  //     markup), Propr's request limit, guessed 150 ms delays. Its takers cost ~9 bp a round trip, so it only enters
+  //     when the fast average is 20 bp past the slow one (trd: 3 bp) and on slower averages (15 / 60 min).
   //   - Size of a $5k account: lots of 0.005 BTC, target 5 lots (0.025 BTC, ~0.45x leverage), never more than 10.
   //   - dailyLossUsd 150 = Propr's 3% of $5k: the CRO reads the paper balance from it (150 / 3% = $5,000), so its
   //     60/80/90% buffers and the 6% static drawdown ($300) are exactly the challenge's.
