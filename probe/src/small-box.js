@@ -17,6 +17,9 @@ export const SMALL_IDLE_MS = 3 * 60_000;   // stopped 3 minutes after the last u
 const CHECK_MS = 60_000;                   // the alarm's look while the container runs
 const READY_MS = 30_000;                   // how long a cold start may take before giving up
 const PORT = 8080;
+export const REROLL_HOME = 'NRT';             // PR #174: Tokyo, where Binance's and Paradex's servers are
+export const REROLL_GAP_MS = 10 * 60_000;     // at most one re-roll every 10 minutes...
+export const REROLL_MAX_DAY = 6;              // ...and 6 a day
 
 export class SmallBox extends DurableObject {
   constructor(ctx, env) {
@@ -43,7 +46,27 @@ export class SmallBox extends DurableObject {
     }
   }
 
+  // PR #174: "re-roll". The engine asks this when the relay's container does not run in Tokyo (NRT): the container is
+  // stopped, the engine's relay connection drops, and its reconnect starts a fresh container, which Cloudflare may place
+  // elsewhere. Safe to leave open on the internet: it does nothing while the container runs in Tokyo, at most once every
+  // REROLL_GAP_MS and REROLL_MAX_DAY times a day (counted here, so an engine restart cannot loop).
+  // UNVERIFIED: whether a restart under the "durable_object" policy can land in another city.
+  async reroll(now = Date.now()) {
+    const c = this.ctx.container;
+    if (!c?.running) return { done: false, reason: 'not running' };
+    let colo = null;
+    try { colo = /colo=([A-Z]{3})/.exec((await (await c.getTcpPort(PORT).fetch('http://container/where?quick=1')).json()).where || '')?.[1] ?? null; } catch { /* unknown */ }
+    if (colo === REROLL_HOME) return { done: false, reason: `already in ${REROLL_HOME}`, colo };
+    const past = ((await this.ctx.storage.get('rerolls')) || []).filter((t) => now - t < 86_400_000);
+    if (past.length && now - past.at(-1) < REROLL_GAP_MS) return { done: false, reason: `last re-roll ${Math.round((now - past.at(-1)) / 60_000)} min ago (gap ${REROLL_GAP_MS / 60_000} min)`, colo };
+    if (past.length >= REROLL_MAX_DAY) return { done: false, reason: `${past.length} re-rolls in 24 h (cap ${REROLL_MAX_DAY})`, colo };
+    await this.ctx.storage.put('rerolls', [...past, now]);
+    await c.destroy();
+    return { done: true, colo, today: past.length + 1 };
+  }
+
   async fetch(request) {
+    if (new URL(request.url).pathname === '/reroll') return Response.json(await this.reroll());
     this.touch();
     let port;
     try { port = await this.ready(); } catch (e) { return new Response(String(e.message || e), { status: 503 }); }

@@ -1,0 +1,160 @@
+// place-watch.js (PR #174): are the engine, the pause flag (Control) and the Binance perp relay still in Tokyo, and how
+// far is each trading venue from the engine? Thierry (7 Dec 2026): "make sure we have the lowest latency on both, by
+// choosing Tokyo, and that this is stable in time"; and the same check for each venue we add.
+//
+// Where things run = Cloudflare's airport code (colo). Tokyo = NRT. Paradex and Hyperliquid both match in AWS Tokyo.
+//   engine, Control  Durable Objects: they normally never move once created. Checked once an hour (one small request
+//                    each). Not in Tokyo = WARNING only: moving them is Thierry's decision (/placeprobe shows options).
+//   relay            the Binance perp container (dts-probe). It CAN land elsewhere when it restarts (deploy, crash).
+//                    Its city arrives in its hello and in its 30 s health note. Not in Tokyo = WARNING, then a
+//                    "re-roll": dts-probe restarts it, and the reconnect may land it elsewhere. At most once every
+//                    10 min and 3 times in 6 h from here (dts-probe adds its own cap: 6 a day, and never while in Tokyo).
+//                    Hyperliquid covers the ~1 s gap of each restart (the backup price).
+//   venues           round trip from the engine, best of 3, every 10 minutes (Paradex, Propr) or from Hyperliquid's own
+//                    ping/pong every 30 s (free: the ping is sent anyway). A venue slower than its limit 3 checks in a
+//                    row = WARNING; back under = INFO. A new venue = one line in VENUES + one way to ping it.
+//
+// Off the trading path: the checks run from the minute alarm, in the background, never awaited by a quote or an order.
+// Cost: ~10 small requests per 10 minutes, on wakeups that happen anyway (no new alarm): well under a cent a month.
+export const HOME = 'NRT';
+export const COLO_EVERY_MS = 60 * 60_000;      // engine + Control: once an hour (they do not move)
+export const VENUE_EVERY_MS = 10 * 60_000;     // Paradex + Propr round trips
+export const IN_A_ROW = 3;                     // venue slower than its limit this many checks in a row = WARNING
+export const REROLL_GAP_MS = 10 * 60_000;
+export const REROLL_MAX = 3;                   // re-rolls asked from here in REROLL_WINDOW_MS
+export const REROLL_WINDOW_MS = 6 * 3_600_000;
+
+// Each venue: where its servers are (as far as we know) and the round trip above which we warn (null = shown only).
+export const VENUES = {
+  paradex: { name: 'Paradex', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
+  hyperliquid: { name: 'Hyperliquid', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
+  propr: { name: 'Propr', where: 'unknown (its API is not in Tokyo: 28-92 ms seen)', warnMs: null },
+};
+export const RELAY_BINANCE_WARN_MS = 20;      // Binance's perp servers are in AWS Tokyo: ~5 ms from an NRT relay
+
+export const coloOf = (s) => /colo=([A-Z]{3})/.exec(String(s || ''))?.[1] ?? (/^[A-Z]{3}$/.test(String(s || '')) ? String(s) : null);
+
+export class PlaceWatch {
+  constructor({ alert = null, note = null, reroll = null, now = () => Date.now(), home = HOME } = {}) {
+    Object.assign(this, { alert, note, reroll, now, home });
+    this.parts = {};      // engine / control / relay: { colo, at, warned, ... }
+    this.venues = {};     // id: { ms, best, at, bad, good, warned, err }
+    this.rerolls = [];    // times this engine asked for a re-roll
+    this.rerollBusy = false;
+    this.lastColoAt = 0; this.lastVenueAt = 0;
+  }
+
+  // Due checks, for the minute alarm: { colo, venues } (true when that check should run now).
+  due(t = this.now()) {
+    return { colo: t - this.lastColoAt >= COLO_EVERY_MS, venues: t - this.lastVenueAt >= VENUE_EVERY_MS };
+  }
+
+  // engine or control: where it runs (Cloudflare trace text or a 3-letter code).
+  seeColo(part, where, t = this.now()) {
+    const colo = coloOf(where);
+    if (part === 'engine' || part === 'control') this.lastColoAt = t;
+    if (!colo) return;
+    const p = (this.parts[part] ||= { warned: false });
+    Object.assign(p, { colo, at: t });
+    const label = part === 'engine' ? 'The engine' : 'The pause flag (Control)';
+    if (colo !== this.home && !p.warned) {
+      p.warned = true;
+      this.note?.('place_off', { part, colo });
+      this.alert?.('warning', `LOCATION: ${label} runs in ${colo}, not Tokyo (${this.home}). Every Paradex round trip is longer from there. It is not moved automatically: /placeprobe shows where a new one would land, and moving it is your decision.`);
+    } else if (colo === this.home && p.warned) {
+      p.warned = false;
+      this.note?.('place_ok', { part, colo });
+      this.alert?.('info', `LOCATION: ${label} is back in Tokyo (${colo}).`);
+    }
+  }
+
+  // The relay's hello or health note: { slot, where, binanceRttMs? }.
+  seeRelay(e, t = this.now()) {
+    const colo = coloOf(e.where);
+    const p = (this.parts.relay ||= { warned: false });
+    if (e.slot) p.slot = e.slot;
+    if (e.binanceRttMs != null && Number.isFinite(Number(e.binanceRttMs))) p.binanceRttMs = Number(e.binanceRttMs);
+    if (!colo) return;
+    Object.assign(p, { colo, at: t });
+    if (colo === this.home) {
+      p.gaveUp = false;
+      if (p.warned) {
+        p.warned = false;
+        this.note?.('place_ok', { part: 'relay', colo, slot: p.slot });
+        this.alert?.('info', `LOCATION: the Binance perp relay ${p.slot || ''} is back in Tokyo (${colo})${p.binanceRttMs != null ? `, ${p.binanceRttMs} ms to Binance` : ''}.`);
+      }
+      return;
+    }
+    const recent = this.rerolls.filter((x) => t - x < REROLL_WINDOW_MS);
+    const canReroll = this.reroll && !this.rerollBusy && recent.length < REROLL_MAX && (!recent.length || t - recent.at(-1) >= REROLL_GAP_MS);
+    if (!p.warned) {
+      p.warned = true;
+      this.note?.('place_off', { part: 'relay', colo, slot: p.slot });
+      this.alert?.('warning', `LOCATION: the Binance perp relay ${p.slot || ''} runs in ${colo}, not Tokyo (${this.home}): the perp price arrives later.`
+        + (this.reroll ? ` Restarting it to try another place (at most ${REROLL_MAX} tries in ${REROLL_WINDOW_MS / 3_600_000} h, ${REROLL_GAP_MS / 60_000} min apart; Hyperliquid covers the ~1 s gaps).` : ''));
+    } else if (!canReroll && this.reroll && recent.length >= REROLL_MAX && !p.gaveUp) {
+      p.gaveUp = true;
+      this.note?.('relay_stuck', { colo, slot: p.slot, tries: recent.length });
+      this.alert?.('warning', `LOCATION: the Binance perp relay is still in ${colo} after ${recent.length} restarts. No more tries for now (next window in under ${REROLL_WINDOW_MS / 3_600_000} h). It still works, a few ms slower.`);
+    }
+    if (canReroll) this.askReroll(t);
+  }
+
+  async askReroll(t = this.now()) {
+    this.rerollBusy = true;
+    this.rerolls.push(t);
+    try {
+      const r = await this.reroll(this.parts.relay?.slot);
+      this.parts.relay.lastReroll = { at: t, ...r };
+      this.note?.('relay_reroll', { slot: this.parts.relay?.slot, ...r });
+    } catch (e) {
+      this.parts.relay.lastReroll = { at: t, done: false, reason: String(e?.message || e).slice(0, 120) };
+    } finally { this.rerollBusy = false; }
+  }
+
+  // A venue's round trip: { median|ms, best, err }.
+  seeVenue(id, r, t = this.now()) {
+    if (id !== 'hyperliquid') this.lastVenueAt = t;
+    const v = (this.venues[id] ||= { bad: 0, good: 0, warned: false });
+    const ms = r?.median ?? r?.ms ?? null, best = r?.best ?? ms;
+    Object.assign(v, { ms, best, at: t, err: r?.err || null });
+    if (ms == null) return;
+    const info = VENUES[id] || { name: id, warnMs: null };
+    if (info.warnMs == null) return;
+    const slow = best > info.warnMs;
+    v.bad = slow ? v.bad + 1 : 0;
+    v.good = slow ? 0 : v.good + 1;
+    if (!v.warned && v.bad >= IN_A_ROW) {
+      v.warned = true;
+      this.note?.('venue_slow', { venue: id, ms, best });
+      this.alert?.('warning', `LOCATION: ${info.name} is ${best} ms from the engine at best (limit ${info.warnMs} ms, ${IN_A_ROW} checks in a row). Its servers are in ${info.where}. Check where the engine runs (/feed).`);
+    } else if (v.warned && v.good >= IN_A_ROW) {
+      v.warned = false;
+      this.note?.('venue_ok', { venue: id, ms, best });
+      this.alert?.('info', `LOCATION: ${info.name} is close again, ${best} ms from the engine.`);
+    }
+  }
+
+  status() {
+    return { home: this.home, parts: this.parts, venues: this.venues, rerolls: this.rerolls.length };
+  }
+}
+
+// The /feed section, in plain words.
+export function describePlaces(s, t = Date.now()) {
+  if (!s) return [];
+  const ago = (at) => (at == null ? '' : ` (${Math.max(0, Math.round((t - at) / 60_000))} min ago)`);
+  const mark = (colo) => (colo == null ? '?' : colo === s.home ? `${colo} ✓ Tokyo` : `${colo} ✗ NOT Tokyo`);
+  const ms = (x) => (x == null ? '?' : `${Math.round(x)} ms`);
+  const r = s.parts.relay;
+  const lines = ['', `Where things run (checked every hour; venues every 10 min; home = Tokyo ${s.home}):`,
+    `engine          ${mark(s.parts.engine?.colo)}${ago(s.parts.engine?.at)}`,
+    `pause flag      ${mark(s.parts.control?.colo)}${ago(s.parts.control?.at)}`,
+    `perp relay      ${mark(r?.colo)}${r?.slot ? `, slot ${r.slot}` : ''}${r?.binanceRttMs != null ? `, ${ms(r.binanceRttMs)} to Binance` : ''}${s.rerolls ? `, ${s.rerolls} restart(s) asked` : ''}${r?.lastReroll ? ` (last: ${r.lastReroll.done ? 'restarted' : r.lastReroll.reason})` : ''}`,
+    'Round trip from the engine (best / typical), and where each venue is:'];
+  for (const [id, info] of Object.entries(VENUES)) {
+    const v = s.venues[id];
+    lines.push(`${info.name.padEnd(16)}${v ? (v.ms == null ? `no answer${v.err ? ` (${v.err})` : ''}` : `${ms(v.best)} / ${ms(v.ms)}${v.warned ? ' ✗ SLOW' : ''}`) : 'not measured yet'}  · ${info.where}`);
+  }
+  return lines;
+}

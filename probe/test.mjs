@@ -169,6 +169,33 @@ forgetPick();
   await worker.fetch(up('https://dts-probe/perp?slot=auto'), smallEnv);
   assert.equal(got.length, n0, '"auto" never asks the small test slot');
   forgetPick();
+  // PR #174: /reroll goes to small slots only
+  assert.equal((await worker.fetch(new Request('https://dts-probe/reroll?slot=relay-1'), smallEnv)).status, 400);
+}
+// PR #174: the re-roll restarts the small relay only when it is NOT in Tokyo, at most once in 10 min and 6 a day.
+{
+  const { REROLL_GAP_MS, REROLL_MAX_DAY } = await import('./src/small-box.js');
+  let colo = 'HKG', destroyed = 0;
+  const mem = new Map();
+  const container = { running: true, getTcpPort: () => ({ fetch: async () => Response.json({ where: `colo=${colo} loc=XX` }) }), async destroy() { destroyed++; this.running = true; } };
+  const sb = new SmallBox({ container, storage: { get: async (k) => mem.get(k), put: async (k, v) => mem.set(k, v), setAlarm: async () => {} } }, {});
+  let t = 1_000_000_000;
+  let r = await sb.reroll(t);
+  assert.deepEqual(r, { done: true, colo: 'HKG', today: 1 }); assert.equal(destroyed, 1);
+  r = await sb.reroll(t + 60_000);
+  assert.equal(r.done, false); assert.match(r.reason, /gap 10 min/);
+  for (let i = 1; i < REROLL_MAX_DAY; i++) assert.equal((await sb.reroll(t + i * REROLL_GAP_MS)).done, true);
+  r = await sb.reroll(t + REROLL_MAX_DAY * REROLL_GAP_MS);
+  assert.equal(r.done, false); assert.match(r.reason, /6 re-rolls in 24 h/);
+  assert.equal((await sb.reroll(t + 86_400_000 + REROLL_MAX_DAY * REROLL_GAP_MS)).done, true, 'a day later it may try again');
+  colo = 'NRT';
+  r = await sb.reroll(t + 2 * 86_400_000);
+  assert.deepEqual(r, { done: false, reason: 'already in NRT', colo: 'NRT' }, 'never restarts a relay that is in Tokyo');
+  container.running = false;
+  assert.equal((await sb.reroll(t)).reason, 'not running');
+  // routed by the Worker, before any start
+  const resp = await sb.fetch(new Request('http://container/reroll', { method: 'POST' }));
+  assert.equal((await resp.json()).reason, 'not running');
 }
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
