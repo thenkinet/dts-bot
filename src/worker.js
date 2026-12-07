@@ -36,6 +36,7 @@ import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
+import { cfStatus, copyBlackBox, cfAnalytics, CF_ANALYTICS_PREFIX } from './cf-health.js';
 import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
@@ -358,9 +359,25 @@ export default {
         ping: () => engine(env).fetch('https://engine/state').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); }),
         load: () => env.ARCHIVE.get(WATCH_KEY).then((o) => (o ? o.json() : null)),
         save: (st) => env.ARCHIVE.put(WATCH_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
-        alert: (level, text) => alert(env, level, text),
+        // PR #174: a CRITICAL also says what Cloudflare's public status page reports at that moment.
+        alert: async (level, text) => alert(env, level, level === 'critical' ? `${text}\n${(await cfStatus()).line}` : text),
         note: (kind, d) => blackbox(env)?.incidents([[Date.now(), kind === 'no_answer' ? 'critical' : 'info', kind, 'front door', d]]),   // PR #153
       }).then((r) => console.log(JSON.stringify({ event: 'engine.watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'engine.watch_failed', error: String(e?.message || e) })));
+    }
+    // PR #174: the black box's last 24 h copied to the private R2 archive (blackbox/), readable with Thierry's own
+    // Cloudflare connector without the app sign-in; and, only if the optional read-only token is set, Cloudflare's
+    // own hourly count of the engine's invocations by outcome (cf-analytics/). Neither touches the engine.
+    const bbStub = blackbox(env);
+    if (env.ARCHIVE && bbStub) {
+      await copyBlackBox({ read: (q) => bbStub.readIncidents(q), put: (k, v) => env.ARCHIVE.put(k, v, { httpMetadata: { contentType: 'application/json' } }) })
+        .then((r) => console.log(JSON.stringify({ event: 'blackbox.copy', ...r })))
+        .catch((e) => console.log(JSON.stringify({ event: 'blackbox.copy_failed', error: String(e?.message || e).slice(0, 200) })));
+    }
+    if (env.ARCHIVE && env.CF_ANALYTICS_TOKEN && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
+      const to = Math.floor(Date.now() / 3_600_000) * 3_600_000, from = to - 3_600_000;
+      const a = await cfAnalytics({ token: env.CF_ANALYTICS_TOKEN, account: env.CF_ACCOUNT_ID, from, to });
+      console.log(JSON.stringify({ event: 'cf.analytics', ...a }));
+      await env.ARCHIVE.put(`${CF_ANALYTICS_PREFIX}${new Date(from).toISOString().slice(0, 13)}.json`, JSON.stringify(a), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
     }
     // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.
     if (env.ARCHIVE && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
