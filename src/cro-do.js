@@ -10,14 +10,20 @@
 //   - the real account at flatten (90%): the CRO sets the pause flag itself (Control /halt?by=cro). Positions are
 //     not closed by it: /flatten does that (the live order path stays locked);
 //   - its own minute alarm: when the engine has not reported for TICKET_MS, every ticket has expired (no new risk
-//     anywhere) and it says so once (WARNING), and once more when the reports are back (INFO).
+//     anywhere) and it says so once (CRITICAL since PR #173), and once more when the reports are back (INFO).
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
-import { slot, controlCall, blackbox } from './common.js';
+import { slot, controlCall, blackbox, paradex, engineName, timed } from './common.js';
+import { guardianCancel, guardianText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
 import { alert } from './telegram.js';
+import { cfStatus } from './cf-health.js';
 
 const EVENTS_KEEP = 200;
-const ALARM_MS = 60_000;
+// PR #177: after this long without a report, the standby engine slot (ENGINE_STANDBY_SLOT) takes over, at most once
+// per FAILOVER_GAP_MS (no ping-pong if both are down).
+export const FAILOVER_MS = 180_000;
+export const FAILOVER_GAP_MS = 30 * 60_000;
+const ALARM_MS = GUARD_CHECK_MS;   // PR #175: every 20 s (was 60 s), so the guardian acts ~60-80 s after the engine's last report
 
 export const croName = (env) => `cro${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
 export const croStub = (env) => (env.CRO ? env.CRO.get(env.CRO.idFromName(croName(env)), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined) : null);
@@ -43,6 +49,14 @@ export function croMessage(c, book) {
   return { level: 'info', text: `CRO back to normal (${who}): ${used}.` };
 }
 
+// PR #173: the engine-silent alert and its all-clear, in plain words, with Malta times (UTC+1).
+const hm = (t) => new Date(t + 3_600_000).toISOString().slice(11, 16);
+export function silentText(last, now) {
+  return `ENGINE SILENT: no report to the CRO since ${hm(last)} (${Math.round((now - last) / 60_000)} min). Every ticket has expired, so nothing may add risk (paper and live). `
+    + 'Cloudflare usually restarts it by itself; if it is still silent in 15 min, roll back one version in the Cloudflare dashboard (dts-bot > Deployments). Details: /incidents.';
+}
+export const backText = (since, t) => `CRO: the engine reports again (silent alert raised at ${hm(since)}, back at ${hm(t)}); fresh tickets sent.`;
+
 export class Cro extends DurableObject {
   // RPC from the engine. reports: [{ scope, equity, limits | plan, base, capUsd, session, label }].
   // Returns { tickets, changes }: one ticket per scope, and the level changes of this report.
@@ -53,8 +67,9 @@ export class Cro extends DurableObject {
     const events = (await st.get('events')) || [];
     for (const c of out.changes) events.push(c);
     const silent = await st.get('silentSince');
+    if (await st.get('guardedAt')) await st.delete('guardedAt');   // PR #175: the guardian may act again next time
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
-    if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: 'CRO: the engine reports again; fresh tickets sent.' }); }
+    if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: backText(silent, t) }); }
     if (!(await st.getAlarm())) await st.setAlarm(Date.now() + ALARM_MS);
     for (const c of out.changes) {
       if (c.start) continue;
@@ -74,13 +89,64 @@ export class Cro extends DurableObject {
   async alarm() {
     const st = this.ctx.storage, now = Date.now();
     const last = await st.get('lastReportAt');
+    // PR #175: the guardian, once per silence: after GUARD_SILENT_MS without a report, if the bot is not paused,
+    // pause it and take our LIMIT orders off Paradex (stop losses untouched). See guardian.js.
+    if (last && now - last > GUARD_SILENT_MS && !(await st.get('guardedAt'))) {
+      await st.put('guardedAt', now);
+      try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
+    }
+    // PR #177: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
+    if (last && now - last > FAILOVER_MS && this.env.ENGINE_STANDBY_SLOT && now - ((await st.get('lastFailoverAt')) || 0) > FAILOVER_GAP_MS) {
+      await st.put('lastFailoverAt', now);
+      try { await this.failover(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.failover_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
+    }
     if (last && now - last > TICKET_MS && !(await st.get('silentSince'))) {
       await st.put('silentSince', now);
-      await this.say({ level: 'warning', text: `CRO: no report from the engine for ${Math.round((now - last) / 60_000)} min. Every ticket has expired, so nothing may add risk (paper and live). Check /status and /incidents.` });
+      // PR #173: CRITICAL, not WARNING. 7 Dec a Cloudflare-side freeze lasted 34 min (5 Dec: 45 min); this is the
+      // first alert that sees it (~3 min), the watchdog's own CRITICAL waits for the next 10-min check.
+      await this.say({ level: 'critical', text: `${silentText(last, now)}\n${(await cfStatus()).line}` });   // PR #174: + Cloudflare's status page
       const bb = blackbox(this.env);
-      if (bb) await bb.incidents([[now, 'warning', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
+      if (bb) await bb.incidents([[now, 'critical', 'cro_silent', 'cro', { lastReportAt: last }]]).catch(() => {});
     }
     await st.setAlarm(now + ALARM_MS);
+  }
+
+  // PR #175: the guardian's action. Skipped when the bot is already paused (no live quotes) or has no Paradex account.
+  async guard(silentMs) {
+    const env = this.env;
+    const flag = await controlCall(env, '').catch(() => null);
+    const bb = blackbox(env);
+    if (flag?.halted || !env.PARADEX_ACCOUNT) {
+      if (bb) await bb.incidents([[Date.now(), 'info', 'guardian_idle', 'cro', { silentMs, why: flag?.halted ? 'bot paused' : 'no Paradex account' }]]).catch(() => {});
+      return { skipped: true };
+    }
+    const r = await guardianCancel({ px: (this.px || paradex)(env, { kill: true }), market: env.MARKET, halt: () => controlCall(env, '/halt?by=guardian'),
+      bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
+    if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
+    await this.say({ level: 'critical', text: guardianText(r, silentMs) });
+    return r;
+  }
+
+  // PR #177: hand the lead to the other slot (home <-> standby), which also pauses the bot, then wake the new engine.
+  async failover(silentMs) {
+    const env = this.env;
+    const flag = await controlCall(env, '');
+    const fromSlot = flag?.leader ?? env.ENGINE_SLOT;
+    const toHome = String(fromSlot) === String(env.ENGINE_STANDBY_SLOT);
+    const toSlot = toHome ? env.ENGINE_SLOT : env.ENGINE_STANDBY_SLOT;
+    const after = await controlCall(env, `/leader?to=${toHome ? 'home' : encodeURIComponent(toSlot)}&by=cro`);
+    let woke = 'yes';
+    try {
+      const stub = env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: toSlot })), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+      const r = await timed(stub.fetch('https://engine/state'), 15_000, 'new engine');
+      if (!r.ok) woke = `HTTP ${r.status}`;
+    } catch (e) { woke = String(e?.message || e).slice(0, 80); }
+    const bb = blackbox(env);
+    if (bb) await bb.incidents([[Date.now(), 'critical', 'failover', 'cro', { from: fromSlot, to: toSlot, silentMs, woke, halted: Boolean(after?.halted) }]]).catch(() => {});
+    await this.say({ level: 'critical', text: `FAILOVER: the engine (slot ${fromSlot}) has been silent ${Math.round(silentMs / 60_000)} min, so the standby engine (slot ${toSlot}) now leads. `
+      + `New engine started: ${woke}. The bot is PAUSED (${after?.halted ? 'confirmed' : 'NOT confirmed'}); the old engine stands down if it wakes. `
+      + 'Check /feed and /status, then /resume. /leader shows or changes which slot leads.' });
+    return { from: fromSlot, to: toSlot, woke };
   }
 
   // Read-only: every scope's bookkeeping and level, the last level changes, when the engine last reported.

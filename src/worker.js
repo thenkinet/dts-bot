@@ -36,10 +36,12 @@ import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
+import { cfStatus, copyBlackBox, cfAnalytics, CF_ANALYTICS_PREFIX } from './cf-health.js';
 import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
+import { refreshLeader } from './common.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, blackbox, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
@@ -68,6 +70,9 @@ export default {
 
   async handle(request, env, ctx) {
     const url = new URL(request.url);
+    // PR #177: which engine slot leads (read from the pause flag at most every 30 s per isolate), so commands, the
+    // dashboard and the watchdog reach the standby engine after a takeover. Not on the trading path.
+    if (url.pathname !== '/health') await refreshLeader(env);
 
     if (url.pathname === '/health') {
       const secrets = Object.fromEntries([...SECRET_NAMES, ...OPTIONAL_SECRETS].map((n) => [n, looksSet(env[n])]));
@@ -352,15 +357,32 @@ export default {
   // still keeps go to the private R2 bucket, oldest first. The engine only answers short read calls; the compressing
   // and uploading happen here, off the trading thread.
   async scheduled(event, env, ctx) {
+    await refreshLeader(env, { force: true });   // PR #177: the watchdog pings the engine that leads
     // PR #137: first, is the engine answering? (a stuck engine is told to the phone, not found by chance)
     if (env.ARCHIVE) {
       await engineWatch({
         ping: () => engine(env).fetch('https://engine/state').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); }),
         load: () => env.ARCHIVE.get(WATCH_KEY).then((o) => (o ? o.json() : null)),
         save: (st) => env.ARCHIVE.put(WATCH_KEY, JSON.stringify(st), { httpMetadata: { contentType: 'application/json' } }),
-        alert: (level, text) => alert(env, level, text),
+        // PR #174: a CRITICAL also says what Cloudflare's public status page reports at that moment.
+        alert: async (level, text) => alert(env, level, level === 'critical' ? `${text}\n${(await cfStatus()).line}` : text),
         note: (kind, d) => blackbox(env)?.incidents([[Date.now(), kind === 'no_answer' ? 'critical' : 'info', kind, 'front door', d]]),   // PR #153
       }).then((r) => console.log(JSON.stringify({ event: 'engine.watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'engine.watch_failed', error: String(e?.message || e) })));
+    }
+    // PR #174: the black box's last 24 h copied to the private R2 archive (blackbox/), readable with Thierry's own
+    // Cloudflare connector without the app sign-in; and, only if the optional read-only token is set, Cloudflare's
+    // own hourly count of the engine's invocations by outcome (cf-analytics/). Neither touches the engine.
+    const bbStub = blackbox(env);
+    if (env.ARCHIVE && bbStub) {
+      await copyBlackBox({ read: (q) => bbStub.readIncidents(q), put: (k, v) => env.ARCHIVE.put(k, v, { httpMetadata: { contentType: 'application/json' } }) })
+        .then((r) => console.log(JSON.stringify({ event: 'blackbox.copy', ...r })))
+        .catch((e) => console.log(JSON.stringify({ event: 'blackbox.copy_failed', error: String(e?.message || e).slice(0, 200) })));
+    }
+    if (env.ARCHIVE && env.CF_ANALYTICS_TOKEN && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
+      const to = Math.floor(Date.now() / 3_600_000) * 3_600_000, from = to - 3_600_000;
+      const a = await cfAnalytics({ token: env.CF_ANALYTICS_TOKEN, account: env.CF_ACCOUNT_ID, from, to });
+      console.log(JSON.stringify({ event: 'cf.analytics', ...a }));
+      await env.ARCHIVE.put(`${CF_ANALYTICS_PREFIX}${new Date(from).toISOString().slice(0, 13)}.json`, JSON.stringify(a), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
     }
     // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.
     if (env.ARCHIVE && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {

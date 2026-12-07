@@ -24,7 +24,7 @@ import { StrategyRunner, attachRunner } from './runner.js';
 import { deskCovers, JOB_PREFIXES } from './data-run.js';
 import { backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, bookStarts, sameStart, SLOT_VIEWS, slotPrefixes, isSlotView } from './dashboard.js';
 import { attachSlotRecords } from './slot-view.js';
-import { controlCall, engineId, looksSet, paradex, retailParadex, timed } from './common.js';
+import { controlCall, engineId, engineName, looksSet, paradex, refreshLeader, retailParadex, timed } from './common.js';
 import { whereAmI } from './probes.js';
 import { alert, telegram } from './telegram.js';
 import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, fanOutHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
@@ -455,6 +455,20 @@ export class Engine extends DurableObject {
   }
 
   // PR #149: every route is a function in engine-routes.js (moved there word for word); fetch() only finds it.
+  // PR #177: is this object the home slot or the standby slot of the current region (as opposed to a retired one)?
+  isOwnSlot() {
+    const id = this.ctx.id.toString(), env = this.env;
+    return [env.ENGINE_SLOT, env.ENGINE_STANDBY_SLOT].filter((x) => x != null && x !== '')
+      .some((k) => env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })).toString() === id);
+  }
+
+  // PR #177: is this object the leader the pause flag names (c = the flag's answer)? Unknown = yes (home behaviour).
+  isLeader(c) {
+    if (!c || !('leader' in c)) return true;
+    const k = c.leader == null ? this.env.ENGINE_SLOT : c.leader;
+    return this.env.ENGINE.idFromName(engineName({ ...this.env, ENGINE_SLOT: k })).toString() === this.ctx.id.toString();
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const st = this.ctx.storage;
@@ -479,6 +493,17 @@ export class Engine extends DurableObject {
   }
 
   async alarm() {
+    // PR #177: which slot leads (the pause flag keeps it; read at most every 30 s). The home slot or the standby
+    // slot that is NOT the leader stands down without forgetting anything: feeds stopped, no trading (its order
+    // guard refuses too), checked again every minute, so it can lead again later (failback).
+    await refreshLeader(this.env);
+    if (this.ctx.id.toString() !== engineId(this.env).toString() && this.isOwnSlot()) {
+      if (this._h1) { this._h1.stop(); this._h1 = null; }
+      if (!this._stoodDown) { this._stoodDown = Date.now(); console.log(JSON.stringify({ event: 'engine.stood_down', level: 'warning', id: this.ctx.id.toString() })); this.bb()?.note('stood_down', { why: 'another engine slot leads (standby took over)' }, 'warning'); }
+      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      return;
+    }
+    if (this._stoodDown) { this._stoodDown = null; this.bb()?.note('leads_again', {}, 'warning'); }
     // A retired engine (ENGINE_REGION changed) stops its minute loop and forgets its state, so two
     // engines never manage the same account. Its disaster stops are left to the new engine.
     // Its saved H1 rows stay readable (/h1/export?region=<old>) for H1_KEEP_DAYS, then everything goes.
@@ -578,7 +603,8 @@ export class Engine extends DurableObject {
         await alert(env, 'warning', `Signal ${sig.id} refused: missing settings ${miss.join(', ')}.`);
         return;
       }
-      halted = (await controlCall(env, '')).halted;
+      const ctl = await controlCall(env, '');
+      halted = ctl.halted || (!this.isLeader(ctl) && { by: 'not the leading engine' });   // PR #177
     } catch (e) {
       const tries = (sig.startTries || 0) + 1;
       await st.delete('inflight');
@@ -765,6 +791,7 @@ export class Engine extends DurableObject {
     const [ctl, loss] = await Promise.allSettled([controlCall(this.env, ''), this.dailyLoss()]);
     if (ctl.status === 'rejected') throw ctl.reason;
     if (ctl.value.halted) return 'HALTED';
+    if (!this.isLeader(ctl.value)) return 'NOT THE LEADING ENGINE (another slot took over): no orders';   // PR #177
     if (loss.status === 'rejected') throw loss.reason;
     const d = loss.value;
     if (d.breached) return `MAX_DAILY_LOSS reached (lost ${d.loss.toFixed(2)} since ${d.date} 00:00 UTC): engine HALTED`;
