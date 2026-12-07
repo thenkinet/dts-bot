@@ -138,6 +138,9 @@ export class Engine extends DurableObject {
       await Promise.all([
         timed(whereAmI(), 5000, 'engine place').then((w) => pw.seeColo('engine', w)).catch(() => null),
         timed(controlCall(env, '/where'), 5000, 'control place').then((r) => pw.seeColo('control', r?.where)).catch(() => null),
+        // PR #180: the other engine slot (the standby while the home slot leads, or the home slot after a takeover).
+        ...this.otherSlots().map((k) => timed(env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined)
+          .fetch('https://engine/placeprobe?quick=1').then((r) => r.json()), 5000, 'standby place').then((r) => pw.seeColo('standby', r?.where)).catch(() => null)),
       ]);
     }
     if (d.venues) {
@@ -460,6 +463,13 @@ export class Engine extends DurableObject {
     const id = this.ctx.id.toString(), env = this.env;
     return [env.ENGINE_SLOT, env.ENGINE_STANDBY_SLOT].filter((x) => x != null && x !== '')
       .some((k) => env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })).toString() === id);
+  }
+
+  // PR #180: the own slots (home + standby) that are not this object, for the Tokyo check.
+  otherSlots() {
+    const env = this.env, id = this.ctx.id.toString();
+    return [env.ENGINE_SLOT, env.ENGINE_STANDBY_SLOT].filter((x) => x != null && x !== '')
+      .filter((k) => env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })).toString() !== id);
   }
 
   // PR #177: is this object the leader the pause flag names (c = the flag's answer)? Unknown = yes (home behaviour).

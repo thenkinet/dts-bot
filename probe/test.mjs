@@ -171,6 +171,11 @@ forgetPick();
   forgetPick();
   // PR #176: /reroll goes to small slots only
   assert.equal((await worker.fetch(new Request('https://dts-probe/reroll?slot=relay-1'), smallEnv)).status, 400);
+  // PR #180: /hop goes to the small slot only (the engine times it)
+  assert.equal((await worker.fetch(new Request('https://dts-probe/hop?slot=relay-1'), smallEnv)).status, 400);
+  const nh = got.length;
+  await worker.fetch(new Request('https://dts-probe/hop?slot=small-0'), smallEnv);
+  assert.deepEqual(got.at(-1), ['small-0', { locationHint: 'apac-ne' }]); assert.equal(got.length, nh + 1);
 }
 // PR #176: the re-roll restarts the small relay only when it is NOT in Tokyo, at most once in 10 min and 6 a day.
 {

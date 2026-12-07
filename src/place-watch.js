@@ -52,11 +52,11 @@ export class PlaceWatch {
   // engine or control: where it runs (Cloudflare trace text or a 3-letter code).
   seeColo(part, where, t = this.now()) {
     const colo = coloOf(where);
-    if (part === 'engine' || part === 'control') this.lastColoAt = t;
+    if (part === 'engine' || part === 'control' || part === 'standby') this.lastColoAt = t;
     if (!colo) return;
     const p = (this.parts[part] ||= { warned: false });
     Object.assign(p, { colo, at: t });
-    const label = part === 'engine' ? 'The engine' : 'The pause flag (Control)';
+    const label = part === 'engine' ? 'The engine' : part === 'standby' ? 'The standby engine' : 'The pause flag (Control)';   // PR #180: + standby
     if (colo !== this.home && !p.warned) {
       p.warned = true;
       this.note?.('place_off', { part, colo });
@@ -150,6 +150,7 @@ export function describePlaces(s, t = Date.now()) {
   const lines = ['', `Where things run (checked every hour; venues every 10 min; home = Tokyo ${s.home}):`,
     `engine          ${mark(s.parts.engine?.colo)}${ago(s.parts.engine?.at)}`,
     `pause flag      ${mark(s.parts.control?.colo)}${ago(s.parts.control?.at)}`,
+    ...(s.parts.standby ? [`standby engine  ${mark(s.parts.standby.colo)}${ago(s.parts.standby.at)}`] : []),
     `perp relay      ${mark(r?.colo)}${r?.slot ? `, slot ${r.slot}` : ''}${r?.binanceRttMs != null ? `, ${ms(r.binanceRttMs)} to Binance` : ''}${s.rerolls ? `, ${s.rerolls} restart(s) asked` : ''}${r?.lastReroll ? ` (last: ${r.lastReroll.done ? 'restarted' : r.lastReroll.reason})` : ''}`,
     'Round trip from the engine (best / typical), and where each venue is:'];
   for (const [id, info] of Object.entries(VENUES)) {

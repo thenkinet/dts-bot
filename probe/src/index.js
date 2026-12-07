@@ -209,6 +209,13 @@ export default {
       if (!env.SMALL || !SMALL_SLOTS.includes(slot)) return Response.json({ done: false, reason: 'only small slots re-roll ("auto" already picks Tokyo among the big ones)' }, { status: 400 });
       return box(env, slot).fetch(new Request('http://container/reroll', { method: 'POST' }));
     }
+    // PR #180: the hop to a small relay slot and back (the container answers "ok"), timed by the engine's slot search.
+    // Small slots only (they run anyway while the engine is connected); nothing reaches Binance.
+    if (url.pathname === '/hop') {
+      const slot = url.searchParams.get('slot');
+      if (!env.SMALL || !SMALL_SLOTS.includes(slot)) return new Response('small slots only', { status: 400 });
+      return box(env, slot).fetch(new Request('http://container/hop'));
+    }
     if (url.pathname === '/slots') {
       const r = await slots(env);
       if (url.searchParams.get('json')) return Response.json(r);

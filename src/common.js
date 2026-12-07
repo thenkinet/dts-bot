@@ -6,6 +6,7 @@ import { pingParadex } from './market-watch.js';
 import { VERSION } from './version.js';
 import { placeLabel } from './reports/feed.js';
 import { whereAmI } from './probes.js';
+import { venuePings } from './slot-search.js';
 
 // ---------- small helpers ----------
 export const enc = new TextEncoder();
@@ -67,11 +68,15 @@ export const engine = (env) => env.ENGINE.get(engineId(env), env.ENGINE_REGION ?
 export const controlName = (env) => `account${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
 
 // One probe answer, from inside a Durable Object.
-export async function placeProbe(storage, env) {
+// PR #180: an engine probe (venues = true) also measures Hyperliquid, Propr, Binance spot and the hop to the perp relay
+// (slot-search.js); quick = where only (the Tokyo check of the standby engine).
+export async function placeProbe(storage, env, { venues = false, quick = false } = {}) {
   if (!(await storage.get('probedAt'))) await storage.put('probedAt', Date.now());
   const where = placeLabel(await whereAmI());
+  if (quick) return { where };
   const p = await pingParadex(BASES[env.PARADEX_ENV] || BASES.prod, { n: 5, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
-  return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null };
+  const v = venues ? await venuePings(env).catch(() => null) : null;
+  return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null, ...(v ? { venues: v } : {}) };
 }
 export const PROBE_HINTS = ['apac-ne', 'apac'];
 export const PROBE_SLOTS = [1, 2, 3, 4, 5, 6];   // PR #177: 5 and 6 too, to find a Tokyo slot for the standby engine

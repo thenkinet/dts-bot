@@ -5,7 +5,8 @@ import { floorToStep, floorToTick, ceilToTick } from './paradex-client.js';
 import { syncDisasterStop, describeStop } from './disaster.js';
 import { binanceSymbol } from './market-watch.js';
 import { describeBinance } from './binance-stream.js';
-import { describePlaceProbe } from './reports/feed.js';
+import { describeSlotSearch, betterStep, BETTER_RUNS } from './slot-search.js';
+const SLOT_SEARCH_KEY = 'lookups/placeprobe/better.json';   // PR #180: the 3-hours-in-a-row counter
 import { describeEgress } from './egress-probe.js';
 import { LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { openInterest, describeOi } from './binance-rest.js';
@@ -16,10 +17,10 @@ import { SOURCES } from './archive/sources.js';
 import { describeIncidents } from './blackbox.js';
 import { croStub, describeCro } from './cro-do.js';
 import { ProprClient, proprLook, describePropr } from './propr-client.js';
-import { blackbox, controlCall, engine, list, setLeaderCache, looksSet, paradex, placeProbeAll, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
+import { blackbox, controlCall, engine, list, setLeaderCache, looksSet, paradex, placeProbeAll, leaderSlot, versionsNow, timed, ENGINE_WAIT_MS } from './common.js';
 import { binanceBoth, egressFromEngine } from './probes.js';
 import { stopBps } from './engine.js';
-import { telegram } from './telegram.js';
+import { telegram, alert } from './telegram.js';
 import { lookupName, saveLookup } from './lookups.js';
 
 // PR #113: one place for the bot's commands, shared by Telegram and the DTS app. line: the command
@@ -188,8 +189,18 @@ async function runCommandNow(env, line, out) {
   }
   if (cmd === '/resume') { await controlCall(env, '/resume'); await out.text('Resumed: halt flag cleared.'); }
   if (cmd === '/placeprobe') {
+    // PR #180: the slot search, per venue (slot-search.js). A better slot 3 hourly runs in a row = one WARNING; never a move.
     const rows = await placeProbeAll(env);
-    await out.pre(describePlaceProbe(rows, { region: env.ENGINE_REGION, engineSlot: env.ENGINE_SLOT, controlSlot: env.CONTROL_SLOT }));
+    const { text, rank } = describeSlotSearch(rows, { region: env.ENGINE_REGION, engine: leaderSlot(env), standby: env.ENGINE_STANDBY_SLOT });
+    await out.pre(text);
+    if (env.ARCHIVE) {
+      try {
+        const st = await env.ARCHIVE.get(SLOT_SEARCH_KEY).then((o) => (o ? o.json() : null));
+        const r = betterStep(st, rank.better, new Date().toISOString().slice(0, 13));
+        await env.ARCHIVE.put(SLOT_SEARCH_KEY, JSON.stringify(r.state), { httpMetadata: { contentType: 'application/json' } });
+        if (r.warn) await alert(env, 'warning', `LOCATION: slot ${rank.better.slot} (${rank.better.where || '?'}) has beaten the engine's slot by about ${Math.round(rank.better.gain)} ms (Paradex + relay hop + Hyperliquid) for ${BETTER_RUNS} hours in a row. Nothing moves by itself: /placeprobe shows the details, and moving is your decision (a PR, while flat).`);
+      } catch { /* the search itself is already answered */ }
+    }
   }
   if (cmd === '/latencytest') {
     // Real orders, so two steps: "/latencytest" explains, "/latencytest go [cycles]" runs.
