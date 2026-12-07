@@ -29,7 +29,8 @@ export const BB_QUIET_MS = 5_000;        // a feed connection open but silent th
 export const BB_COLS = ['t', 'level', 'kind', 'where', 'detail'];
 
 const LEVEL = { start: 'warning', drop: 'warning', retry: 'warning', reconnect: 'info', quiet: 'info', stall: 'warning', freeze: 'critical',
-  slow: 'warning', feed_alert: 'warning', no_answer: 'critical', answer_again: 'info', silent: 'critical', back: 'warning', error: 'error', relay_busy: 'warning', relay_ok: 'info' };
+  slow: 'warning', feed_alert: 'warning', no_answer: 'critical', answer_again: 'info', silent: 'critical', back: 'warning', error: 'error', relay_busy: 'warning', relay_ok: 'info',
+  place_off: 'warning', place_ok: 'info', relay_reroll: 'info', relay_stuck: 'warning', venue_slow: 'warning', venue_ok: 'info' };   // PR #176
 
 // Only these request settings are kept with a slow request (never a token or an id).
 const SAFE_PARAMS = ['range', 'tf', 'hours', 'book', 'kind', 'full', 'part', 'from', 'to'];
@@ -138,6 +139,13 @@ export function describeIncident(row) {
     case 'freeze': return `ENGINE FROZEN or paused ${dur(d.lateMs)} (from ${hms(d.from)}): its own timer did not run in all that time.`;
     case 'slow': return `Slow request ${d.path}: ${dur(d.ms)}${d.status ? `, answer ${d.status}` : ''}.${more}`;
     case 'relay_busy': return `Binance perp relay ${d.slot} STRUGGLING: CPU ${d.busy ?? '?'}% busy, timer delay ${d.lagMs ?? '?'} ms, ${d.perS ?? '?'} msgs/s (two reports in a row).${more}`;
+    // PR #176 (place-watch.js): where things run, venue round trips.
+    case 'place_off': return `${d.part === 'relay' ? `Binance perp relay ${d.slot || ''}` : d.part} runs in ${d.colo}, NOT Tokyo.${more}`;
+    case 'place_ok': return `${d.part === 'relay' ? `Binance perp relay ${d.slot || ''}` : d.part} back in Tokyo (${d.colo}).${more}`;
+    case 'relay_reroll': return `Binance perp relay ${d.slot || ''} restart asked (was in ${d.colo || '?'}): ${d.done ? 'restarted' : `not done, ${d.reason || '?'}`}.${more}`;
+    case 'relay_stuck': return `Binance perp relay still in ${d.colo} after ${d.tries} restarts: no more tries for now.${more}`;
+    case 'venue_slow': return `${d.venue} slow from the engine: ${d.best} ms at best.${more}`;
+    case 'venue_ok': return `${d.venue} close again: ${d.best} ms.${more}`;
     case 'relay_ok': return `Binance perp relay ${d.slot} fine again: CPU ${d.busy ?? '?'}% busy, timer delay ${d.lagMs ?? '?'} ms.${more}`;
     case 'feed_alert': return `Feed alert sent: ${String(d.text || '').replace(/\s+/g, ' ').slice(0, 160)}`;
     case 'no_answer': return `ENGINE NOT ANSWERING (seen by the 10-min check from the front door): ${d.error || ''}, for ${d.minutes ?? '?'} min so far.`;

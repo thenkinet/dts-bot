@@ -11,6 +11,7 @@ import { HubViewer } from './hub-viewer.js';
 import { describeDepthSize } from './depth-size.js';
 import { h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './recorder.js';
 import { describeFeed } from './reports/feed.js';
+import { describePlaces } from './place-watch.js';
 import { egressProbe } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { describeMaker, describeBooks } from './maker.js';
@@ -188,7 +189,7 @@ export async function routeFeed(eng, url, request) {
   if (url.searchParams.get('json')) {
     const drop = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'curve').map(([k, x]) => [k, drop(x)])) : v);
     const slim = drop(lags);
-    return Response.json({ ...h.status(), leadLag: slim, busy: eng._busy?.status() ?? null, desk: eng.deskLink()?.status() ?? null });
+    return Response.json({ ...h.status(), place: eng._place?.status() ?? null, leadLag: slim, busy: eng._busy?.status() ?? null, desk: eng.deskLink()?.status() ?? null });
   }
   // Both books over REST at the same moment, to check the live binary feed against.
   const cfg = h1Config(eng.env);
@@ -206,7 +207,7 @@ export async function routeFeed(eng, url, request) {
   const ping = await timed(pingParadex(base, { n: 7, fetchFn: (u, i) => fetch(u, i) }), 5000, 'paradex pings').catch(() => null);
   // PR #125: since when the desk holds everything (/replay, /flow, /export and the archive read there after that).
   const cov = eng.deskLink() ? await timed(eng.deskStub().coverage(), 3000, 'desk').catch(() => null) : null;
-  return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}\n\n${describeBusy(eng._busy?.status())}\n${describeDesk(eng.deskLink()?.status(), cov)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  return new Response(`${describeFeed(h.status(), lags, rest, ping, ctrl)}${eng._place ? describePlaces(eng._place.status()).join('\n') : ''}\n\n${describeBusy(eng._busy?.status())}\n${describeDesk(eng.deskLink()?.status(), cov)}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
 }
 
 // PR #62, read-only: the recorded data from Telegram, no Terminal. Both run in the background and answer
