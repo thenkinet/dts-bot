@@ -305,4 +305,33 @@ await t('PR #164: alert texts: real account shrink/pause WARNING, flatten CRITIC
   assert.equal(croMessage({ scope: 'account', start: true, to: 'allow' }, b), null);
 });
 
+await t('PR #175: the guardian acts once per silence, after 60 s, only when the bot is not paused', async () => {
+  const mk = (halted) => {
+    const m = new Map(); let alarm = null; const flags = [];
+    const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+    const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { flags.push(String(u)); return Response.json({ halted: halted || /halt/.test(String(u)) ? { by: 'x' } : null }); } }) };
+    const cro = new Cro({ storage }, { CONTROL, PARADEX_ACCOUNT: '0xabc', MARKET: 'BTC-USD-PERP' });
+    const said = []; cro.say = async (x) => { said.push(x); };
+    const cancelled = [];
+    cro.px = () => ({ openOrders: async () => ({ results: cancelled.length ? [] : [{ id: 'q1', market: 'BTC-USD-PERP', type: 'LIMIT', status: 'OPEN' }] }), cancelOrder: async (id) => { cancelled.push(id); },
+      market: async () => ({ price_tick_size: '0.1', order_size_increment: '0.0001' }), positions: async () => ({ results: [] }) });
+    return { cro, said, cancelled, flags };
+  };
+  const real = Date.now;
+  try {
+    const a = mk(false);
+    Date.now = () => T0; await a.cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    Date.now = () => T0 + 50_000; await a.cro.alarm();
+    assert.equal(a.cancelled.length, 0, 'not before 60 s');
+    Date.now = () => T0 + 61_000; await a.cro.alarm(); await a.cro.alarm();
+    assert.deepEqual(a.cancelled, ['q1'], 'once per silence');
+    assert.ok(a.flags.some((u) => /halt\?by=guardian/.test(u)), 'the pause flag is set');
+    assert.equal(a.said.filter((x) => /GUARDIAN/.test(x.text)).length, 1); assert.equal(a.said.find((x) => /GUARDIAN/.test(x.text)).level, 'critical');
+    const b = mk(true);
+    Date.now = () => T0; await b.cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    Date.now = () => T0 + 61_000; await b.cro.alarm();
+    assert.equal(b.cancelled.length, 0, 'a paused bot has no live quotes: nothing touched');
+  } finally { Date.now = real; }
+});
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
