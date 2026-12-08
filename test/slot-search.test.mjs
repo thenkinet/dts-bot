@@ -1,6 +1,6 @@
 // PR #180: the slot search (slot-search.js): venue pings, best slot per venue and overall, the 3-hours-in-a-row warning.
 import assert from 'node:assert/strict';
-import { tries, venuePings, rankSlots, describeSlotSearch, betterStep, overallOf, BETTER_RUNS, HL_INFO, BINANCE_TIME } from '../src/slot-search.js';
+import { tries, venuePings, proprPings, proprPlaces, rankSlots, describeSlotSearch, betterStep, overallOf, BETTER_RUNS, HL_INFO, BINANCE_TIME } from '../src/slot-search.js';
 import { PlaceWatch, describePlaces } from '../src/place-watch.js';
 
 // tries: best and typical; failures counted out
@@ -83,5 +83,26 @@ assert.match(describeSlotSearch([row('apac-ne', 3, 'NRT', 8, 3, 6)], cur).text, 
   assert.match(describePlaces(pw.status()).join('\n'), /standby engine  NRT ✓ Tokyo/);
   pw.seeColo('standby', 'colo=ICN loc=KR');
   assert.match(alerts[0], /The standby engine runs in ICN, not Tokyo/);
+}
+// PR #186: probes outside Asia measure Propr only, are listed apart, never ranked for the engine
+{
+  const seen = [];
+  const v = await proprPings({}, { fetchFn: async (u) => { seen.push(u); return new Response('{}'); }, n: 2 });
+  assert.deepEqual(Object.keys(v), ['propr']); assert.equal(seen.length, 2); assert.ok(seen.every((u) => /\/health$/.test(u)));
+  assert.deepEqual(await proprPings({ PLACE_PROPR: 'off' }), {});
+  const far = (hint, slot, where, prp) => ({ kind: 'far', hint, slot, where, venues: { propr: { best: prp } } });
+  const rows2 = [...rows, far('weur', 1, 'AMS (NL)', 12), far('weur', 2, 'FRA (DE)', 5), far('enam', 1, 'IAD (US)', 90), { kind: 'far', hint: 'eeur', slot: 3, error: 'nope' }];
+  const r2 = rankSlots(rows2, cur);
+  assert.equal(r2.top.slot, 'apac-ne ~1', 'far probes never win the engine ranking');
+  assert.equal(r2.best.propr.slot, 'apac-ne ~5', 'engine table: Asia only');
+  const pp = proprPlaces(rows2);
+  assert.deepEqual(pp[0], { slot: 'weur ~2', where: 'FRA (DE)', ms: 5, far: true });
+  const t2 = describeSlotSearch(rows2, cur).text;
+  assert.match(t2, /Propr from outside Asia, fastest first/);
+  assert.match(t2, /weur ~2 +FRA \(DE\) +  5 ms\n  weur ~1 +AMS \(NL\) +12 ms/);
+  assert.match(t2, /eeur ~3 +\? +error: nope/);
+  assert.match(t2, /Propr is closest from weur ~2 \(FRA \(DE\)\), 5 ms\./);
+  assert.match(t2, /Pause flags: apac-ne ~4 NRT \(JP\)\n/, 'far probes are not pause flags');
+  assert.doesNotMatch(describeSlotSearch(rows, cur).text, /outside Asia/);
 }
 console.log('slot-search: all passed');

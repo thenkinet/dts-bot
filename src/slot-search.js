@@ -54,6 +54,20 @@ export async function venuePings(env, { fetchFn = (u, i) => fetch(u, i), n = 3 }
   return out;
 }
 
+// PR #186: Propr only, for the probes outside Asia (FAR_PROBES in common.js).
+export async function proprPings(env, { fetchFn = (u, i) => fetch(u, i), n = 3 } = {}) {
+  if (env.PLACE_PROPR === 'off') return {};
+  const c = new ProprClient({ base: env.PROPR_API, fetcher: fetchFn });
+  return { propr: await tries(() => c.health(), n) };
+}
+
+// PR #186: Propr from every probe (Asia and the far ones), fastest first: [{ slot, where, ms, far }].
+export function proprPlaces(rows) {
+  return rows.filter((r) => (r.kind === 'engine' || r.kind === 'far') && !r.error && r.venues?.propr?.best != null)
+    .map((r) => ({ slot: `${r.hint} ~${r.slot}`, where: r.where || null, ms: r.venues.propr.best, far: r.kind === 'far' }))
+    .sort((a, b) => a.ms - b.ms);
+}
+
 // Each engine row as { hint, slot, where, venues: { paradex: {best, median}, ... } }.
 export function engineRows(rows) {
   return rows.filter((r) => r.kind === 'engine' && !r.error).map((r) => ({
@@ -91,7 +105,9 @@ export function describeSlotSearch(rows, current = {}) {
   const ms = (x) => (x == null ? '  ?' : String(Math.round(x)).padStart(3));
   const cols = VENUE_ORDER.map((v) => ({ paradex: 'Pdx', hyperliquid: ' HL', relay: 'Rly', binance: 'Bin', propr: 'Prp' })[v]);
   const tag = (row) => (row === r.leader ? ' ← engine' : row === r.standby ? ' ← standby' : '');
-  const flags = rows.filter((x) => x.kind !== 'engine');
+  const flags = rows.filter((x) => x.kind === 'pause flag');
+  const far = rows.filter((x) => x.kind === 'far');
+  const pp = proprPlaces(rows);
   const L = [
     `Slot search: where would an engine be fastest? (read-only; engine ${current.region || '-'} ~${current.engine || '-'}, standby ~${current.standby || '-'})`,
     'Best round trip from each candidate slot, ms. Pdx Paradex, HL Hyperliquid, Rly hop to the Binance perp relay, Bin Binance spot, Prp Propr. All = Pdx + Rly + HL.',
@@ -105,6 +121,9 @@ export function describeSlotSearch(rows, current = {}) {
     r.top ? `Best overall: ${r.top.slot} (${r.top.where || '?'}), ${Math.round(r.top.score)} ms.` : 'Best overall: not enough answers.',
     r.better ? `▲ ${r.better.slot} beats the engine's slot by ${Math.round(r.better.gain)} ms (${Math.round(r.better.score)} vs ${Math.round(r.better.leaderScore)}). One run is noisy: a WARNING comes only after ${BETTER_RUNS} hourly runs in a row.`
       : r.leader ? `The engine's slot is the best or within ${BETTER_MS} ms of it.` : 'The engine\'s own slot did not answer.',
+    ...(far.length ? ['', 'Propr from outside Asia, fastest first (Europe 6 slots per hint, US 1; these measure Propr only and are never ranked for the engine):',
+      ...far.slice().sort((a, b) => (a.venues?.propr?.best ?? 1e9) - (b.venues?.propr?.best ?? 1e9)).map((x) => `  ${`${x.hint} ~${x.slot}`.padEnd(12)}${String(x.where || '?').padEnd(10)}${x.error ? `error: ${String(x.error).slice(0, 60)}` : `${ms(x.venues?.propr?.best)} ms`}`),
+      pp.length ? `Propr is closest from ${pp[0].slot} (${pp[0].where || '?'}), ${Math.round(pp[0].ms)} ms.` : 'Propr: no answer.'] : []),
     `Pause flags: ${flags.map((f) => `${f.hint} ~${f.slot} ${f.where || (f.error ? 'error' : '?')}`).join(' · ') || 'none'}`,
     'Moving the engine is your decision: a separate PR, done while flat (a new pause flag starts paused).',
   ];

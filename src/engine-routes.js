@@ -11,7 +11,7 @@ import { HubViewer } from './hub-viewer.js';
 import { describeDepthSize } from './depth-size.js';
 import { h1Config, restBooks, snapshotsCsv, tradesCsv, H1_SNAP_PREFIX, H1_TRADE_PREFIX, h1Key } from './recorder.js';
 import { describeFeed } from './reports/feed.js';
-import { describePlaces } from './place-watch.js';
+import { describePlaces, describeRtt } from './place-watch.js';
 import { egressProbe } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { describeMaker, describeBooks } from './maker.js';
@@ -33,7 +33,13 @@ import { LOGS, LOG_PREFIX, describeLogs } from './logbook.js';
 // marker so the placement sticks if this name is adopted later; no alarm, no flag, no order.
 export async function routePlaceprobe(eng, url, request) {
   // PR #180: engine probes measure every venue (slot search); ?quick=1 = where only.
-  return Response.json(await placeProbe(eng.ctx.storage, eng.env, { venues: true, quick: url.searchParams.get('quick') === '1' }));
+  // PR #186: ?far=1 = a probe outside Asia (Europe, US): where it is and Propr's round trip only.
+  return Response.json(await placeProbe(eng.ctx.storage, eng.env, { venues: true, quick: url.searchParams.get('quick') === '1', far: url.searchParams.get('far') === '1' }));
+}
+
+// PR #186 (read-only): p50 / p99 / max of the engine's kept round trips (Paradex, Hyperliquid, Propr, relay -> Binance).
+export async function routeRtt(eng, url, request) {
+  return new Response(describeRtt(eng.place().history), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
 }
 
 // /egress (read-only): which country we are seen from, by the normal path and the Gateway path
@@ -438,6 +444,7 @@ export const ROUTES = {
   '/archive/account': routeArchiveAccount,
   '/depthsize': routeDepthsize,
   '/feed': routeFeed,
+  '/rtt': routeRtt,
   '/replay': { POST: routeDataJob },
   '/export': { POST: routeDataJob },
   '/flow': { POST: routeDataJob },

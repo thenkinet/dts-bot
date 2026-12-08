@@ -138,6 +138,11 @@ async function runCommandNow(env, line, out) {
     const text = await timed(engine(env).fetch('https://engine/feed').then((r) => r.text()), 20_000, 'engine').catch((e) => `ENGINE NOT ANSWERING (${e.message}). It may be stuck: see /status.`);
     await out.pre(text.slice(0, 3500));
   }
+  if (cmd === '/rtt') {
+    // PR #186, read-only: p50 / p99 / max of the engine's round trips to Paradex, Hyperliquid, Propr and relay -> Binance.
+    const text = await timed(engine(env).fetch('https://engine/rtt').then((r) => r.text()), 20_000, 'engine').catch((e) => `ENGINE NOT ANSWERING (${e.message}). It may be stuck: see /status.`);
+    await out.pre(text.slice(0, 3500));
+  }
   if (cmd === '/replay' || cmd === '/export' || cmd === '/flow') {
     // PR #62: the recorded data from Telegram (read-only). The engine answers in this chat when done.
     const arg = line.trim().split(/\s+/)[1] || '';
@@ -227,7 +232,7 @@ async function runCommandNow(env, line, out) {
 // PR #113: the commands the DTS app offers. face: needs Face ID in the last 5 minutes ('go' = only with "go":
 // /latencytest explains first, like in Telegram). job: runs in the background, its table lands in the app.
 export const APP_COMMANDS = {
-  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {}, propr: {},
+  status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, rtt: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {}, propr: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
   check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
@@ -288,6 +293,7 @@ export const COMMANDS = [
   { command: 'flatten', description: 'While halted: close positions' },
   { command: 'resume', description: 'Lift the halt' },
   { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
+  { command: 'rtt', description: 'Round trips to Paradex, Hyperliquid, Propr, Binance: p50, p99, max (1 h, 24 h, 7 d)' },
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
   { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode' },
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
