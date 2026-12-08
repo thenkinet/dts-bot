@@ -140,7 +140,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           <button data-cmd="quotes">Quotes</button><button data-cmd="strategies">Strategies</button><button data-cmd="spread">Spread</button>
           <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
           <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
-          <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button>
+          <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button><button data-cmd="rtt">Round trips</button>
           <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button><button data-cmd="logs">Logs</button><button data-cmd="incidents">Black box</button><button data-cmd="cro">CRO</button><button data-cmd="propr">Propr</button>
         </div>
       </div>

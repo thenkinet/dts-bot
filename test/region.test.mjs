@@ -116,7 +116,7 @@ await t('/placeprobe on an engine or a pause flag: answers where it is, writes o
   } finally { globalThis.fetch = realFetch; }
 });
 
-await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 and 6 added), with the names the bot would use; slots set the live names', async () => {
+await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 and 6 added) + 14 Propr probes outside Asia (PR #186), with the names the bot would use; slots set the live names', async () => {
   const asked = [];
   const kind = (k) => ({ idFromName: (n) => n, get: (id, opts) => ({ fetch: async () => { asked.push([k, id, opts.locationHint]); return Response.json({ where: id.endsWith('~3') && opts.locationHint === 'apac-ne' ? 'NRT (JP)' : 'ICN (KR)', rttMin: id.endsWith('~3') ? 3 : 40 }); } }) });
   const ADMIN = 'a'.repeat(20);
@@ -129,8 +129,14 @@ await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 an
     const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2', ENGINE: kind('engine'), CONTROL: kind('control') };
     await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
       body: JSON.stringify({ message: { text: '/placeprobe', chat: { id: 1 }, from: { id: 2 } } }) }), env);
-    const probes = asked.filter(([, id]) => /~\d$/.test(id));
+    const probes = asked.filter(([, id, h]) => /~\d$/.test(id) && /^apac/.test(h));
     assert.equal(probes.length, 24);
+    // PR #186: + engine probes outside Asia for Propr only (Europe 6 slots per hint, US 1 each), asked with ?far=1
+    const far = asked.filter(([, , h]) => !/^apac/.test(h));
+    assert.equal(far.length, 14);
+    assert.ok(far.every(([k]) => k === 'engine'));
+    assert.ok(far.some(([, id, h]) => id === 'BTC-USD-PERP@weur~6' && h === 'weur'));
+    assert.ok(far.some(([, id, h]) => id === 'BTC-USD-PERP@wnam~1' && h === 'wnam'));
     assert.ok(probes.some(([k, id, h]) => k === 'engine' && id === 'BTC-USD-PERP@apac-ne~3' && h === 'apac-ne'));
     assert.ok(probes.some(([k, id, h]) => k === 'control' && id === 'account@apac~1' && h === 'apac'));
     // PR #180: the slot search text (best slot per venue; here only Paradex answered)

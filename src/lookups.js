@@ -9,12 +9,12 @@
 // a slot) and background jobs (/replay, /flow, /export) are never run or saved here.
 export const LOOKUP_PREFIX = 'lookups/';
 export const READ_ONLY = new Set(['/logs', '/incidents', '/leader', '/cro', '/propr', '/spread', '/latency', '/binance', '/oi', '/egress',
-  '/version', '/archive', '/depthsize', '/feed', '/strategies', '/quotes', '/status', '/placeprobe']);
+  '/version', '/archive', '/depthsize', '/feed', '/strategies', '/quotes', '/status', '/placeprobe', '/rtt']);
 // What the cron refreshes: every run (10 min), on the first run of each hour, once a day (first run after 00:00 UTC).
 // /binance and /egress listen for seconds on purpose: only when someone asks.
 export const CRON_EVERY = ['/status', '/feed', '/cro', '/leader', '/incidents 6', '/version'];
 // PR #180: /placeprobe (the slot search) hourly, so a day holds 24 runs per slot and per venue.
-export const CRON_HOURLY = ['/archive', '/spread', '/latency', '/quotes', '/strategies', '/oi', '/logs 1', '/propr', '/placeprobe'];
+export const CRON_HOURLY = ['/archive', '/spread', '/latency', '/quotes', '/strategies', '/oi', '/logs 1', '/propr', '/placeprobe', '/rtt'];   // PR #186: + /rtt
 export const CRON_DAILY = ['/depthsize'];
 export const LOOKUP_WAIT_MS = 20_000;
 

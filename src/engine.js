@@ -37,7 +37,7 @@ import { viewFor } from './venue-view.js';
 import { ROUTES, EARLY_ROUTES, routeFor } from './engine-routes.js';
 import { CroGate, gateVeto, NO_CRO, DEFAULT_PLAN, planOf, paperBalance, levelFromTicket } from './cro.js';
 import { croStub } from './cro-do.js';
-import { PlaceWatch } from './place-watch.js';
+import { PlaceWatch, RTT_KEY } from './place-watch.js';
 import { ProprClient, proprPing } from './propr-client.js';
 
 // Track A engine: one per market. Signals are queued by fetch and executed one at a time
@@ -125,6 +125,8 @@ export class Engine extends DurableObject {
           ? async (slot) => (await env.PERP_RELAY.fetch(`https://dts-probe/reroll?slot=${encodeURIComponent(slotOf(slot))}`, { method: 'POST' })).json()
           : null,
       });
+      // PR #186: the round-trip rows kept before a restart (background; a failure only means a shorter history).
+      this.ctx.storage.get(RTT_KEY).then((saved) => this._place.loadHistory(saved)).catch(() => {});
     }
     return this._place;
   }
@@ -151,6 +153,9 @@ export class Engine extends DurableObject {
         const r = await timed(proprPing(new ProprClient({ key: env.PROPR_API_KEY, base: env.PROPR_API })), 8000, 'propr ping').catch((e) => ({ err: String(e?.message || e) }));
         pw.seeVenue('propr', r?.median != null ? r : { err: r?.err || 'no answer' });
       }
+      // PR #186: one row of round trips per check, kept 7 days (/rtt: p50, p99, max). ~40 KB at most, background.
+      pw.sample(Date.now());
+      this.ctx.storage.put(RTT_KEY, pw.history).catch(() => {});
     }
   }
 

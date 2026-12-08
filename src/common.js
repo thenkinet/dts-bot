@@ -6,7 +6,7 @@ import { pingParadex } from './market-watch.js';
 import { VERSION } from './version.js';
 import { placeLabel } from './reports/feed.js';
 import { whereAmI } from './probes.js';
-import { venuePings } from './slot-search.js';
+import { venuePings, proprPings } from './slot-search.js';
 
 // ---------- small helpers ----------
 export const enc = new TextEncoder();
@@ -70,16 +70,21 @@ export const controlName = (env) => `account${env.ENGINE_REGION ? `@${env.ENGINE
 // One probe answer, from inside a Durable Object.
 // PR #180: an engine probe (venues = true) also measures Hyperliquid, Propr, Binance spot and the hop to the perp relay
 // (slot-search.js); quick = where only (the Tokyo check of the standby engine).
-export async function placeProbe(storage, env, { venues = false, quick = false } = {}) {
+export async function placeProbe(storage, env, { venues = false, quick = false, far = false } = {}) {
   if (!(await storage.get('probedAt'))) await storage.put('probedAt', Date.now());
   const where = placeLabel(await whereAmI());
   if (quick) return { where };
+  if (far) return { where, venues: await proprPings(env).catch(() => ({})) };   // PR #186: Propr only
   const p = await pingParadex(BASES[env.PARADEX_ENV] || BASES.prod, { n: 5, fetchFn: (u, i) => fetch(u, i) }).catch(() => null);
   const v = venues ? await venuePings(env).catch(() => null) : null;
   return { where, rttMin: p?.rttMin ?? null, rttMedian: p?.rttMedian ?? null, ...(v ? { venues: v } : {}) };
 }
 export const PROBE_HINTS = ['apac-ne', 'apac'];
 export const PROBE_SLOTS = [1, 2, 3, 4, 5, 6];   // PR #177: 5 and 6 too, to find a Tokyo slot for the standby engine
+// PR #186 (Thierry 8 Dec: "find the best location of Propr", "refine it like we did for Asia"): probes outside Asia
+// measure where they land and Propr's round trip only. Europe gets 6 slots per hint (to find the city and the best
+// slot, as for Tokyo); the US one each (to confirm Propr is not there). Shown apart, never ranked for the engine.
+export const FAR_PROBES = [['weur', [1, 2, 3, 4, 5, 6]], ['eeur', [1, 2, 3, 4, 5, 6]], ['enam', [1]], ['wnam', [1]]];
 // Asks probe objects of both kinds (engine, pause flag), for each hint and slot, where they landed.
 // The names are the ones the bot would use with ENGINE_REGION = hint and ENGINE_SLOT / CONTROL_SLOT = slot.
 export async function placeProbeAll(env) {
@@ -91,6 +96,15 @@ export async function placeProbeAll(env) {
         .then((r) => r.json()).then((j) => ({ kind: 'engine', hint, slot: k, ...j })).catch((x) => ({ kind: 'engine', hint, slot: k, error: String(x.message || x) })));
       jobs.push(env.CONTROL.get(env.CONTROL.idFromName(controlName(e)), { locationHint: hint }).fetch('https://control/placeprobe')
         .then((r) => r.json()).then((j) => ({ kind: 'pause flag', hint, slot: k, ...j })).catch((x) => ({ kind: 'pause flag', hint, slot: k, error: String(x.message || x) })));
+    }
+  }
+  if (env.PLACE_PROPR !== 'off') {
+    for (const [hint, slots] of FAR_PROBES) {
+      for (const k of slots) {
+        const e = { ...env, ENGINE_REGION: hint, ENGINE_SLOT: String(k) };
+        jobs.push(env.ENGINE.get(env.ENGINE.idFromName(engineName(e)), { locationHint: hint }).fetch('https://engine/placeprobe?far=1')
+          .then((r) => r.json()).then((j) => ({ kind: 'far', hint, slot: k, ...j })).catch((x) => ({ kind: 'far', hint, slot: k, error: String(x.message || x) })));
+      }
     }
   }
   return Promise.all(jobs);

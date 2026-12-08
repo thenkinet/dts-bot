@@ -100,4 +100,36 @@ assert.match(describeIncident([0, 'info', 'relay_reroll', 'engine', { slot: 'sma
   sock.onText(JSON.stringify({ channel: 'pong' }), 30_007);
   assert.deepEqual(events.at(-1), { kind: 'hlPong', rttMs: 7, at: 30_007 });
 }
+// PR #186: round-trip history (one row per 10-min check, 7 days, survives a restart) and p50 / p99 / max
+{
+  const { PlaceWatch: PW, rttStats, describeRtt, RTT_KEEP_MS } = await import('../src/place-watch.js');
+  let now = 1_000_000;
+  const pw = new PW({ now: () => now });
+  pw.seeVenue('paradex', { median: 8, best: 6 });
+  pw.seeVenue('hyperliquid', { ms: 5 }); pw.seeVenue('hyperliquid', { ms: 40 }); pw.seeVenue('hyperliquid', { ms: 7 });
+  pw.seeVenue('propr', { median: 240, best: 235 });
+  pw.seeRelay({ slot: 'small-0', where: 'colo=NRT', binanceRttMs: 4.4 });
+  assert.deepEqual(pw.sample(), [now, 6, 7, 40, 235, 4]);
+  assert.equal(pw.hlWorst, null, 'worst resets after each row');
+  now += 20 * 60_000;   // nothing new for 20 min: stale values stay empty
+  assert.deepEqual(pw.sample(), [now, null, null, null, null, null]);
+  // restart: saved rows go first, the week is trimmed
+  const pw2 = new PW({ now: () => now });
+  pw2.seeVenue('paradex', { best: 9 }); pw2.sample();
+  assert.equal(pw2.loadHistory([[now - RTT_KEEP_MS - 1, 1, 1, 1, 1, 1], ...pw.history, 'junk']), 3);
+  assert.deepEqual(pw2.history.map((r) => r[1]), [6, 9], "rows not older than the first new one are dropped (same check)");
+  assert.equal(pw2.loadHistory(null), 0);
+  // stats
+  const rows = Array.from({ length: 100 }, (_, i) => [now - i * 60_000, i + 1, null, null, 200, 5]);
+  const s = rttStats(rows, 3_600_000, now);
+  assert.deepEqual(s.paradex, { n: 61, p50: 31, p99: 61, max: 61 });
+  assert.deepEqual(s.hyperliquid, { n: 0 });
+  const all = rttStats(rows, RTT_KEEP_MS, now);
+  assert.deepEqual(all.paradex, { n: 100, p50: 50, p99: 99, max: 100 });
+  const txt = describeRtt(rows, now);
+  assert.match(txt, /Last 1 h +p50 +p99 +max +n\nParadex +31 +61 +61 +61/);
+  assert.match(txt, /Last 7 d[\s\S]*Paradex +50 +99 +100 +100/);
+  assert.match(txt, /Hyperliquid +- +- +- +0/);
+  assert.match(describeRtt([], now), /Nothing kept yet/);
+}
 console.log('place-watch: all passed');

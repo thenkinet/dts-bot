@@ -28,9 +28,16 @@ export const REROLL_WINDOW_MS = 6 * 3_600_000;
 export const VENUES = {
   paradex: { name: 'Paradex', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
   hyperliquid: { name: 'Hyperliquid', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
-  propr: { name: 'Propr', where: 'unknown (its API is not in Tokyo: 28-92 ms seen)', warnMs: null },
+  propr: { name: 'Propr', where: 'behind Cloudflare, likely Europe (unverified; /placeprobe tests Europe and the US)', warnMs: null },
 };
-export const RELAY_BINANCE_WARN_MS = 20;      // Binance's perp servers are in AWS Tokyo: ~5 ms from an NRT relay
+export const RELAY_BINANCE_WARN_MS = 20;
+// PR #186 (Thierry 8 Dec: "p50, p99 and max over the last hours/days"): every 10-min check also keeps one row of the
+// round trips (Paradex, Hyperliquid last and worst ping/pong since the last row, Propr, relay -> Binance perp), 7 days,
+// saved in the engine's storage (~40 KB) so a restart keeps them. /rtt turns them into p50 / p99 / max (hourly to R2).
+export const RTT_KEY = 'rttHistory';
+export const RTT_KEEP_MS = 7 * 86_400_000;
+export const RTT_FRESH_MS = 15 * 60_000;        // a value older than this is not this check's: left empty
+export const RTT_COLS = ['t', 'paradex', 'hyperliquid', 'hlWorst', 'propr', 'binance'];      // Binance's perp servers are in AWS Tokyo: ~5 ms from an NRT relay
 
 export const coloOf = (s) => /colo=([A-Z]{3})/.exec(String(s || ''))?.[1] ?? (/^[A-Z]{3}$/.test(String(s || '')) ? String(s) : null);
 
@@ -42,6 +49,34 @@ export class PlaceWatch {
     this.rerolls = [];    // times this engine asked for a re-roll
     this.rerollBusy = false;
     this.lastColoAt = 0; this.lastVenueAt = 0;
+    this.history = [];    // PR #186: rows [t, paradex, hyperliquid, hlWorst, propr, binance] (ms, null = not measured)
+    this.hlWorst = null;  // worst Hyperliquid ping/pong since the last row
+  }
+
+  // PR #186: one history row, at the end of each 10-min venue check. Returns the row.
+  sample(t = this.now()) {
+    const fresh = (v) => (v && v.at != null && t - v.at <= RTT_FRESH_MS ? v : null);
+    const num = (x) => (x == null || !Number.isFinite(Number(x)) ? null : Math.round(Number(x)));
+    const relay = this.parts.relay;
+    const row = [t, num(fresh(this.venues.paradex)?.best), num(fresh(this.venues.hyperliquid)?.ms), num(this.hlWorst),
+      num(fresh(this.venues.propr)?.best), num(relay && relay.rttAt != null && t - relay.rttAt <= RTT_FRESH_MS ? relay.binanceRttMs : null)];
+    this.history.push(row);
+    this.hlWorst = null;
+    this.trimHistory(t);
+    return row;
+  }
+  trimHistory(t = this.now()) {
+    const cut = t - RTT_KEEP_MS;
+    while (this.history.length && !(this.history[0][0] >= cut)) this.history.shift();
+  }
+  // Rows saved before a restart go first (older), then those taken since.
+  loadHistory(saved, t = this.now()) {
+    if (!Array.isArray(saved)) return 0;
+    const ok = saved.filter((r) => Array.isArray(r) && Number.isFinite(r[0]));
+    const first = this.history[0]?.[0] ?? Infinity;
+    this.history = [...ok.filter((r) => r[0] < first), ...this.history];
+    this.trimHistory(t);
+    return ok.length;
   }
 
   // Due checks, for the minute alarm: { colo, venues } (true when that check should run now).
@@ -73,7 +108,7 @@ export class PlaceWatch {
     const colo = coloOf(e.where);
     const p = (this.parts.relay ||= { warned: false });
     if (e.slot) p.slot = e.slot;
-    if (e.binanceRttMs != null && Number.isFinite(Number(e.binanceRttMs))) p.binanceRttMs = Number(e.binanceRttMs);
+    if (e.binanceRttMs != null && Number.isFinite(Number(e.binanceRttMs))) { p.binanceRttMs = Number(e.binanceRttMs); p.rttAt = t; }
     if (!colo) return;
     Object.assign(p, { colo, at: t });
     if (colo === this.home) {
@@ -119,6 +154,7 @@ export class PlaceWatch {
     const ms = r?.median ?? r?.ms ?? null, best = r?.best ?? ms;
     Object.assign(v, { ms, best, at: t, err: r?.err || null });
     if (ms == null) return;
+    if (id === 'hyperliquid' && (this.hlWorst == null || ms > this.hlWorst)) this.hlWorst = ms;   // PR #186
     const info = VENUES[id] || { name: id, warnMs: null };
     if (info.warnMs == null) return;
     const slow = best > info.warnMs;
@@ -158,4 +194,33 @@ export function describePlaces(s, t = Date.now()) {
     lines.push(`${info.name.padEnd(16)}${v ? (v.ms == null ? `no answer${v.err ? ` (${v.err})` : ''}` : `${ms(v.best)} / ${ms(v.ms)}${v.warned ? ' ✗ SLOW' : ''}`) : 'not measured yet'}  · ${info.where}`);
   }
   return lines;
+}
+
+// PR #186: p50 / p99 / max of the kept round trips, over the last hour, day and week. rows as in PlaceWatch.history.
+export const RTT_WINDOWS = [['1 h', 3_600_000], ['24 h', 86_400_000], ['7 d', RTT_KEEP_MS]];
+const RTT_NAMES = { paradex: 'Paradex', hyperliquid: 'Hyperliquid', hlWorst: 'HL worst/10min', propr: 'Propr', binance: 'relay->Binance' };
+export function rttStats(rows, sinceMs, t = Date.now()) {
+  const out = {};
+  const recent = (rows || []).filter((r) => r[0] >= t - sinceMs);
+  for (let c = 1; c < RTT_COLS.length; c++) {
+    const v = recent.map((r) => r[c]).filter((x) => x != null).sort((a, b) => a - b);
+    const q = (p) => v[Math.min(v.length - 1, Math.ceil(v.length * p) - 1)];
+    out[RTT_COLS[c]] = v.length ? { n: v.length, p50: q(0.5), p99: q(0.99), max: v[v.length - 1] } : { n: 0 };
+  }
+  return out;
+}
+export function describeRtt(rows, t = Date.now()) {
+  const h = rows || [];
+  const fmt = (s) => (s.n ? `${String(s.p50).padStart(5)} ${String(s.p99).padStart(5)} ${String(s.max).padStart(5)} ${String(s.n).padStart(5)}` : '    -     -     -     0');
+  const L = ['Round trips from the engine, ms (read-only; one check every 10 min, kept 7 days in the engine).',
+    'Paradex and Propr: best of 3 requests. Hyperliquid: its 30 s ping/pong (last, and worst in each 10 min).',
+    'relay->Binance: the perp relay container to Binance (its own check, every 5 min).',
+    h.length ? `Kept: ${h.length} checks since ${new Date(h[0][0]).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : 'Nothing kept yet: the first row comes at the next 10-min check.'];
+  for (const [label, ms] of RTT_WINDOWS) {
+    const s = rttStats(h, ms, t);
+    L.push('', `Last ${label}        p50   p99   max     n`);
+    for (const k of RTT_COLS.slice(1)) L.push(`${RTT_NAMES[k].padEnd(16)}${fmt(s[k])}`);
+  }
+  L.push('', 'Network round trips only. Data age at arrival (exchange stamp to our clock) is in the archive (trades, bbo: t vs at).');
+  return L.join('\n');
 }
