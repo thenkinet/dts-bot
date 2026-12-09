@@ -51,6 +51,11 @@ export const MOVE_BP = 3;                                          // a Binance 
 export const MOVE_WINDOW_MS = 1000;
 export const FOLLOW_MS = 2000;                                     // Hyperliquid not halfway after this = "no follow"
 export const RELAY_BUSY_PCT = 60;
+// PR #189: OFF. On 9 Dec 07:00 UTC (a busy hour) the relay box reached 70% of its CPU with our second socket on it, the
+// guard dropped it at 07:08, and Binance data reached Amsterdam up to ~0.9 s late (p90): too close to the engine's own
+// feed. Binance-in-Amsterdam is now worked out from the engine's own Tokyo arrival times (archive) + the measured
+// Tokyo -> Amsterdam hop, offline. The relay box only answers the light /hop ping every 10 s. true = back on.
+export const LISTEN_BINANCE = false;
 export const OUT_PREFIX = 'lookups/amslead/';
 export const RAW_PREFIX = 'research/amslead/';
 export const STATE_KEY = 'lookups/amslead/slot.json';
@@ -194,6 +199,7 @@ export function describeWindow(s) {
     `   Hyperliquid best bid/ask p50 ${ms(a.hlBbo.p50)} (p90 ${ms(a.hlBbo.p90)}, p99 ${ms(a.hlBbo.p99)}, n ${a.hlBbo.n})`,
     `   Hyperliquid trades p50 ${ms(a.hlTrade.p50)} (p90 ${ms(a.hlTrade.p90)})`,
     `3. Lead of Binance over Hyperliquid, seen here (Binance mid ${MOVE_BP} bp in 1 s -> Hyperliquid halfway):`,
+    ...(s.counts.binance === 0 ? ['   (Binance through the relay is off here since PR #189: worked out offline from the Tokyo archive + the hop)'] : []),
     `   ${l.events} moves: Hyperliquid followed ${l.followed} (median ${sec(l.lagMs.p50)}, p10 ${sec(l.lagMs.p10)}, p90 ${sec(l.lagMs.p90)}), was first ${l.hlFirst}, no follow in ${FOLLOW_MS / 1000} s ${l.noFollow}`,
     `4. Hyperliquid by two paths (same update, matched ${s.tokyo.gapViaMinusDirect.n} times; Tokyo twin in ${s.tokyo.where || '?'}):`,
     `   age when it reaches Tokyo p50 ${ms(s.tokyo.hlAgeThere.p50)}; Tokyo -> Amsterdam over Cloudflare one way p50 ${ms(s.tokyo.oneWayMs.p50)} (two clocks)`,
@@ -264,7 +270,7 @@ export class Listener extends DurableObject {
     this.endAt = now + LISTEN_MIN * 60_000;
     const win = this.win;
     this.socks = [];
-    if (env.PERP_RELAY && env.PERP_RELAY_SLOT && env.PERP_RELAY_SLOT !== 'off') {
+    if (LISTEN_BINANCE && env.PERP_RELAY && env.PERP_RELAY_SLOT && env.PERP_RELAY_SLOT !== 'off') {
       const relaySock = binancePerpSocket({ relayFetch: (u, i) => env.PERP_RELAY.fetch(u, i), slot: env.PERP_RELAY_SLOT, onEvent: (e) => {
         if (win.onBinance(e) === 'busy' && !win.relay.busyStop) { win.relay.busyStop = new Date().toISOString().slice(11, 19); relaySock.stop(); }
       } });

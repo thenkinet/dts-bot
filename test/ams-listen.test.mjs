@@ -92,3 +92,8 @@ assert.equal(pct([], 50), null);
   assert.match(toml, /class_name = "Listener"/); assert.match(toml, /new_sqlite_classes = \["Listener"\]/);
 }
 console.log('ams-listen tests passed');
+// PR #189: the listener no longer opens its own socket on the relay box (the engine's)
+{
+  const { LISTEN_BINANCE } = await import('../src/ams-listen.js');
+  assert.equal(LISTEN_BINANCE, false);
+}
