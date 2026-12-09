@@ -18,7 +18,8 @@ import { bbIncidents, bbBeat, bbAlarm, bbRead, bbOn } from './blackbox-store.js'
 export const TS_DIGITS = 15;                        // keys end with the time in ms, padded to 15 digits
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
 export const CLEAN_EVERY_MS = 10 * 60_000;
-export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:', 'h1hb:', 'h1ht:', 'h1x:'];   // Binance trades (PR #116), Hyperliquid + venue context (PR #167): kept a shorter time, as the engine
+export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:', 'h1pb:', 'h1hb:', 'h1ht:', 'h1x:'];   // Binance trades (PR #116) + perp best bid/ask (PR #190), Hyperliquid + venue context (PR #167): kept a shorter time, as the engine
+export const PERP_BBO_KEEP_MS = 6 * 3_600_000;        // PR #190: the Binance perp best bid/ask (h1pb:), as the engine (src/recorder.js)
 export const DEPTH_KEEP_PREFIXES = ['h1d:', 'h1dr:'];    // order book rows: kept H1_DEPTH_KEEP_HOURS (as the engine, PR #124)
 const MAX_PUT_KEYS = 128;                           // Durable Object storage writes at most 128 keys at once
 
@@ -31,6 +32,7 @@ export const timeOf = (key) => (typeof key === 'string' && KEY.test(key) ? Numbe
 export const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padStart(TS_DIGITS, '0')}`;
 // How long one prefix is kept (keep: the engine's settings, saved as meta:keep).
 export function keepFor(prefix, keep = {}) {
+  if (prefix === 'h1pb:') return Math.min(keep.shortKeepMs || PERP_BBO_KEEP_MS, PERP_BBO_KEEP_MS);   // PR #190
   if (SHORT_KEEP_PREFIXES.includes(prefix) && keep.shortKeepMs) return keep.shortKeepMs;
   if (DEPTH_KEEP_PREFIXES.includes(prefix) && keep.depthKeepMs) return keep.depthKeepMs;
   return keep.keepMs || DEFAULT_KEEP_MS;

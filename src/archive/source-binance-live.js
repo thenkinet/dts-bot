@@ -5,16 +5,18 @@
 // h1bs: (spot) and h1bp: (perp); this adapter copies each hour to the archive:
 //   venue binance / market BTCUSDT       / dataset trades   (spot)
 //   venue binance / market BTCUSDT-PERP  / dataset trades   (perp)
+//   venue binance / market BTCUSDT-PERP  / dataset bbo      (perp best bid/ask, PR #190, BBO columns like Hyperliquid's)
 // with the shared TRADES columns (t = Binance trade time, at = our arrival, id = Binance aggregate trade id).
 // This is our own recording of the live feed, kept in the main bucket. (Binance's published daily files are a
 // different thing: source-binance-research.js, research only, own bucket.)
-import { H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX } from '../recorder.js';
-import { BIN_TRADE_COLS } from '../feed.js';
-import { TRADES } from './schemas.js';
+import { H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX } from '../recorder.js';
+import { BIN_TRADE_COLS, HL_BBO_COLS } from '../feed.js';
+import { TRADES, BBO } from './schemas.js';
+import { rowLines } from './source-hyperliquid.js';
 
 const HOUR = 3_600_000;
 const SLICE = 10 * 60_000;   // read 10 minutes at a time (a busy 10 minutes is ~20,000 trades)
-export const BINANCE_LIVE_PREFIXES = [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX];
+export const BINANCE_LIVE_PREFIXES = [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX];
 
 const cell = (v) => (v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : String(v));
 
@@ -54,9 +56,22 @@ export const binanceLiveSource = {
           return { lines, minutes };
         } };
     }
+    // PR #190 (Thierry, "for consistency"): the perp's best bid/ask, as the relay delivered it to the engine. The relay
+    // passes at most one best bid/ask per 10 ms (RELAY_GAP_MS), the newest; t = Binance's event time, at = our arrival.
+    const perp = `${market}-PERP`;
+    out['perp-bbo'] = { venue: 'binance', market: perp, dataset: 'bbo', cols: BBO,
+      async stream(write) {
+        let lines = 0, minutes = 0;
+        for (let a = hour; a < hour + HOUR; a += SLICE) {
+          const got = rowLines(await readRange(H1_BIN_PERP_BBO_PREFIX, a, a + SLICE), 'binance', perp, ['t', 'at', 'bid', 'ask', 'bidSize', 'askSize'], HL_BBO_COLS);
+          if (got.lines.length) await write(`${got.lines.join('\n')}\n`);
+          lines += got.lines.length; minutes += got.minutes;
+        }
+        return { lines, minutes };
+      } };
     return out;
   },
   quality(out) {
-    return { spotTrades: out['spot-trades']?.count || 0, perpTrades: out['perp-trades']?.count || 0 };
+    return { spotTrades: out['spot-trades']?.count || 0, perpTrades: out['perp-trades']?.count || 0, perpBboChanges: out['perp-bbo']?.count || 0 };
   },
 };
