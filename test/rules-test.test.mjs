@@ -10,7 +10,7 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // A fake venue on a fake clock. honest = behaves as support said; liar = no bump, cancels counted, batch per order.
-function venue({ honest = true, noisy = false } = {}) {
+function venue({ honest = true, noisy = false, lifeFromSend = false } = {}) {
   let clock = 1_000_000, n = 0, perSec = 3, perSecAt = clock, hourly = 500;
   const orders = new Map(), log = [];
   const bump = honest ? 300 : 10;
@@ -52,7 +52,8 @@ function venue({ honest = true, noisy = false } = {}) {
         log.push(['cancel', id]);
         if (!honest) hourly--;
         const x = orders.get(id);
-        const life = x.retail && honest ? Math.max(clock, (x.modAt ?? x.openAt) + 300) : clock;   // 300 ms minimum quote life
+        const start = lifeFromSend ? (x.modAt ?? x.openAt) - bump : (x.modAt ?? x.openAt);   // PR #200: the quote life clock starts at resting (or, Thierry's reading, at sending)
+        const life = x.retail && honest ? Math.max(clock, start + 300) : clock;   // 300 ms minimum quote life
         x.closeAt = life + 100;                          // Paradex shows CLOSED ~100 ms after (9 Dec run)
         clock = life + 8; c.onReply?.(headers());         // the answer waits for the quote life (9 Dec run: ack 285 ms)
         return {};
@@ -74,15 +75,15 @@ await t('Rules test on an exchange that behaves as support said: every check con
   const v = venue();
   const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'BTC-USD-PERP', maxSize: '0.002', now: v.now, sleep: v.sleep, account: 'main account' });
   const byN = Object.fromEntries(r.checks.map((c) => [c.n, c.verdict]));
-  assert.deepEqual(Object.keys(byN).map(Number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(Object.keys(byN).map(Number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 19]);
   for (const [k, vd] of Object.entries(byN)) assert.equal(vd, 'confirmed', `check ${k}: ${JSON.stringify(r.checks.find((c) => c.n === Number(k)))}`);
   assert.deepEqual(r.leftOpen, []);
   assert.deepEqual(r.errors, []);
-  assert.equal(r.orders, 18); assert.ok(r.orders <= RULES_MAX_ORDERS);
+  assert.equal(r.orders, 23); assert.ok(r.orders <= RULES_MAX_ORDERS);
   for (const [k, , o] of v.log.filter(([k]) => k === 'place')) assert.deepEqual([o.side, o.price, ['POST_ONLY', 'RPI'].includes(o.instruction)], ['BUY', '81000', true], k);
   assert.ok(v.log.some(([k, w, o]) => k === 'place' && w === 'pro' && o.instruction === 'RPI'), 'an RPI order from the Pro login');
   const txt = describeRulesTest(r);
-  assert.match(txt, /12 confirmed, 0 contradicted, 0 unclear/);
+  assert.match(txt, /13 confirmed, 0 contradicted, 0 unclear/);
   assert.match(txt, /All test orders are cancelled and confirmed closed/);
   assert.match(txt, /0\.00005 = 0\.50 bp/);
 });
@@ -142,12 +143,25 @@ await t('With fills on (the app run): checks 13-18 follow checks 1-12 in one ans
   const v = venue();
   for (const c of [v.px, v.pro]) { c.positions = async () => ({ results: [] }); c.fills = async () => ({ results: [] }); }
   const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep, fills: true, fillOpts: { waitMs: 3000 } });
-  assert.deepEqual(r.checks.map((c) => c.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
-  for (const c of r.checks.filter((c) => c.n >= 13)) assert.equal(c.verdict, 'unclear');
+  assert.deepEqual(r.checks.map((c) => c.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  for (const c of r.checks.filter((c) => c.n >= 13 && c.n <= 18)) assert.equal(c.verdict, 'unclear');
   assert.equal(r.fillPart.flat, true); assert.deepEqual(r.leftOpen, []);
   const txt = describeRulesTest(r);
   assert.match(txt, /checks 13\+: tiny orders at the touch/);
   assert.match(txt, /Fill part: the account is flat again/);
+});
+
+await t('Check 19 (quote life clock): held cancels at 400-500 ms after sending = from resting; all instant = from sending (Thierry)', async () => {
+  const v = venue();
+  const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep });
+  const c = r.checks.find((x) => x.n === 19);
+  assert.equal(c.verdict, 'confirmed', c.seen);
+  assert.match(c.seen, /cancel sent 400 ms after sending -> answered in 208 ms/);
+  const w = venue({ lifeFromSend: true });
+  const r2 = await runRulesTest({ px: w.px, pro: w.pro, market: 'M', maxSize: '0.002', now: w.now, sleep: w.sleep });
+  const c2 = r2.checks.find((x) => x.n === 19);
+  assert.equal(c2.verdict, 'contradicted', c2.seen);
+  assert.deepEqual(r2.leftOpen, []);
 });
 
 // ---------- who can start it ----------
