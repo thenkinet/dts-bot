@@ -1,7 +1,7 @@
 // PR #187: the read-only Amsterdam listener (ams-listen.js): event study, window summary, slot pick, read-only.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LeadMeter, Window, describeWindow, kickListener, listenerName, pct, gzip, LISTEN_UNTIL, STATE_KEY } from '../src/ams-listen.js';
+import { LeadMeter, Window, describeWindow, kickListener, listenerName, tokyoName, pct, gzip, LISTEN_UNTIL, STATE_KEY } from '../src/ams-listen.js';
 
 assert.equal(pct([5, 1, 3], 50), 3);
 assert.equal(pct([], 50), null);
@@ -69,7 +69,7 @@ assert.equal(pct([], 50), null);
 // the hourly kick: picks the first slot in Amsterdam once, keeps it, then starts; stops after LISTEN_UNTIL
 {
   const store = new Map(), calls = [];
-  const where = { [listenerName(1)]: 'colo=CDG loc=FR', [listenerName(2)]: 'colo=AMS loc=NL' };
+  const where = { [listenerName(1)]: 'colo=CDG loc=FR', [listenerName(2)]: 'colo=AMS loc=NL', [tokyoName(1)]: 'colo=KIX loc=JP', [tokyoName(2)]: 'colo=KIX loc=JP', [tokyoName(3)]: 'colo=NRT loc=JP' };
   const env = {
     ARCHIVE: { get: async (k) => (store.has(k) ? { json: async () => JSON.parse(store.get(k)) } : null), put: async (k, v) => { store.set(k, v); } },
     LISTENER: { idFromName: (n) => n, get: (id) => ({ fetch: async (u) => { calls.push([id, u]); return Response.json(u.endsWith('/where') ? { where: where[id] } : { started: true }); } }) },
@@ -77,9 +77,10 @@ assert.equal(pct([], 50), null);
   const r = await kickListener(env, LISTEN_UNTIL - 1);
   assert.equal(r.slot, 2); assert.equal(r.started, true);
   assert.equal(JSON.parse(store.get(STATE_KEY)).slot, 2);
+  assert.equal(JSON.parse(store.get(STATE_KEY)).tokyoSlot, 3, 'Tokyo twin: first slot in NRT');
   calls.length = 0;
   await kickListener(env, LISTEN_UNTIL - 1);
-  assert.deepEqual(calls.map((c) => c[1]), ['https://listener/start?slot=2'], 'slot kept: no second search');
+  assert.deepEqual(calls.map((c) => c[1]), ['https://listener/start?slot=2&tokyo=3'], 'slot kept: no second search');
   assert.deepEqual(await kickListener(env, LISTEN_UNTIL), { skipped: true });
 }
 
