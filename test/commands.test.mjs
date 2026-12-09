@@ -24,7 +24,7 @@ globalThis.fetch = async (url, init = {}) => {
 let engineReply = { started: true, hours: 12 };
 const desk = new AppDesk({ storage: fakeStorage() }, {});
 const env = {
-  ADMIN_TOKEN: 'a'.repeat(24), TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_CHAT_ID: '111', PARADEX_ENV: 'testnet', MARKET: 'BTC-USD-PERP',
+  ADMIN_TOKEN: 'a'.repeat(24), TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '111', PARADEX_ENV: 'testnet', MARKET: 'BTC-USD-PERP',
   APP: { idFromName: (n) => n, get: () => desk },
   ENGINE: { idFromName: (n) => n, get: () => ({ fetch: async (u, i) => {
     engineCalls.push({ url: String(u), body: i?.body ? JSON.parse(i.body) : null });
@@ -79,7 +79,14 @@ await t('risk commands and the studies need Face ID in the last 5 minutes; then 
   tgSent.length = 0;
   const r = await cmd({ cmd: 'resume' }, { ago: 60_000 });
   assert.equal(r.status, 200);
-  assert.ok(tgSent.some((x) => /From the DTS app \(iPhone, Face ID\): \/resume/.test(x)), 'Telegram told');
+  assert.ok(tgSent.some((x) => /RISK ACTION from the DTS app \(iPhone, Face ID\): \/resume/.test(x)), 'Telegram told (old mode)');
+  // PR #195: Telegram off: the risk action is noted in the app's inbox, nothing goes to Telegram.
+  tgSent.length = 0;
+  const off = { ...env, TELEGRAM_ON: undefined };
+  const r2 = await worker.fetch(new Request(`${ORIGIN}/m/api/cmd`, { method: 'POST', headers: { origin: ORIGIN, cookie: await cookie(60_000), 'content-type': 'application/json' }, body: JSON.stringify({ cmd: 'resume' }) }), off);
+  assert.equal(r2.status, 200);
+  assert.equal(tgSent.length, 0, 'nothing to Telegram');
+  assert.ok((await desk.pushInbox(20)).some((m) => /RISK ACTION from the DTS app \(iPhone, Face ID\): \/resume/.test(m.text)), 'in the inbox');
   assert.equal(APP_COMMANDS.killall.face, true);
 });
 
@@ -130,6 +137,42 @@ await t('page: a risk button is tapped twice, then Face ID starts straight from 
   const f = APP_HTML.slice(APP_HTML.indexOf('function faceThen'), APP_HTML.indexOf('function panel'));
   assert.match(f, /var r = faceId\('login'\);/);
   assert.ok(!/fetch|post\(|\.then\(function \(\) \{ var r/.test(f.split("faceId('login')")[0]), 'nothing async before Face ID');
+});
+
+await t('PR #195: /leader in the app: reading needs no Face ID; handing over ("home") does, and the page has both buttons', async () => {
+  assert.equal(APP_COMMANDS.leader.face, 'arg');
+  engineCalls.length = 0;
+  const r = await cmd({ cmd: 'leader', args: 'home' });
+  assert.equal(r.status, 403); assert.equal((await r.json()).fresh, false);
+  assert.notEqual((await cmd({ cmd: 'leader' })).status, 403);
+  assert.match(APP_HTML, /data-cmd="leader">Engine slot</);
+  assert.match(APP_HTML, /data-cmd="leader" data-args="home"/);
+});
+
+await t('PR #195: a test answer (latency / rules test) lands in Commands > Results and the inbox, not in Telegram', async () => {
+  const { answerInApp } = await import('../src/engine-routes.js');
+  tgSent.length = 0;
+  const off = { ...env, TELEGRAM_ON: undefined };
+  assert.equal(await answerInApp(off, '/latencytest go', 'LATENCY TEST\nplace p50 14 ms\ncancel p50 11 ms\nmore'), true);
+  assert.equal(tgSent.length, 0);
+  const res = (await desk.cmdResults(10)).find((x) => x.cmd === '/latencytest go');
+  assert.equal(res.state, 'done');
+  assert.match((await desk.cmdResult(res.id)).text, /cancel p50 11 ms\nmore/);
+  assert.ok((await desk.pushInbox(30)).some((m) => /^\/latencytest go finished: the full answer is in Commands > Results\.\nLATENCY TEST/.test(m.text)));
+  // old mode: Telegram, as before
+  await answerInApp(env, '/latencytest go', 'X');
+  assert.ok(tgSent.some((x) => /<pre>X<\/pre>/.test(x)));
+});
+
+await t('PR #195: the app desk sends to Telegram only as the marked emergency backup when Telegram is off', async () => {
+  tgSent.length = 0;
+  const d = new AppDesk({ storage: fakeStorage() }, { TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1' });
+  await d.alerts.backup('● CRITICAL · x'); await d.alerts.telegram('▲ WARNING · daily test');
+  assert.deepEqual(tgSent.map((x) => x.split('\n')[0]), ['BACKUP · ● CRITICAL · x', 'BACKUP · ▲ WARNING · daily test']);
+  tgSent.length = 0;
+  const old = new AppDesk({ storage: fakeStorage() }, { TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', TELEGRAM_ON: 'on' });
+  await old.alerts.backup('● CRITICAL · x');
+  assert.equal(tgSent.length, 0, 'old mode: Telegram already had it');
 });
 
 if (fails) { console.log(`${fails} command test(s) failed`); process.exit(1); }

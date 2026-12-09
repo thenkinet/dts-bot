@@ -27,7 +27,7 @@ import { VENUE_PREFIXES } from './recorder.js';
 import { PARADEX_BOOK_PREFIXES } from './archive/source-paradex-book.js';
 import { appStore, controlCall, esc, looksSet, paradex, placeProbe, versionInfo, timed } from './common.js';
 import { binanceFromHere, probeFromHere } from './probes.js';
-import { alert, telegram, telegramFile, telegramPre } from './telegram.js';
+import { alert, telegram, telegramFile, telegramOn, telegramPre } from './telegram.js';
 import { LOGS, LOG_PREFIX, describeLogs } from './logbook.js';
 
 // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
@@ -134,16 +134,29 @@ export async function routeLatencytest(eng, url, request) {
       if (!paused && c.halted) return 'the bot was halted';
       return null;
     } })
-    .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return telegram(env, `<pre>${esc(describeLatencyTest(r))}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML'); })
+    .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return answerInApp(env, retail ? '/latencytest retail go' : '/latencytest go', describeLatencyTest(r)); })
     .catch((e) => alert(env, 'warning', `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
     .finally(() => { eng._latencyTest = null; });
   eng.ctx.waitUntil(eng._latencyTest);
   return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
 }
 
+// PR #195: a test's answer (latency test, rules test) goes to the DTS app: a result under Commands > Results (kept
+// 7 days, fixed-width) and a short INFO line in the inbox. Telegram only in the old mode (TELEGRAM_ON).
+export async function answerInApp(env, cmd, text) {
+  if (telegramOn(env)) return telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+  const store = appStore(env);
+  if (!store) return alert(env, 'info', `${cmd} finished:\n${text}`);
+  const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  await store.cmdStart(id, cmd);
+  await store.cmdDone(id, text, true);
+  await alert(env, 'info', `${cmd} finished: the full answer is in Commands > Results.\n${String(text).split('\n').slice(0, 3).join('\n')}`);
+  return true;
+}
+
 // PR #192: the Paradex rules test (rules-test.js), "/latencytest rules go", from the DTS app only (Face ID; the front
-// door refuses it from Telegram). Retail orders on the Retail subaccount when its keys are set, else the main account;
-// the Pro orders (flag reference, RPI) on the main account. The result goes to Telegram and to the private R2 archive
+// door refuses it from elsewhere). Retail orders on the Retail subaccount when its keys are set, else the main account;
+// the Pro orders (flag reference, RPI) on the main account. The result goes to the app (PR #195; Telegram before) and to the private R2 archive
 // (lookups/rulestest/), where Claude reads it without asking Thierry to copy anything.
 export const RULESTEST_KEY = 'lookups/rulestest/';
 function startRulesTest(eng, { haltSeenAt, paused }) {
@@ -171,7 +184,7 @@ function startRulesTest(eng, { haltSeenAt, paused }) {
       }
       const warn = rulesWarning(r);
       if (warn) await alert(env, 'warning', warn).catch(() => {});
-      return telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+      return answerInApp(env, '/latencytest rules go', text);
     })
     .catch((e) => alert(env, 'warning', `Paradex rules test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
     .finally(() => { eng._latencyTest = null; });

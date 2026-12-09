@@ -81,13 +81,13 @@ await t('Only real push services are accepted as endpoints (the bot never POSTs 
 // ---------- alert rules ----------
 const rig = async (answer) => {
   const clock = { t: Date.UTC(2026, 11, 4, 10, 0) };
-  const ps = pushService(answer), tg = [];
-  const a = new AppAlerts(memoryStore(fakeStorage(), () => clock.t), { now: () => clock.t, fetchFn: ps.fetchFn, telegram: async (x) => { tg.push(x); return true; }, log: () => {} });
+  const ps = pushService(answer), tg = [], bk = [];
+  const a = new AppAlerts(memoryStore(fakeStorage(), () => clock.t), { now: () => clock.t, fetchFn: ps.fetchFn, telegram: async (x) => { tg.push(x); return true; }, backup: async (x) => { bk.push(x); return true; }, log: () => {} });
   const phone = await phoneSub();
   await a.subscribe(phone.sub, 'cred1', 'https://dts-bot.example.workers.dev');
   const read = async (i) => phone.decrypt(ps.sent[i].body);
   const run = async (ms) => { clock.t += ms; await a.onAlarm(); };
-  return { a, ps, tg, clock, read, run };
+  return { a, ps, tg, bk, clock, read, run };
 };
 
 await t('CRITICAL: pushed at once (high urgency), reminders every 5 min, 3 at most', async () => {
@@ -102,7 +102,23 @@ await t('CRITICAL: pushed at once (high urgency), reminders every 5 min, 3 at mo
   assert.equal(m.title, '● CRITICAL'); assert.match(m.body, /^MAX_DAILY_LOSS/); assert.equal(m.url, '/m#inbox'); assert.equal(m.id, out.id);
   await r.run(REPEAT_MS - 1000); assert.equal(r.ps.sent.length, 1, 'not before 5 min');
   for (let n = 1; n <= REPEATS; n++) { await r.run(REPEAT_MS); assert.equal(r.ps.sent.length, 1 + n); assert.equal((await r.read(n)).title, `● CRITICAL (reminder ${n}/${REPEATS})`); }
+  assert.equal(r.bk.length, 0, 'no Telegram backup while reminders run');
   await r.run(REPEAT_MS * 3); assert.equal(r.ps.sent.length, 1 + REPEATS, 'no more after 3 reminders');
+  // PR #195: still not seen 5 min after the last reminder -> the Telegram emergency backup, once.
+  assert.equal(r.bk.length, 1);
+  assert.match(r.bk[0], /^● CRITICAL · MAX_DAILY_LOSS: account value 100 -> 90 today\. Engine HALTED\.\n\(The DTS app: not seen in the app after 3 reminders\. Open the app and tap Seen\.\)$/);
+  await r.run(REPEAT_MS * 3); assert.equal(r.bk.length, 1, 'once only');
+  assert.equal(r.tg.length, 0);
+});
+
+await t('PR #195: a CRITICAL that reaches no phone goes to the Telegram backup at once; WARNING and INFO do not', async () => {
+  const bk = [];
+  const a = new AppAlerts(memoryStore(fakeStorage()), { backup: async (x) => { bk.push(x); return true; }, log: () => {} });
+  await a.alert('info', 'done'); await a.alert('warning', 'FEED STALE: x');
+  assert.equal(bk.length, 0);
+  await a.alert('critical', 'ENGINE DOWN: y');
+  assert.equal(bk.length, 1);
+  assert.match(bk[0], /^● CRITICAL · ENGINE DOWN: y\n\(The DTS app: no phone received it \(0 signed up, 0 refused, 0 dropped by Apple\)/);
 });
 
 await t('CRITICAL: "Seen" (tap) stops the reminders', async () => {
@@ -113,6 +129,7 @@ await t('CRITICAL: "Seen" (tap) stops the reminders', async () => {
   await r.run(REPEAT_MS); await r.run(REPEAT_MS);
   assert.equal(r.ps.sent.length, 2);
   assert.ok((await r.a.inbox())[0].seenAt);
+  await r.run(REPEAT_MS * 4); assert.equal(r.bk.length, 0, 'seen: no Telegram backup (PR #195)');
 });
 
 await t('WARNING: one push per kind per 10 min, the rest in the inbox; INFO: inbox only', async () => {
@@ -193,9 +210,9 @@ globalThis.fetch = async (url, init = {}) => {
   return new Response(JSON.stringify({ ok: true, result: true }), { headers: { 'content-type': 'application/json' } });
 };
 const st = fakeStorage();
-const desk = new AppDesk({ storage: st }, { TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_CHAT_ID: '111' });
+const desk = new AppDesk({ storage: st }, { TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '111' });
 const stub = (a) => ({ idFromName: (n) => n, get: () => ({ fetch: async () => Response.json(a) }) });
-const env = { ADMIN_TOKEN: 'a'.repeat(24), WEBHOOKS: 'on', SIGNAL_SECRET: 's'.repeat(20), TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222',
+const env = { ADMIN_TOKEN: 'a'.repeat(24), WEBHOOKS: 'on', SIGNAL_SECRET: 's'.repeat(20), TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222',
   APP: { idFromName: (n) => n, get: () => desk }, ENGINE: stub({}), CONTROL: stub({ halted: true }) };
 const credId = 'C'.repeat(27);
 await desk.put(`pk:${credId}`, { id: credId, name: 'iPhone', jwk: {}, signCount: 0, createdAt: 1, lastUsed: 1 });
