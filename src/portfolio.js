@@ -122,7 +122,7 @@ export class Portfolio {
     if (w) this.stats.rateHeld++;
     return w;
   }
-  placed(t) { this.orders.add(t); this.stats.maxOrdersHour = this.orders.peak['an hour'] ?? 0; }
+  placed(t, n = 1) { this.orders.add(t, n); this.stats.maxOrdersHour = this.orders.peak['an hour'] ?? 0; }
 
   // After a member's step: do any two of its strategies' orders cross? (They must not: the guard should stop it.)
   // Also keeps the account's largest position.

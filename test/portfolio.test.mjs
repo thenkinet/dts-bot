@@ -96,20 +96,35 @@ t('self-trade guard: a strategy may not bid at or above another of ours ask', ()
   assert.equal(pf.stats.crossed, 0);
 });
 
-t('account order limits by profile (PR #140): a Retail account holds a strategy past 3 new orders a second, even with its own budget left', () => {
+t('account order limits by profile (PR #140): a Retail account holds a strategy past 3 requests a second, even with its own budget left', () => {
+  // PR #191 (Paradex support, 9 Dec): Retail counts requests; one step's new orders = one batch = 1 unit.
   const cfg = { ...PORTFOLIO, profile: 'retail' };
   const { mk, pf, runners: [a, b], step } = setup([[byId('pfa'), fixedSpread], [byId('pfb'), fixedSpread]], cfg);
-  step(1000);   // pfa places 2, pfb wants 2 -> 4 > 3 in a second: held
-  assert.equal(a.oms.counts.placed, 2); assert.equal(b.oms.counts.placed, 0);
+  step(1000);   // pfa sends 2 orders in 1 batch, pfb too: 2 units of 3
+  assert.equal(a.oms.counts.placed, 2); assert.equal(b.oms.counts.placed, 2);
+  mk.fair = 60_100; step(1200);   // pfa moves (3rd unit), pfb would be the 4th in a second: held
+  assert.equal(a.oms.counts.placed, 4); assert.equal(b.oms.counts.placed, 2);
   assert.equal(b.last.held, true); assert.equal(b.last.by, 'account'); assert.equal(b.last.window, 'a second');
   assert.ok(pf.stats.rateHeld >= 1);
-  mk.fair = 60_100; step(1500);   // pfa wants to move in the same second: held too
-  assert.equal(a.oms.counts.placed, 2);
+  mk.fair = 60_200; step(1500);   // nobody gets a 4th request in the same second
+  assert.equal(a.oms.counts.placed + b.oms.counts.placed, 6);
   step(2100);                      // a new second: room again
-  assert.ok(a.oms.counts.placed + b.oms.counts.placed > 2);
+  assert.ok(a.oms.counts.placed + b.oms.counts.placed > 6);
   const txt = describePortfolio(pf.status(2100, 60_100));
   assert.match(txt, /Retail profile: Paradex's limits, counted by us\): 3 a second, 30 a minute, 500 an hour, 2,000 a day/);
   assert.match(txt, /held by its order limits \(a second \d+/);
+});
+
+t('PR #191: Retail counts a batch of up to 50 orders as 1 unit; Pro and Propr still count every order', () => {
+  const r = new OrderBudget('retail');
+  assert.equal(r.units(1), 1); assert.equal(r.units(50), 1); assert.equal(r.units(51), 2); assert.equal(r.units(0), 0);
+  r.add(1000, 10); r.add(1000, 10);
+  assert.equal(r.count(1000, 1000), 2, 'two batches of 10 = 2 units');
+  assert.equal(r.full(1000, 40), null, 'a 3rd batch fits');
+  assert.equal(r.full(1000, 60), 'a second', '60 orders = 2 more batches: too many');
+  const pro = new OrderBudget('pro');
+  assert.equal(pro.units(10), 10); pro.add(1000, 10); assert.equal(pro.count(1000, 1000), 10);
+  assert.equal(new OrderBudget('propr').units(10), 10);
 });
 
 t('order budget (PR #140): rolling windows; Pro = our cap only; cancels never counted', () => {

@@ -82,7 +82,7 @@ export class PaperOms {
   cancel(id, t = this.now(), why = null) {
     const o = this.orders.get(id);
     if (!o || o.cancelAt != null) return false;
-    o.cancelAt = this.exchange.cancelAt(t);
+    o.cancelAt = this.exchange.cancelAt(t, o);   // PR #191: + Retail's 300 ms minimum quote life
     o.why = why;
     this.counts.cancelled++;
     this.counts.cancelBy[why === 'fast' || why === 'flow' ? 'toxic' : why === 'pull' ? 'pull' : 'cycle']++;

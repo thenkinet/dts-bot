@@ -112,8 +112,8 @@ await t('Trend follower: the IOC finds nothing when the price runs past its limi
   assert.equal(tf.pos, 1); near(tf.result().delayCostBp, 0.5, 1e-9);
 });
 
-await t('Trend follower: Paradex Retail limits (3/s, 30/min, 300/h, 1,000/day) are never exceeded', () => {
-  assert.deepEqual(RETAIL_LIMITS.map((x) => x[1]), [3, 30, 300, 1000]);
+await t('Trend follower: Paradex Retail limits (3/s, 30/min, 500/h, 2,000/day) are never exceeded', () => {
+  assert.deepEqual(RETAIL_LIMITS.map((x) => x[1]), [3, 30, 500, 2000]);   // PR #191: Paradex support's figures
   const tf = new TrendFollower(trendConfig({}));
   let ok = 0; for (let i = 0; i < 10; i++) if (tf.allowed(500)) { tf.sent.push(500); ok++; }
   assert.equal(ok, 3, '3 in one second');

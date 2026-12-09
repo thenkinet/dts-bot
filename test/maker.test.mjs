@@ -881,7 +881,7 @@ await t('PR #94 /replay: "Pro + RPI" row beside today, RPI fills only on RPI tra
   assert.ok(b.fills.filter((f) => f.role === 'rpi').every((f) => f.how === 'trade'), 'never by book cross');
   const line = rpiLine([a, b]);
   assert.match(line, /^Pro \+ RPI vs Pro only: PnL \$-?[\d.]+ vs \$-?[\d.]+, fills \d+ \(\d+ on RPI orders/);
-  assert.match(line, /0\.5 bp assumed \(unverified\)/);
+  assert.match(line, /0\.5 bp assumed, unverified/);
   const text = describeReplay({ rows: 1, trades: ev.length, from: 0, to: 1, runs: [a, b] });
   assert.ok(text.includes('Pro + RPI vs Pro only'));
 });

@@ -11,11 +11,12 @@
 //    Paper orders are IOC on Paradex's Retail book: filled at the Retail best ask (buy) or bid (sell)
 //    FLOW_DELAY_MS after the signal (300 ms Retail speed bump + our ~20 ms), only if that price is within
 //    FLOW_IOC_SLIP_BPS of the price at the signal (else the IOC finds nothing: "missed"). Retail fees are 0.
-//    Paradex's Retail limits (3/s, 30/min, 300/h, 1,000/day) are obeyed: an order over them is not sent.
+//    Paradex's Retail limits (3/s, 30/min, 500/h, 2,000/day: Paradex support, 5 Dec 2026; PR #191) are obeyed: an order over them is not sent.
 // B. Pro maker flow alarm: OF over the last second against its own last 10 minutes. Above pX -> pull our asks
 //    (buyers are rushing in); below p(100-X) -> pull our bids. See maker.js onFlowAlarm and replay-quotes.js.
 
-export const RETAIL_LIMITS = [[1000, 3], [60_000, 30], [3_600_000, 300], [86_400_000, 1000]];   // [window ms, max orders]
+import { ORDER_LIMITS } from './order-budget.js';
+export const RETAIL_LIMITS = ORDER_LIMITS.retail.map((w) => [w.ms, w.max]);   // [window ms, max orders] (PR #191: from order-budget.js, was 300/h and 1,000/day)
 
 // The q-th percentile (0-100) of a sorted array (nearest rank).
 export function pct(sorted, q) {
@@ -302,7 +303,7 @@ export function describeFlow(out) {
         + `${n(r.avgBp, 2).padStart(7)}${n(r.sumBp, 1).padStart(8)}${n(r.delayCostBp, 2).padStart(7)}${n(r.ordersPerH, 0).padStart(7)}`),
       '',
       `1-min bars: ${a.bars} bars, ${a.longs} longs, ${a.shorts} shorts, average hold ${n(a.avgHoldS / 60, 1)} min, worst drawdown ${n(a.worstDdBp, 1)} bp, ${a.missed} IOC missed (price ran past ${n(a.cfg.slipBps, 0)} bp), ${a.blocked} orders held back by Retail limits, PnL $${n(a.usd, 2)} at ${a.cfg.size} BTC.`,
-      'bp/tr = average result per round trip after the Retail spread · 300ms = average bp the price moved against us between signal and fill (the speed bump\'s cost) · ord/h vs the Retail limit of 300/h · volume bars hold the median 1-min Binance volume of the last hour.');
+      'bp/tr = average result per round trip after the Retail spread · 300ms = average bp the price moved against us between signal and fill (the speed bump\'s cost) · ord/h vs the Retail limit of 500/h · volume bars hold the median 1-min Binance volume of the last hour.');
   }
   if (out.makers.length) {
     const m0 = out.makers[0];
