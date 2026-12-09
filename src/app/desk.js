@@ -9,6 +9,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { memoryStore } from './store.js';
 import { AppAlerts } from './alerts.js';
 import { VERSION } from '../version.js';
+import { TELEGRAM_BACKUP } from '../notify.js';
 
 export const RESULT_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -16,7 +17,13 @@ export class AppDesk extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.s = memoryStore(ctx.storage);
-    this.alerts = new AppAlerts(this.s, { telegram: (text) => this.telegram(text) });
+    // PR #195: Telegram is off; it is only the emergency backup (telegram.js TELEGRAM_BACKUP). In the old mode
+    // (TELEGRAM_ON) Telegram already has every alert, so the backup stays quiet there.
+    const on = env?.TELEGRAM_ON === 'on';
+    this.alerts = new AppAlerts(this.s, {
+      telegram: (text) => (on || TELEGRAM_BACKUP ? this.telegram(on ? text : `BACKUP · ${text}`) : false),
+      backup: (text) => (!on && TELEGRAM_BACKUP ? this.telegram(`BACKUP · ${text}`) : false),
+    });
   }
   get(key) { return this.s.get(key); }
   put(key, value, ttlMs) { return this.s.put(key, value, ttlMs); }

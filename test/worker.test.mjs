@@ -11,7 +11,8 @@ globalThis.fetch = async (url, init = {}) => {
   return new Response(JSON.stringify({ ok: true, result: true }), { headers: { 'content-type': 'application/json' } });
 };
 const base = { WEBHOOKS: 'on', PARADEX_ENV: 'testnet', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', MAX_DAILY_LOSS: '50',
-  PARADEX_ACCOUNT: 'later', PARADEX_PRIVATE_KEY: 'later', TELEGRAM_BOT_TOKEN: 'bot123', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20) };
+  PARADEX_ACCOUNT: 'later', PARADEX_PRIVATE_KEY: 'later', TELEGRAM_BOT_TOKEN: 'bot123', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20),
+  TELEGRAM_ON: 'on' };   // PR #195: these tests check the old Telegram path; the switched-off path is tested below
 const req = (path, init) => new Request(`https://dts-bot.example.workers.dev${path}`, init);
 const secretFor = async (admin) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };
 const tg = async (env, text, chat = 111, from = 222, secret) => worker.fetch(req('/telegram', { method: 'POST',
@@ -90,6 +91,42 @@ await t('PR #108: an alert reaches Telegram with its level in front (shape + wor
   assert.match(m.body.text, /^■ INFO · Alert received: \{"ts":\d+,"msg":"hi"\}\nbot /);
   assert.ok(m.body.text.endsWith(`bot ${VERSION}`));
   assert.ok(!m.body.text.includes(base.SIGNAL_SECRET));
+});
+
+// PR #195: Telegram switched off (the default: TELEGRAM_ON unset). Nothing is sent or obeyed there, except the
+// emergency backup when the app cannot take an alert.
+const offEnv = { ...linked, TELEGRAM_ON: undefined };
+await t('PR #195: Telegram off: a command typed in Telegram is not obeyed and nothing is sent', async () => {
+  calls.length = 0;
+  const r = await tg(offEnv, '/killall');
+  assert.equal(await r.text(), 'telegram off');
+  assert.equal(calls.length, 0);
+});
+await t('PR #195: Telegram off: a wrong webhook secret is still refused', async () => {
+  const r = await worker.fetch(req('/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'nope' }, body: '{}' }), offEnv);
+  assert.equal(r.status, 403);
+});
+await t('PR #195: Telegram off: an INFO alert with no app sends nothing; a WARNING goes to the Telegram backup', async () => {
+  const { alert, telegram } = await import('../src/telegram.js');
+  calls.length = 0;
+  assert.equal(await telegram(offEnv, 'hello'), false);
+  await alert(offEnv, 'info', 'done');
+  assert.equal(calls.length, 0);
+  await alert(offEnv, 'warning', 'FEED STALE: x');
+  const m = calls.find((c) => c.url.endsWith('/sendMessage'));
+  assert.match(m.body.text, /^BACKUP · ▲ WARNING · FEED STALE: x\n\(The DTS app could not take this alert: app not deployed\.\)/);
+});
+await t('PR #195: Telegram off: with the app there, an alert goes to the app only', async () => {
+  const { alert } = await import('../src/telegram.js');
+  const got = [];
+  const APP = { idFromName: () => 'x', get: () => ({ appAlert: async (l, x) => { got.push([l, x]); return true; } }) };
+  calls.length = 0;
+  assert.equal(await alert({ ...offEnv, APP }, 'critical', 'MAX_DAILY_LOSS: y'), true);
+  assert.deepEqual(got, [['critical', 'MAX_DAILY_LOSS: y']]);
+  assert.equal(calls.length, 0);
+  const bad = { idFromName: () => 'x', get: () => ({ appAlert: async () => { throw new Error('down'); } }) };
+  await alert({ ...offEnv, APP: bad }, 'critical', 'MAX_DAILY_LOSS: y');
+  assert.match(calls.find((c) => c.url.endsWith('/sendMessage')).body.text, /^BACKUP · ● CRITICAL · MAX_DAILY_LOSS: y\n\(The DTS app could not take this alert: app unreachable\.\)/);
 });
 
 await t('/tick refuses a wrong secret, a bad price and a stale time; never reaches the engine then', async () => {

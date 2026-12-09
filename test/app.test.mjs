@@ -29,7 +29,7 @@ const engineCalls = [];
 const stub = (answer) => ({ idFromName: (n) => n, get: () => ({ fetch: async (u) => { engineCalls.push(String(u)); return Response.json(answer(String(u))); } }) });
 const newEnv = () => {
   const store = memoryStore(fakeStorage());
-  return { TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222', ADMIN_TOKEN: 'a'.repeat(24), MARKET: 'BTC-USD-PERP', PARADEX_ENV: 'prod',
+  return { TELEGRAM_BOT_TOKEN: 'bot123', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222', ADMIN_TOKEN: 'a'.repeat(24), MARKET: 'BTC-USD-PERP', PARADEX_ENV: 'prod',
     ENGINE: stub(() => ({ t: [1], live: { at: 1 } })), CONTROL: stub(() => ({ halted: true })), APP: { idFromName: (n) => n, get: () => store }, _store: store };
 };
 const req = (path, init = {}) => new Request(`${ORIGIN}${path}`, init);
@@ -304,7 +304,7 @@ await t('PR #162: page offers Add a device, desktop wording, no Telegram needed 
   assert.match(APP_HTML, /\$\('b-link'\)\.onclick = function \(\) \{ faceThen\(makeLink\); \};/, 'Face ID starts straight from the tap');
   assert.match(APP_HTML, /Use a phone or tablet/);
   const newCard = APP_HTML.slice(APP_HTML.indexOf('id="v-new"'), APP_HTML.indexOf('id="v-home"'));
-  assert.match(newCard, /Add a device/); assert.match(newCard, /Backup while Telegram is on/);
+  assert.match(newCard, /Add a device/); assert.match(newCard, /Admin token/); assert.doesNotMatch(newCard, /Telegram/);   // PR #195
 });
 
 if (fails) { console.log(`${fails} app test(s) failed`); process.exit(1); }

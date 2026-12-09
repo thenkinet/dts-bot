@@ -7,8 +7,10 @@
 //   Daily test  08:00 UTC+1 (Thierry, 2026-12-04). The phone confirms each push it receives; no confirmation
 //               by 08:30 UTC+1 -> Telegram says app alerts are broken (iOS can drop a subscription).
 //
-// Everything is kept in AppDesk storage (s = memoryStore). The inbox keeps 30 days. Telegram keeps sending
-// every alert as before (worker.js); this is the second way out.
+// Everything is kept in AppDesk storage (s = memoryStore). The inbox keeps 30 days.
+// PR #195 (9 Dec 2026): the app is the ONLY channel; Telegram is a silent emergency backup that speaks only when
+// the app shows it cannot reach Thierry: the daily test unconfirmed (above), a CRITICAL that reached no phone,
+// or a CRITICAL still not seen 5 min after its last reminder (20 min after it was raised).
 
 import { LEVELS, levelOf, alertText } from '../notify.js';
 import { randomId } from './passkey.js';
@@ -34,8 +36,9 @@ const hm1 = (t) => new Date(t + 3_600_000).toISOString().slice(11, 16);
 
 export class AppAlerts {
   // s: memoryStore over the Durable Object's storage. telegram(text): sends a Telegram message (fallback).
-  constructor(s, { now = () => Date.now(), fetchFn = (...a) => fetch(...a), telegram = async () => false, log = (x) => console.log(x) } = {}) {
-    Object.assign(this, { s, now, fetchFn, telegram, log });
+  // backup(text): the Telegram emergency backup (PR #195), for a CRITICAL the phones did not get or did not see.
+  constructor(s, { now = () => Date.now(), fetchFn = (...a) => fetch(...a), telegram = async () => false, backup = async () => false, log = (x) => console.log(x) } = {}) {
+    Object.assign(this, { s, now, fetchFn, telegram, backup, log });
   }
 
   async vapid() {
@@ -107,6 +110,8 @@ export class AppAlerts {
     const r = await this.pushAll(msg, { urgency: lvl === 'critical' ? 'high' : 'normal', ttl: lvl === 'critical' ? 3600 : 1800 });
     await this.update(msg.id, () => ({ pushed: r.sent > 0 }));
     if (lvl === 'critical') await this.s.put(`due:${pad(t + REPEAT_MS)}:repeat:${msg.id}`, { id: msg.id, n: 1 });
+    // PR #195: a CRITICAL that reached no phone at all goes to the Telegram backup at once.
+    if (lvl === 'critical' && r.sent === 0) await this.sendBackup(msg, `no phone received it (${(await this.subs()).length} signed up, ${r.failed} refused, ${r.gone} dropped by Apple)`);
     return { id: msg.id, pushed: r.sent > 0, ...r };
   }
 
@@ -152,6 +157,7 @@ export class AppAlerts {
         if (what === 'heartbeat') await this.heartbeat(at);
         else if (what === 'hbcheck') await this.heartbeatCheck(v);
         else if (what.startsWith('repeat:')) await this.repeat(v);
+        else if (what.startsWith('unseen:')) await this.unseen(v);
       } catch (e) { this.log(JSON.stringify({ event: 'app.alarm_failed', what, error: String(e?.message || e) })); }
     }
     if ((await this.subs()).length) await this.ensureHeartbeat();
@@ -167,6 +173,18 @@ export class AppAlerts {
     if (!msg || msg.seenAt) return;
     await this.pushAll(msg, { urgency: 'high', title: `${LEVELS.critical.mark} CRITICAL (reminder ${n}/${REPEATS})` });
     if (n < REPEATS) await this.s.put(`due:${pad(this.now() + REPEAT_MS)}:repeat:${id}`, { id, n: n + 1 });
+    else await this.s.put(`due:${pad(this.now() + REPEAT_MS)}:unseen:${id}`, { id });   // PR #195: last chance, then Telegram
+  }
+  // PR #195: still not seen 5 min after the last reminder -> the Telegram backup.
+  async unseen({ id }) {
+    const key = await this.s.get(`msg:${id}`), msg = key ? await this.s.get(key) : null;
+    if (!msg || msg.seenAt) return;
+    await this.sendBackup(msg, `not seen in the app after ${REPEATS} reminders`);
+  }
+  async sendBackup(msg, why) {
+    this.log(JSON.stringify({ event: 'app.backup', id: msg.id, why }));
+    try { await this.backup(`${alertText(msg.level, strip(msg.text))}\n(The DTS app: ${why}. Open the app and tap Seen.)`); }
+    catch (e) { this.log(JSON.stringify({ event: 'app.backup_failed', error: String(e?.message || e) })); }
   }
 
   async heartbeat(at) {
@@ -179,7 +197,7 @@ export class AppAlerts {
   async heartbeatCheck({ id }) {
     const hb = await this.s.get('hb:last');
     if (!hb || hb.id !== id || hb.ackedAt) return;
-    const text = `App alerts did NOT reach your phone: the daily test at ${hm1(hb.at)} UTC+1 was not confirmed (${hb.sent} sent${hb.gone ? `, ${hb.gone} phone(s) dropped by Apple` : ''}). Open the DTS app from the home screen and tap "Turn on alerts". Telegram alerts are not affected.`;
+    const text = `App alerts did NOT reach your phone: the daily test at ${hm1(hb.at)} UTC+1 was not confirmed (${hb.sent} sent${hb.gone ? `, ${hb.gone} phone(s) dropped by Apple` : ''}). Open the DTS app from the home screen and tap "Turn on alerts".`;
     await this.addInbox('warning', text);
     await this.telegram(alertText('warning', text));
   }

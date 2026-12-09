@@ -510,7 +510,7 @@ await t('Telegram /dashboard: sets the chat\'s Dashboard button and sends a butt
   calls.length = 0;
   const secret = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${env.ADMIN_TOKEN}`)))].map((b) => b.toString(16).padStart(2, '0')).join('');
   await worker.fetch(req('/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
-    body: JSON.stringify({ message: { text: '/dashboard', chat: { id: 111 }, from: { id: 222 } } }) }), env);
+    body: JSON.stringify({ message: { text: '/dashboard', chat: { id: 111 }, from: { id: 222 } } }) }), { ...env, TELEGRAM_ON: 'on' });   // PR #195: old Telegram path
   const menu = calls.find((c) => c.url.endsWith('/setChatMenuButton'));
   assert.equal(menu.body.menu_button.web_app.url, 'https://dts-bot.example.workers.dev/app');
   const msg = calls.find((c) => c.url.endsWith('/sendMessage'));
