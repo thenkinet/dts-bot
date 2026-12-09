@@ -1,13 +1,14 @@
 // The FILL part of the Paradex rules test (src/fill-test.js) against a fake Paradex: real traders hit our touch
 // orders, we close at once, and the fees Paradex charged are judged. Nothing here reaches Paradex.
 import assert from 'node:assert/strict';
-import { runFillTest, feeBp, FILL_MAX_ORDERS } from '../src/fill-test.js';
+import { runFillTest, feeBp, FILL_MAX_ORDERS, FILL_MAX_QUOTES } from '../src/fill-test.js';
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // hits: kind -> side a trader takes (after hitAfterMs), or null = nobody comes. fees in bp.
-function venue({ hits = { pro: 'SELL', rpi: 'BUY', retail: null }, hitAfterMs = 5000, fees = {}, fastfill = false, startPos = 0, sticky = false } = {}) {
+function venue({ hits = { pro: 'SELL', rpi: 'BUY', retail: null }, hitAfterMs = 5000, fees = {}, fastfill = false, startPos = 0, sticky = false, moving = false } = {}) {
+  let tickN = 0;
   const F = { proMaker: 0.5, rpiMaker: 0, retailMaker: 0, proTaker: 4.5, retailTaker: 0, ...fees };
   let clock = 1_000_000, n = 0, pos = startPos, maxOpen = 0;
   const orders = new Map(), fills = [], log = [];
@@ -32,7 +33,7 @@ function venue({ hits = { pro: 'SELL', rpi: 'BUY', retail: null }, hitAfterMs = 
   };
   const client = (retail) => ({
     interactive: retail,
-    bestPrices: async () => ({ bid: '90000', ask: '90000.1' }),
+    bestPrices: async () => { const d = moving ? (++tickN % 2) / 10 : 0; return { bid: String(90000 + d), ask: (90000.1 + d).toFixed(1) }; },
     positions: async () => ({ results: pos ? [{ market: 'M', side: pos > 0 ? 'LONG' : 'SHORT', size: String(Math.abs(pos)), status: 'OPEN' }] : [] }),
     placeBatch: async (list) => {
       const out = [];
@@ -149,6 +150,17 @@ await t('If no close fills (book gone): 3 tries (planned, Pro IOC, wider Pro IOC
   assert.equal(r.flat, false);
   assert.match(r.errors.join(), /pro: not flat after the close/);
   assert.ok(!v.log.some(([k, , o]) => k === 'place' && o.instruction === 'RPI'), 'the next kind never started');
+});
+
+await t('PR #201 (9 Dec 17:41 run): a touch that keeps moving cannot use up the close: re-quotes stop at 6 per kind, every fill is closed, flat', async () => {
+  const v = venue({ moving: true, hits: { pro: 'BUY', rpi: 'SELL', retail: 'SELL' }, hitAfterMs: 120_000 });
+  const r = await run(v, { waitMs: 300_000 });
+  assert.equal(r.flat, true, r.errors.join('; ')); assert.equal(v.pos(), 0);
+  assert.deepEqual(r.errors, []);
+  for (const k of ['pro', 'rpi', 'retail']) assert.ok(r.results[k].hit, `${k} filled`);
+  for (const k of ['pro', 'rpi', 'retail']) assert.ok(r.results[k].quotes <= FILL_MAX_QUOTES, `${k}: ${r.results[k].quotes} quotes`);
+  assert.equal(v.log.filter(([k, , o]) => k === 'place' && o.instruction === 'IOC').length, 3);
+  assert.ok(r.orders <= FILL_MAX_ORDERS);
 });
 
 console.log(fails ? `\n${fails} FAILED` : '\nall fill-test tests passed');
