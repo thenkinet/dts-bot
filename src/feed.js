@@ -232,6 +232,8 @@ export class Feed {
       this.perpRelay = { slot: e.slot, where: e.where, at: e.at };
     } else if (e.kind === 'perpBbo' && e.symbol === this.binanceSymbol) {
       this.binancePerp = { bid: e.bid, ask: e.ask, at: e.at };
+      // PR #190 (Thierry): the perp's best bid/ask, kept for the archive like Hyperliquid's (one array push, no work).
+      if (this.binTrades) this.keepBinanceRow(this.binTrades.perpBbo, [e.exchTs ?? e.at, e.at, e.bid, e.ask, e.bidSize, e.askSize]);
       this.age.binancePerp.add(e.at - e.exchTs);
       this.race.perp.onBook(e.at, e.bid, e.ask);
       const usd = this.binancePerpUsd();
@@ -315,16 +317,18 @@ export class Feed {
   // PR #116 (Thierry): every Binance trade (spot and perp, binanceSymbol only), kept for the archive.
   // Only a push here; saved once a minute with the rows (recorder.js flush), never on the trading path.
   // Off unless recordBinanceTrades() is called (H1_BINANCE_TRADES = "on").
-  recordBinanceTrades() { if (!this.binTrades) this.binTrades = { spot: [], perp: [], dropped: 0 }; }
-  keepBinanceTrade(list, e) {
+  // PR #190: also the perp's best bid/ask as the relay delivers it (perpBbo, HL_BBO_COLS; t = Binance's event time E).
+  recordBinanceTrades() { if (!this.binTrades) this.binTrades = { spot: [], perp: [], perpBbo: [], dropped: 0 }; }
+  keepBinanceTrade(list, e) { this.keepBinanceRow(list, [e.tradeTs ?? e.exchTs, e.at, e.price, e.size, e.side === 'SELL' ? -1 : 1, e.id]); }
+  keepBinanceRow(list, row) {
     if (list.length >= BIN_TRADES_MAX_PER_MIN) { this.binTrades.dropped++; return; }
-    list.push([e.tradeTs ?? e.exchTs, e.at, e.price, e.size, e.side === 'SELL' ? -1 : 1, e.id]);
+    list.push(row);
   }
   drainBinanceTrades() {
     if (!this.binTrades) return null;
-    const { spot, perp, dropped } = this.binTrades;
-    this.binTrades = { spot: [], perp: [], dropped: 0 };
-    return { spot, perp, dropped };
+    const { spot, perp, perpBbo, dropped } = this.binTrades;
+    this.binTrades = { spot: [], perp: [], perpBbo: [], dropped: 0 };
+    return { spot, perp, perpBbo, dropped };
   }
 
   tellRef(at) { for (const fn of this.refListeners) { try { fn(at); } catch { /* a listener never breaks the feed */ } } }

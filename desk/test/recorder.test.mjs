@@ -1,6 +1,7 @@
 // recorder.test.mjs: the desk Recorder (desk/src/recorder.js) on a fake Durable Object storage.
 import assert from 'node:assert/strict';
-const { Recorder, prefixOf, timeOf, keyAt, keepFor, DEFAULT_KEEP_MS } = await import('../src/recorder.js');
+const { Recorder, prefixOf, timeOf, keyAt, keepFor, DEFAULT_KEEP_MS, PERP_BBO_KEEP_MS } = await import('../src/recorder.js');
+const { PERP_BBO_KEEP_MS: ENGINE_PERP_BBO_KEEP_MS } = await import('../../src/recorder.js');
 const { deskCovers, JOB_PREFIXES } = await import('../../src/data-run.js');
 const { default: desk } = await import('../src/index.js');
 
@@ -99,6 +100,11 @@ await t('PR #125: coverage = complete from the first minute received; a gap rest
   assert.equal(keepFor('h1d:', { keepMs: 7, depthKeepMs: 2 }), 2);
   assert.equal(keepFor('h1bs:', { keepMs: 7, shortKeepMs: 3 }), 3);
   assert.equal(keepFor('h1s:', { keepMs: 7, shortKeepMs: 3, depthKeepMs: 2 }), 7);
+  // PR #190: the Binance perp best bid/ask is kept 6 h (as the engine), never longer than the other short rows.
+  assert.equal(PERP_BBO_KEEP_MS, ENGINE_PERP_BBO_KEEP_MS);
+  assert.equal(keepFor('h1pb:', { keepMs: 7 * 86_400_000, shortKeepMs: 48 * 3_600_000 }), 6 * 3_600_000);
+  assert.equal(keepFor('h1pb:', {}), 6 * 3_600_000);
+  assert.equal(keepFor('h1pb:', { shortKeepMs: 2 * 3_600_000 }), 2 * 3_600_000);
   // A prefix kept a shorter time is complete only over that time.
   const { r: r2 } = make();
   await r2.put({ [keyAt('h1d:', now - 3 * 3_600_000)]: 1 }, { keepMs: DEFAULT_KEEP_MS, depthKeepMs: 3_600_000 });

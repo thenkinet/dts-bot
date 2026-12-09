@@ -29,6 +29,12 @@ export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minut
 // A busy minute is split over several keys: h1bs:<minute>, h1bs:<minute>:1, :2 ... (all sort inside the minute).
 export const H1_BIN_SPOT_PREFIX = 'h1bs:';
 export const H1_BIN_PERP_PREFIX = 'h1bp:';
+// PR #190 (Thierry): the Binance perp's best bid/ask, every one the relay delivers (HL_BBO_COLS), kept like the trades.
+export const H1_BIN_PERP_BBO_PREFIX = 'h1pb:';
+// Up to ~100 rows a second (~0.35 MB a minute): kept only 6 h here and on the desk (the archive copies each hour within
+// ~20 minutes), not 48 h, so the two Durable Objects' storage grows by ~0.25 GB instead of ~2 GB. A code constant (the
+// 128-setting limit); desk/src/recorder.js has the same number (tested).
+export const PERP_BBO_KEEP_MS = 6 * 3_600_000;
 // PR #167 (Thierry): Hyperliquid recorded like the Binance perp, and every perp venue's open interest and funding.
 export const H1_HL_BBO_PREFIX = 'h1hb:';    // Hyperliquid best bid/ask at each change (HL_BBO_COLS)
 export const H1_HL_TRADE_PREFIX = 'h1ht:';  // every Hyperliquid trade (BIN_TRADE_COLS)
@@ -264,7 +270,7 @@ export class Observer {
     for (const [name, l] of this.ledgers) { try { ledgerOut[name] = l.drain(m == null ? null : m + 60_000 - 1, mark); } catch (e) { console.log(JSON.stringify({ event: 'h1.ledger_failed', book: name, error: String(e.message || e) })); } }
     const logs = LOGS.engineHere ? LOGS.drain() : { rows: [], dropped: 0 };
     const depth = m != null && this.feed.depthRec ? this.feed.depthRec.entries(m, h1Key) : {};   // PR #124
-    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length && !ven?.hlBbo.length && !ven?.hlTrades.length && !ven?.ctx.length)) return null;
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length && !bin?.perpBbo?.length && !ven?.hlBbo.length && !ven?.hlTrades.length && !ven?.ctx.length)) return null;
     const out = {};
     for (const [name, x] of Object.entries(ledgerOut)) out[h1Key(ledgerPrefix(name), m)] = x;
     Object.assign(out, depth);
@@ -280,7 +286,8 @@ export class Observer {
     if (rows.length) out[h1Key(H1_SNAP_PREFIX, m)] = { cols: SNAPSHOT_COLS, everyMs: this.cfg.snapshotMs, rows };
     if (trades.length) out[h1Key(H1_TRADE_PREFIX, m)] = { cols: TRADE_COLS, rows: trades };
     if (bin) {
-      Object.assign(out, binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, bin.spot), binanceTradeEntries(H1_BIN_PERP_PREFIX, m, bin.perp));
+      Object.assign(out, binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, bin.spot), binanceTradeEntries(H1_BIN_PERP_PREFIX, m, bin.perp),
+        binanceTradeEntries(H1_BIN_PERP_BBO_PREFIX, m, bin.perpBbo || [], HL_BBO_COLS));   // PR #190
       if (bin.dropped) console.log(JSON.stringify({ event: 'h1.binance_trades_dropped', minute: m, dropped: bin.dropped }));
     }
     if (ven) {

@@ -10,7 +10,9 @@ import { binanceResearchSource, BINANCE_DAILY } from '../src/archive/source-bina
 import { createHash } from 'node:crypto';
 import { binanceLiveSource, BINANCE_LIVE_PREFIXES } from '../src/archive/source-binance-live.js';
 import { Feed, BIN_TRADE_COLS } from '../src/feed.js';
-import { binanceTradeEntries, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, BIN_TRADES_PER_KEY } from '../src/recorder.js';
+import { binanceTradeEntries, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX, BIN_TRADES_PER_KEY } from '../src/recorder.js';
+import { HL_BBO_COLS } from '../src/feed.js';
+import { BBO } from '../src/archive/schemas.js';
 import { binancePerpSocket } from '../src/binance-ws.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
 import { TRADE_COLS } from '../src/trades.js';
@@ -450,6 +452,35 @@ await t('Binance live trades: archived hourly as venue=binance trades, spot BTCU
   assert.equal(sp[0], TRADES.join(','));
   assert.equal(sp[1], `binance,BTCUSDT,${hour + 1},${hour + 30},92000,0.01,1,,1000`);
   assert.ok(await bucket.get('v1/_index/source=binance-live/market=BTCUSDT/date=2026-12-04/10h.json'), 'own progress file');
+});
+
+await t('Binance perp best bid/ask (PR #190): kept per relay message (symbol only, off unless asked), archived as venue=binance BTCUSDT-PERP dataset=bbo', async () => {
+  const f = new Feed({ market: 'BTC-USD-PERP', binanceSymbol: 'BTCUSDT' });
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 1, ask: 2, bidSize: 3, askSize: 4, exchTs: 5, at: 6 });
+  assert.equal(f.drainBinanceTrades(), null, 'off by default');
+  f.recordBinanceTrades();
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 92000.1, ask: 92000.2, bidSize: 3.5, askSize: 0.2, exchTs: 1000, at: 1030 });
+  f.onBinance({ kind: 'perpBbo', symbol: 'ETHUSDT', bid: 3, ask: 4, bidSize: 1, askSize: 1, exchTs: 1000, at: 1030 });
+  const d = f.drainBinanceTrades();
+  assert.deepEqual(d.perpBbo, [[1000, 1030, 92000.1, 92000.2, 3.5, 0.2]]);
+  assert.equal(f.binancePerp.bid, 92000.1, 'the price itself still used as before');
+  assert.deepEqual(f.drainBinanceTrades().perpBbo, [], 'drained');
+  assert.ok(BINANCE_LIVE_PREFIXES.includes(H1_BIN_PERP_BBO_PREFIX), 'read by the archive (and allowed by /archive/read)');
+  const hour = Date.parse('2026-12-09T10:00:00Z');
+  const store = new Map();
+  for (let i = 0; i < 60; i++) {
+    const m = hour + i * 60_000;
+    for (const [k, v] of Object.entries(binanceTradeEntries(H1_BIN_PERP_BBO_PREFIX, m, [[m + 1, m + 20, 92000.1, 92000.2, 3.5, 0.2], [m + 11, m + 30, 92000, 92000.2, 1, 0.4]], HL_BBO_COLS))) store.set(k, v);
+  }
+  const readRange = async (prefix, from, to) => [...store.entries()].filter(([k]) => k.startsWith(prefix) && k >= h1Key(prefix, from) && k < h1Key(prefix, to)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const bucket = new FakeBucket();
+  const rec = await archiveHour({ bucket, source: binanceLiveSource, market: 'BTCUSDT', hour, env: { H1_BINANCE_TRADES: 'on' }, readRange, now: hour + 2 * 3_600_000, version: 'x' });
+  assert.equal(rec.files['perp-bbo'].key, 'v1/venue=binance/market=BTCUSDT-PERP/dataset=bbo/date=2026-12-09/binance_BTCUSDT-PERP_bbo_2026-12-09_10h.csv.gz');
+  assert.equal(rec.files['perp-bbo'].minutes, 60);
+  assert.equal(rec.perpBboChanges, 120);
+  const lines = (await gunzip((await bucket.get(rec.files['perp-bbo'].key)).bytes)).trim().split('\n');
+  assert.equal(lines[0], BBO.join(','));
+  assert.equal(lines[1], `binance,BTCUSDT-PERP,${hour + 1},${hour + 20},92000.1,92000.2,3.5,0.2`);
 });
 
 if (fails) { console.log(`\n${fails} archive test(s) FAILED`); process.exit(1); }
