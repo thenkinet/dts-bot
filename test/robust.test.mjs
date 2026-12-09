@@ -59,7 +59,7 @@ async function rig({ alerts = [] } = {}) {
   o.start();
   await flush();
   const ws = {
-    paradex: () => net.sockets.findLast((s) => s.url.includes('paradex') && !retailOf(s)),
+    paradex: () => net.sockets.findLast((s) => s.url.includes('paradex') && !s.url.includes('/system/time') && !retailOf(s)),   // PR #195: not the clock read
     retail: () => net.sockets.findLast(retailOf),
     spot: () => net.find('btcusdt@bookTicker'), spotTrade: () => net.find('btcusdt@aggTrade'), usdc: () => net.find('usdcusdt@bookTicker'),
     perp: () => relay.find('dts-probe/perp'),
