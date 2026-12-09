@@ -8,7 +8,7 @@
 //               by 08:30 UTC+1 -> Telegram says app alerts are broken (iOS can drop a subscription).
 //
 // Everything is kept in AppDesk storage (s = memoryStore). The inbox keeps 30 days.
-// PR #195 (9 Dec 2026): the app is the ONLY channel; Telegram is a silent emergency backup that speaks only when
+// PR #197 (9 Dec 2026): the app is the ONLY channel; Telegram is a silent emergency backup that speaks only when
 // the app shows it cannot reach Thierry: the daily test unconfirmed (above), a CRITICAL that reached no phone,
 // or a CRITICAL still not seen 5 min after its last reminder (20 min after it was raised).
 
@@ -36,7 +36,7 @@ const hm1 = (t) => new Date(t + 3_600_000).toISOString().slice(11, 16);
 
 export class AppAlerts {
   // s: memoryStore over the Durable Object's storage. telegram(text): sends a Telegram message (fallback).
-  // backup(text): the Telegram emergency backup (PR #195), for a CRITICAL the phones did not get or did not see.
+  // backup(text): the Telegram emergency backup (PR #197), for a CRITICAL the phones did not get or did not see.
   constructor(s, { now = () => Date.now(), fetchFn = (...a) => fetch(...a), telegram = async () => false, backup = async () => false, log = (x) => console.log(x) } = {}) {
     Object.assign(this, { s, now, fetchFn, telegram, backup, log });
   }
@@ -110,7 +110,7 @@ export class AppAlerts {
     const r = await this.pushAll(msg, { urgency: lvl === 'critical' ? 'high' : 'normal', ttl: lvl === 'critical' ? 3600 : 1800 });
     await this.update(msg.id, () => ({ pushed: r.sent > 0 }));
     if (lvl === 'critical') await this.s.put(`due:${pad(t + REPEAT_MS)}:repeat:${msg.id}`, { id: msg.id, n: 1 });
-    // PR #195: a CRITICAL that reached no phone at all goes to the Telegram backup at once.
+    // PR #197: a CRITICAL that reached no phone at all goes to the Telegram backup at once.
     if (lvl === 'critical' && r.sent === 0) await this.sendBackup(msg, `no phone received it (${(await this.subs()).length} signed up, ${r.failed} refused, ${r.gone} dropped by Apple)`);
     return { id: msg.id, pushed: r.sent > 0, ...r };
   }
@@ -173,9 +173,9 @@ export class AppAlerts {
     if (!msg || msg.seenAt) return;
     await this.pushAll(msg, { urgency: 'high', title: `${LEVELS.critical.mark} CRITICAL (reminder ${n}/${REPEATS})` });
     if (n < REPEATS) await this.s.put(`due:${pad(this.now() + REPEAT_MS)}:repeat:${id}`, { id, n: n + 1 });
-    else await this.s.put(`due:${pad(this.now() + REPEAT_MS)}:unseen:${id}`, { id });   // PR #195: last chance, then Telegram
+    else await this.s.put(`due:${pad(this.now() + REPEAT_MS)}:unseen:${id}`, { id });   // PR #197: last chance, then Telegram
   }
-  // PR #195: still not seen 5 min after the last reminder -> the Telegram backup.
+  // PR #197: still not seen 5 min after the last reminder -> the Telegram backup.
   async unseen({ id }) {
     const key = await this.s.get(`msg:${id}`), msg = key ? await this.s.get(key) : null;
     if (!msg || msg.seenAt) return;

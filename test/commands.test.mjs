@@ -80,7 +80,7 @@ await t('risk commands and the studies need Face ID in the last 5 minutes; then 
   const r = await cmd({ cmd: 'resume' }, { ago: 60_000 });
   assert.equal(r.status, 200);
   assert.ok(tgSent.some((x) => /RISK ACTION from the DTS app \(iPhone, Face ID\): \/resume/.test(x)), 'Telegram told (old mode)');
-  // PR #195: Telegram off: the risk action is noted in the app's inbox, nothing goes to Telegram.
+  // PR #197: Telegram off: the risk action is noted in the app's inbox, nothing goes to Telegram.
   tgSent.length = 0;
   const off = { ...env, TELEGRAM_ON: undefined };
   const r2 = await worker.fetch(new Request(`${ORIGIN}/m/api/cmd`, { method: 'POST', headers: { origin: ORIGIN, cookie: await cookie(60_000), 'content-type': 'application/json' }, body: JSON.stringify({ cmd: 'resume' }) }), off);
@@ -139,7 +139,7 @@ await t('page: a risk button is tapped twice, then Face ID starts straight from 
   assert.ok(!/fetch|post\(|\.then\(function \(\) \{ var r/.test(f.split("faceId('login')")[0]), 'nothing async before Face ID');
 });
 
-await t('PR #195: /leader in the app: reading needs no Face ID; handing over ("home") does, and the page has both buttons', async () => {
+await t('PR #197: /leader in the app: reading needs no Face ID; handing over ("home") does, and the page has both buttons', async () => {
   assert.equal(APP_COMMANDS.leader.face, 'arg');
   engineCalls.length = 0;
   const r = await cmd({ cmd: 'leader', args: 'home' });
@@ -149,7 +149,7 @@ await t('PR #195: /leader in the app: reading needs no Face ID; handing over ("h
   assert.match(APP_HTML, /data-cmd="leader" data-args="home"/);
 });
 
-await t('PR #195: a test answer (latency / rules test) lands in Commands > Results and the inbox, not in Telegram', async () => {
+await t('PR #197: a test answer (latency / rules test) lands in Commands > Results and the inbox, not in Telegram', async () => {
   const { answerInApp } = await import('../src/engine-routes.js');
   tgSent.length = 0;
   const off = { ...env, TELEGRAM_ON: undefined };
@@ -164,7 +164,7 @@ await t('PR #195: a test answer (latency / rules test) lands in Commands > Resul
   assert.ok(tgSent.some((x) => /<pre>X<\/pre>/.test(x)));
 });
 
-await t('PR #195: the app desk sends to Telegram only as the marked emergency backup when Telegram is off', async () => {
+await t('PR #197: the app desk sends to Telegram only as the marked emergency backup when Telegram is off', async () => {
   tgSent.length = 0;
   const d = new AppDesk({ storage: fakeStorage() }, { TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1' });
   await d.alerts.backup('● CRITICAL · x'); await d.alerts.telegram('▲ WARNING · daily test');

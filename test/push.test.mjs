@@ -104,14 +104,14 @@ await t('CRITICAL: pushed at once (high urgency), reminders every 5 min, 3 at mo
   for (let n = 1; n <= REPEATS; n++) { await r.run(REPEAT_MS); assert.equal(r.ps.sent.length, 1 + n); assert.equal((await r.read(n)).title, `● CRITICAL (reminder ${n}/${REPEATS})`); }
   assert.equal(r.bk.length, 0, 'no Telegram backup while reminders run');
   await r.run(REPEAT_MS * 3); assert.equal(r.ps.sent.length, 1 + REPEATS, 'no more after 3 reminders');
-  // PR #195: still not seen 5 min after the last reminder -> the Telegram emergency backup, once.
+  // PR #197: still not seen 5 min after the last reminder -> the Telegram emergency backup, once.
   assert.equal(r.bk.length, 1);
   assert.match(r.bk[0], /^● CRITICAL · MAX_DAILY_LOSS: account value 100 -> 90 today\. Engine HALTED\.\n\(The DTS app: not seen in the app after 3 reminders\. Open the app and tap Seen\.\)$/);
   await r.run(REPEAT_MS * 3); assert.equal(r.bk.length, 1, 'once only');
   assert.equal(r.tg.length, 0);
 });
 
-await t('PR #195: a CRITICAL that reaches no phone goes to the Telegram backup at once; WARNING and INFO do not', async () => {
+await t('PR #197: a CRITICAL that reaches no phone goes to the Telegram backup at once; WARNING and INFO do not', async () => {
   const bk = [];
   const a = new AppAlerts(memoryStore(fakeStorage()), { backup: async (x) => { bk.push(x); return true; }, log: () => {} });
   await a.alert('info', 'done'); await a.alert('warning', 'FEED STALE: x');
@@ -129,7 +129,7 @@ await t('CRITICAL: "Seen" (tap) stops the reminders', async () => {
   await r.run(REPEAT_MS); await r.run(REPEAT_MS);
   assert.equal(r.ps.sent.length, 2);
   assert.ok((await r.a.inbox())[0].seenAt);
-  await r.run(REPEAT_MS * 4); assert.equal(r.bk.length, 0, 'seen: no Telegram backup (PR #195)');
+  await r.run(REPEAT_MS * 4); assert.equal(r.bk.length, 0, 'seen: no Telegram backup (PR #197)');
 });
 
 await t('WARNING: one push per kind per 10 min, the rest in the inbox; INFO: inbox only', async () => {

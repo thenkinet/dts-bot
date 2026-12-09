@@ -5,7 +5,7 @@ import { chunkText } from './replay-quotes.js';
 import { notify, TELEGRAM_BACKUP } from './notify.js';
 import { appStore, enc, esc } from './common.js';
 
-// PR #195 (Thierry, 9 Dec 2026: "please not using Telegram anymore"): Telegram is switched OFF. The DTS app (inbox,
+// PR #197 (Thierry, 9 Dec 2026: "please not using Telegram anymore"): Telegram is switched OFF. The DTS app (inbox,
 // Web Push, Commands tab) is the only channel; the bot neither sends to Telegram nor obeys commands typed there.
 // One exception, Thierry's choice the same day: Telegram stays a SILENT EMERGENCY BACKUP. It speaks only when the
 // app has shown it cannot reach him: the app could not take an alert, a CRITICAL reached no phone or stayed unseen
@@ -42,7 +42,7 @@ export async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
 // Answers to commands keep using telegram() directly.
 // PR #111: and to the DTS app (inbox + Web Push to the phone). AppDesk stores and pushes on its own, so this
 // waits only for the hand-over, never for Apple. Telegram is unchanged.
-// PR #195: the app only. Telegram gets the alert only in the old mode (TELEGRAM_ON), or as the emergency backup
+// PR #197: the app only. Telegram gets the alert only in the old mode (TELEGRAM_ON), or as the emergency backup
 // when the app could not take it (no APP binding, or the hand-over failed).
 export function alert(env, level, text) {
   // PR #122: every alert sent is a line of the technical log.
@@ -60,7 +60,7 @@ export function alert(env, level, text) {
   });
 }
 
-// PR #195: the emergency backup (see TELEGRAM_BACKUP above). Sends even though Telegram is off.
+// PR #197: the emergency backup (see TELEGRAM_BACKUP above). Sends even though Telegram is off.
 export async function telegramBackup(env, text) {
   if (!TELEGRAM_BACKUP && !telegramOn(env)) return off('backup');
   console.log(JSON.stringify({ event: 'telegram.backup', text: String(text).replace(/<[^>]+>/g, '').slice(0, 200) }));
