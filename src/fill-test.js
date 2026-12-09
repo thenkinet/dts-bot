@@ -19,7 +19,9 @@ import { paradexPosition } from './ledger.js';
 
 export const FILL_WAIT_MS = 240_000;     // per kind: wait up to 4 minutes for a real trader
 export const FILL_REQUOTE_MS = 15_000;   // re-join the touch at most every 15 s if it moved (a Retail re-join = 1 budget unit)
-export const FILL_MAX_ORDERS = 30;       // all orders of the fill part (makers, re-joins, closes)
+export const FILL_MAX_QUOTES = 6;        // PR #201: at most 6 (re-)quotes per kind (12 maker orders); after that the orders stay put
+export const FILL_MAX_CLOSES = 9;        // PR #201: closing orders have their OWN cap (3 tries x 3 kinds): makers can never use it up
+export const FILL_MAX_ORDERS = 3 * 2 * FILL_MAX_QUOTES + FILL_MAX_CLOSES;   // 45: all orders of the fill part
 export const PRO_TAKER_BP = 4.5;         // Thierry 6 Dec: our Pro taker fee
 export const PRO_MAKER_BP = 0.5;         // docs: Pro maker, flat, all perp maker orders
 export const FASTFILL_OFF = 0.3;         // docs: FastFills = 30% off the Pro taker fee against a resting Retail order
@@ -41,7 +43,11 @@ export async function runFillTest({ px, pro, market, size, tick, step, fee = {},
   const events = [], errors = [], checks = [];
   const open = new Map();                 // id -> client
   let sent = 0, seq = 0;
-  const budget = (k) => { if (sent + k > FILL_MAX_ORDERS) throw new Error(`fill-test order cap ${FILL_MAX_ORDERS} reached`); sent += k; };
+  // PR #201 (9 Dec 17:41 run: 8 Retail re-quotes used up the shared cap of 30 and the close was refused, leaving a
+  // short open): makers and closes are counted apart, so a close is never refused because of re-quotes.
+  let closesSent = 0;
+  const budget = (k) => { sent += k; };
+  const closeBudget = () => { if (closesSent + 1 > FILL_MAX_CLOSES) throw new Error(`fill-test close cap ${FILL_MAX_CLOSES} reached`); closesSent++; sent++; };
   const cid = (k) => `dts-fill-${now()}-${++seq}-${k}`;
   const t0 = now();
 
@@ -75,7 +81,7 @@ export async function runFillTest({ px, pro, market, size, tick, step, fee = {},
       const touch = num(side === 'SELL' ? top.bid : top.ask);
       if (!touch) { errors.push(`close: no ${side === 'SELL' ? 'bids' : 'asks'} in the book`); continue; }
       const p = side === 'SELL' ? ceilToTick((touch * (1 - cap / 1e4)).toFixed(8), tick) : floorToTick((touch * (1 + cap / 1e4)).toFixed(8), tick);
-      budget(1);
+      closeBudget();
       const s0 = now();
       try {
         const r = await c.placeOrder({ market, side, type: 'LIMIT', size: sz, price: p, instruction: 'IOC', flags: ['REDUCE_ONLY'], clientId: cid('close') });
@@ -106,7 +112,7 @@ export async function runFillTest({ px, pro, market, size, tick, step, fee = {},
         const top = await k.view.bestPrices(market);
         const b = num(top.bid), a = num(top.ask);
         const moved = !bid || !ask || String(b) !== String(qb) || String(a) !== String(qa);
-        if (b && a && moved && now() - placedAt >= (bid ? requoteMs : 0)) {
+        if (b && a && moved && res.quotes < FILL_MAX_QUOTES && now() - placedAt >= (bid ? requoteMs : 0)) {
           if (bid || ask) {
             for (const id of [bid, ask]) if (id) await cancelQuiet(k.c, id);
             // A cancelled order may still have been hit just before: look before placing new ones.
