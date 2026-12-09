@@ -14,7 +14,7 @@ import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, HL_BBO_COLS, CTX_COLS, bookSummary
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { hyperliquidSocket } from './hyperliquid-ws.js';
-import { binanceContext } from './binance-rest.js';
+import { binanceContext, relayRest } from './binance-rest.js';
 import { leadLag, followThrough } from './leadlag.js';
 import { FeedHealth } from './health.js';
 import { ParadexState, inReleaseWindow } from './paradex-state.js';
@@ -23,6 +23,8 @@ import { TRADE_COLS, tradeLine } from './trades.js';
 import { Ledger, ledgerPrefix, paradexOrderEvent, paradexFillEvent } from './ledger.js';
 import { LOGS, LOG_PREFIX, LOG_COLS } from './logbook.js';
 import { DepthRecorder } from './depth-rec.js';
+import { ClockWatch, CLOCK_COLS } from './clock-watch.js';
+import { BASES } from './paradex-client.js';
 export const H1_SNAP_PREFIX = 'h1s:';    // one row per SNAPSHOT_MS, saved per minute
 export const H1_TRADE_PREFIX = 'h1t:';   // every Paradex trade, saved per minute
 // PR #116 (Thierry): every Binance trade of binanceSymbol, spot and perp, saved per minute (H1_BINANCE_TRADES = "on").
@@ -39,9 +41,21 @@ export const PERP_BBO_KEEP_MS = 6 * 3_600_000;
 export const H1_HL_BBO_PREFIX = 'h1hb:';    // Hyperliquid best bid/ask at each change (HL_BBO_COLS)
 export const H1_HL_TRADE_PREFIX = 'h1ht:';  // every Hyperliquid trade (BIN_TRADE_COLS)
 export const H1_CTX_PREFIX = 'h1x:';        // open interest + funding, Binance perp, Hyperliquid, Paradex (CTX_COLS)
-export const VENUE_PREFIXES = [H1_HL_BBO_PREFIX, H1_HL_TRADE_PREFIX, H1_CTX_PREFIX];   // kept like the Binance trades (48 h)
+export const H1_CLOCK_PREFIX = 'h1k:';      // PR #195: each venue's clock vs ours, once a minute (clock-watch.js CLOCK_COLS)
+export const VENUE_PREFIXES = [H1_HL_BBO_PREFIX, H1_HL_TRADE_PREFIX, H1_CTX_PREFIX, H1_CLOCK_PREFIX];   // kept like the Binance trades (48 h)
 export const BIN_TRADES_PER_KEY = 2000;   // ~110 kB a key
 export const LOG_ROWS_PER_KEY = 500;      // PR #122: technical log lines a key (at most ~1 MB)
+// PR #195: the venue clock readers (clock-watch.js). Binance: through the relay's REST allow-list (/fapi/v1/time is on it); named slot only.
+export function clockReaders({ relayFetch = null, slot = null, fetchFn = fetch, env = 'prod' } = {}) {
+  const r = {};
+  if (relayFetch && slot && slot !== 'auto') {
+    r.binance = async () => { const x = await relayRest(relayFetch, '/fapi/v1/time', { slot }); return x.status === 200 ? x.json?.serverTime : null; };
+  }
+  r.paradex = async () => { const x = await fetchFn(`${BASES[env] || BASES.prod}/system/time`); return x.ok ? (await x.json())?.server_time : null; };
+  return r;
+}
+
+export const CLOCK_WATCH = true;   // PR #195: false = the clock rows are not measured (rollback without a setting)
 export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
 export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 
@@ -89,7 +103,7 @@ export function binanceTradeEntries(prefix, minute, rows, cols = BIN_TRADE_COLS)
 export function venueEntries(minute, v) {
   if (!v) return {};
   return { ...binanceTradeEntries(H1_HL_BBO_PREFIX, minute, v.hlBbo, HL_BBO_COLS), ...binanceTradeEntries(H1_HL_TRADE_PREFIX, minute, v.hlTrades),
-    ...binanceTradeEntries(H1_CTX_PREFIX, minute, v.ctx, CTX_COLS) };
+    ...binanceTradeEntries(H1_CTX_PREFIX, minute, v.ctx, CTX_COLS), ...binanceTradeEntries(H1_CLOCK_PREFIX, minute, v.clock || [], CLOCK_COLS) };
 }
 
 export class Observer {
@@ -104,6 +118,12 @@ export class Observer {
     if (cfg.depth) this.feed.depthRec = new DepthRecorder();   // PR #124
     if (cfg.hyperliquid || (relayFetch && cfg.perpSlot && cfg.binanceCtxMs)) this.feed.recordVenues();   // PR #167
     this.relayFetch = relayFetch; this.ctxNextAt = 0; this.ctxBusy = false;
+    // PR #195: each venue's clock vs ours, once a minute in the background (clock-watch.js), recorded with the venues.
+    // CLOCK_WATCH is a code switch (the 128-setting limit): false = never measured.
+    this.clock = CLOCK_WATCH && this.feed.venueRec ? new ClockWatch({
+      readers: clockReaders({ relayFetch, slot: cfg.perpSlot, fetchFn, env: cfg.env }), stamps: this.feed.stamps, now,
+      ages: () => ({ binance: this.feed.age.binancePerp.median, paradex: this.feed.age.bbo.median, hyperliquid: this.feed.age.hl.median }),
+      keep: (row) => this.feed.keepClock(row) }) : null;
     this.rows = [];
     this.minute = null;
     // Dashboard (PR #63): the paper quotes once a second and the paper fills of the minute, saved with it.
@@ -202,6 +222,7 @@ export class Observer {
     try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
     try { this.msgRates.maybeSample(t, Object.fromEntries(this.sockets.map((s) => [s.name, s.stats?.messages || 0]))); } catch { /* counting never breaks the tick */ }
     this.maybeReadBinanceContext(t);
+    try { this.clock?.maybeRun(t); } catch { /* a clock read never breaks the tick */ }   // PR #195
     try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
     const m = t0 - (t0 % 60_000);
@@ -270,7 +291,7 @@ export class Observer {
     for (const [name, l] of this.ledgers) { try { ledgerOut[name] = l.drain(m == null ? null : m + 60_000 - 1, mark); } catch (e) { console.log(JSON.stringify({ event: 'h1.ledger_failed', book: name, error: String(e.message || e) })); } }
     const logs = LOGS.engineHere ? LOGS.drain() : { rows: [], dropped: 0 };
     const depth = m != null && this.feed.depthRec ? this.feed.depthRec.entries(m, h1Key) : {};   // PR #124
-    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length && !bin?.perpBbo?.length && !ven?.hlBbo.length && !ven?.hlTrades.length && !ven?.ctx.length)) return null;
+    if (!this.save || m == null || (!rows.length && !trades.length && !qrows.length && !fills.length && !orders.length && !marks.length && !bin?.spot.length && !bin?.perp.length && !bin?.perpBbo?.length && !ven?.hlBbo.length && !ven?.hlTrades.length && !ven?.ctx.length && !ven?.clock?.length)) return null;
     const out = {};
     for (const [name, x] of Object.entries(ledgerOut)) out[h1Key(ledgerPrefix(name), m)] = x;
     Object.assign(out, depth);

@@ -155,11 +155,13 @@ await t('recorder: one Hyperliquid connection when on; Binance open interest rea
   assert.ok(obs.health.keys.includes('hl'));
   obs.tick(clock);
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(urls.length, 2);
+  const ctxUrls = () => urls.filter((u) => !u.includes('/fapi/v1/time'));   // PR #195: the clock reads (3 a minute) aside
+  assert.equal(ctxUrls().length, 2);
+  assert.equal(urls.length - ctxUrls().length, 3, 'PR #195: Binance clock read through the relay, best of 3');
   assert.ok(urls.every((u) => u.includes('slot=small-0')), 'the running relay is asked, no other container woken');
   assert.deepEqual(obs.feed.binanceCtx && [obs.feed.binanceCtx.openInterest, obs.feed.binanceCtx.funding], [80000.5, 0.0001]);
   obs.tick(clock + 5000); await new Promise((r) => setTimeout(r, 10));
-  assert.equal(urls.length, 2, 'every 10 s, not every tick');
+  assert.equal(ctxUrls().length, 2, 'every 10 s, not every tick');
   clock += 61_000; obs.tick(clock); await new Promise((r) => setTimeout(r, 10));
   const keys = saved.flatMap((x) => Object.keys(x));
   assert.ok(keys.some((k) => k.startsWith('h1x:')), 'the minute is saved with its context rows');
