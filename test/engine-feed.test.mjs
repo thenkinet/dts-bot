@@ -188,7 +188,7 @@ await t('Telegram /version answers with both versions', async () => {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`));
   const secret = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
   const eng = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env());
-  const fullEnv = { ...env(), ADMIN_TOKEN: admin, TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222',
+  const fullEnv = { ...env(), ADMIN_TOKEN: admin, TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222',
     ENGINE: { idFromName: () => ({ toString: () => 'x' }), get: () => ({ fetch: (u) => eng.fetch(new Request(u)) }) } };
   globalThis.fetch = async (url, init = {}) => { calls.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return new Response('{"ok":true}'); };
   await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
@@ -287,7 +287,7 @@ await t('Engine /export and /replay (PR #62): files and a table in the owner\'s 
   const appDone = [];   // PR #113: the DTS app's results list (AppDesk.cmdDone)
   const APP = { idFromName: () => 'app', get: () => ({ cmdDone: async (id, text, ok) => { appDone.push({ id, text, ok }); return true; }, appAlert: async () => true }) };
   try {
-    const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, APP, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
+    const e = new Engine({ storage, id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '1', CONTROL, APP, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002' }));
     const ex = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '1h' }) }))).json();
     assert.deepEqual(ex, { started: true, hours: 1, where: 'engine' });
     assert.equal((await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: '{}' }))).json()).refused, 'a /replay, /flow or /export is already running');
@@ -418,7 +418,7 @@ await t('Engine (PR #125): /export, /replay and the Download file run in the des
   const CONTROL = { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted: { at: 1 } }) }) };
   try {
     // The ENGINE has no saved minute at all: whatever comes back must have been read in the desk.
-    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002', DESK_COPY: 'on', DESK_RECORDER }));
+    const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '1', CONTROL, QUOTING: 'shadow', MAX_POSITION: '0.0004', ORDER_SIZE: '0.0002', DESK_COPY: 'on', DESK_RECORDER }));
     // Nothing sent to the desk yet: the engine does the job itself (and finds nothing).
     const before = await (await e.fetch(new Request('https://engine/export', { method: 'POST', body: JSON.stringify({ hours: '0.5' }) }))).json();
     assert.equal(before.where, 'engine');

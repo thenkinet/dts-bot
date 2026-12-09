@@ -49,7 +49,7 @@ import { refreshLeader } from './common.js';
 import { APP_TICKET_KEY, MAX_ALERT_AGE_MS, OPTIONAL_SECRETS, SECRET_NAMES, allowedUsers, appStore, blackbox, controlCall, engine, engineName, esc, looksSet, page, paradex, safeEqual, telegramLinked, toMs, versionsNow } from './common.js';
 import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
-import { alert, dashboardButton, telegram, telegramButton, telegramPre, webhookSecret } from './telegram.js';
+import { alert, dashboardButton, telegram, telegramButton, telegramOn, telegramPre, webhookSecret } from './telegram.js';
 import { appCommand, runCommand, setCommands } from './commands.js';
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 // The Durable Object classes and a few names the tests read, re-exported from where they now live (PR #118).
@@ -307,6 +307,9 @@ export default {
 
     if (url.pathname === '/telegram' && request.method === 'POST') {
       if (!safeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), await webhookSecret(env))) return new Response('forbidden', { status: 403 });
+      // PR #195: Telegram is switched off: commands typed there are not obeyed (the DTS app's Commands tab instead).
+      // 200, so Telegram does not resend; logged, so a typed command is not lost without trace.
+      if (!telegramOn(env)) { console.log(JSON.stringify({ event: 'telegram.off', what: 'command ignored' })); return new Response('telegram off'); }
       const update = await request.json().catch(() => ({}));
       const msg = update.message;
       if (!msg) return new Response('ignored');

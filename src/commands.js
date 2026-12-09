@@ -219,12 +219,12 @@ async function runCommandNow(env, line, out) {
       await out.text(`PARADEX RULES TEST with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. It checks, one by one, what Paradex support told us on 5 and 9 Dec: the 300 ms speed bump on new and modified Retail orders, the 300 ms minimum quote life on cancels, the INTERACTIVE flag, that cancels cost nothing and a batch costs one unit of the Retail budget, what happens over the 3-a-second limit, that an RPI order from the Pro login has no bump, and the RPI maker fee. `
         + `Retail orders on ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount' : 'the main account (no Retail subaccount keys set)'}; Pro orders on the main account.\n`
         + `About 18 orders over ~30 s, all BUY at the minimum size (~$10), post-only, 10% below the best bid so none can fill; at most 6 open at once; everything cancelled and checked at the end. It runs even while the bot is paused; /killall stops it.\n`
-        + 'Start it from the DTS app only (Commands > Latency test "Paradex rules" > Run, with Face ID). The answer comes in Telegram and is saved for Claude.');
+        + 'Start it from the DTS app only (Commands > Latency test "Paradex rules" > Run, with Face ID). The answer comes in the app (Commands > Results) and is saved for Claude.');
     } else if (rules) {
       if (out.to !== 'app') { await out.text('The Paradex rules test starts only from the DTS app, with Face ID (Commands > Latency test "Paradex rules" > Run).'); return; }
       const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ rules: true }) })).json();
       await out.text(r.refused ? `Paradex rules test refused: ${r.refused}`
-        : `Paradex rules test started (Retail orders on the ${r.sub ? 'Retail subaccount' : 'main account'}${r.paused ? '; bot paused: only these test orders go out' : ''}). Results in Telegram in about 40 s.`);
+        : `Paradex rules test started (Retail orders on the ${r.sub ? 'Retail subaccount' : 'main account'}${r.paused ? '; bot paused: only these test orders go out' : ''}). Results in the app (Commands > Results) in about 40 s.`);
     } else if (retail && args[0] !== 'go') {
       await out.text(`RETAIL latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}, sent with a Retail (interactive) login token: Paradex adds a 300 ms speed bump to each order and cancel, charges 0 fees, and allows 3 orders a second, 30 a minute, 300 an hour, 1,000 a day (more switches the account to Pro behaviour). `
         + `Account: ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount (PARADEX_RETAIL_ACCOUNT)' : 'the main account (no Retail subaccount keys set)'}.\n`
@@ -246,7 +246,8 @@ async function runCommandNow(env, line, out) {
 export const APP_COMMANDS = {
   status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, rtt: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {}, propr: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
-  check: { face: true }, latencytest: { face: 'go' }, killall: { face: true }, flatten: { face: true }, resume: { face: true },
+  check: { face: true }, latencytest: { face: 'go' }, leader: { face: 'arg' },   // PR #195: 'arg' = Face ID to hand over, not to read
+  killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
 export const appJson = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -279,14 +280,14 @@ export async function appCommand(request, env, store, url) {
   const args = String(body.args ?? '').toLowerCase().trim();
   if (!/^[a-z0-9 .-]{0,40}$/.test(args)) return appJson({ error: 'Those options are not allowed.' }, 400);
   const line = `/${name}${args ? ` ${args}` : ''}`;
-  const face = spec.face === true || (spec.face === 'go' && /(^|\s)go(\s|$)/.test(args));
+  const face = spec.face === true || (spec.face === 'go' && /(^|\s)go(\s|$)/.test(args)) || (spec.face === 'arg' && args !== '');
   if (face && Date.now() - u.authAt >= FRESH_MS) return appJson({ error: 'Confirm with Face ID first.', fresh: false }, 403);
   const id = spec.job ? randomId(12) : null;
   if (id) await store.cmdStart(id, line);
   const outs = [];
   const out = { text: async (t) => { outs.push({ kind: 'text', text: String(t) }); return true; }, pre: async (t) => { outs.push({ kind: 'pre', text: String(t) }); return true; }, to: 'app', id };
-  // A risk command run from the app is also said in Telegram, so nothing happens unseen.
-  if (face) await telegram(env, `From the DTS app (${u.passkey.name}, Face ID): ${line}`).catch(() => {});
+  // A risk command run from the app is noted in the app's inbox (PR #195; Telegram before), so nothing happens unseen.
+  if (face) await alert(env, 'info', `RISK ACTION from the DTS app (${u.passkey.name}, Face ID): ${line}`).catch(() => {});
   try { await runCommand(env, line, out); } catch (e) { outs.push({ kind: 'text', text: `${line} FAILED: ${String(e.message || e).slice(0, 300)}` }); }
   if (id && !outs.some((o) => /^Replaying|^Running/.test(o.text))) await store.cmdDone(id, outs.map((o) => o.text).join('\n'), false);
   return appJson({ line, out: outs, job: id && outs.some((o) => /^Replaying|^Running/.test(o.text)) ? id : null });

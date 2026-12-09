@@ -227,7 +227,7 @@ globalThis.fetch = async (url, init = {}) => { sent.push({ url: String(url), bod
 const ctlSeq = (answers) => { let i = 0; return { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json(answers(i++)) }) }; };
 const runOn = async (CONTROL, cycles) => {
   const v = fakeVenue({ feed: false });
-  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', CONTROL }));
+  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', CONTROL }));
   e.px = () => v.px;
   const r = await post(e, { cycles });
   await e._latencyTest;
@@ -260,7 +260,7 @@ await t('Running bot: a halt during the test stops it too', async () => {
 await t('Engine /latencytest with retail: a Retail client (subaccount keys when set), IOC legs, at most 5 cycles', async () => {
   sent.length = 0;
   const v = fakeVenue({ feed: false });
-  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', CONTROL: ctlSeq(() => ({ halted: { at: 1 }, lastHaltAt: 0 })),
+  const e = engineWith(engineEnv({ LATENCY_TEST: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', CONTROL: ctlSeq(() => ({ halted: { at: 1 }, lastHaltAt: 0 })),
     PARADEX_RETAIL_ACCOUNT: '0xr', PARADEX_RETAIL_PRIVATE_KEY: '0xrk' }));
   let asked = null;
   e.px = () => { throw new Error('the Pro client must not be used'); };
@@ -292,7 +292,7 @@ await t('Pause flag: every halt request is counted, even when already paused; th
 });
 
 const secretFor = async (admin) => { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${admin}`)); return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''); };
-const linked = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.0004', MAX_DAILY_LOSS: '10', TELEGRAM_BOT_TOKEN: 'bot1', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20),
+const linked = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.0004', MAX_DAILY_LOSS: '10', TELEGRAM_BOT_TOKEN: 'bot1', TELEGRAM_ON: 'on', SIGNAL_SECRET: 's'.repeat(20), ADMIN_TOKEN: 'a'.repeat(20),
   TELEGRAM_CHAT_ID: '111', TELEGRAM_USER_IDS: '222', ...keys,
   ENGINE: { idFromName: () => 'e', get: () => ({ fetch: async (u, init) => { engineCalls.push({ url: String(u), body: init?.body ? JSON.parse(init.body) : null }); return Response.json(String(u).endsWith('/latencytest') ? { started: true, cycles: 7, feed: true } : {}); } }) } };
 const lt = () => engineCalls.filter((c) => c.url.endsWith('/latencytest'));

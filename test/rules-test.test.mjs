@@ -141,7 +141,7 @@ await t('A refused modify still cancels its order; the clean-up waits until Para
 // ---------- who can start it ----------
 const sent = [], engineCalls = [];
 globalThis.fetch = async (url, init = {}) => { sent.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return Response.json({ ok: true, result: true }); };
-const env = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1',
+const env = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '1',
   ENGINE: { idFromName: () => 'e', get: () => ({ fetch: async (u, init) => { engineCalls.push({ url: String(u), body: init?.body ? JSON.parse(init.body) : null }); return Response.json({ started: true, rules: true, sub: false }); } }) } };
 const capture = (to) => { const outs = []; return { outs, out: { to, text: async (x) => { outs.push(x); }, pre: async (x) => { outs.push(x); } } }; };
 
@@ -167,7 +167,7 @@ function fakeStorage(init = {}) {
 }
 await t('Engine: LATENCY_TEST must be on; the rules test runs on the Retail + Pro clients and saves its answer to R2 lookups/rulestest/', async () => {
   const r2 = new Map();
-  const eenv = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', PARADEX_ACCOUNT: '0xabc', PARADEX_PRIVATE_KEY: '0xdef', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b',
+  const eenv = { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', MAX_POSITION: '0.002', PARADEX_ACCOUNT: '0xabc', PARADEX_PRIVATE_KEY: '0xdef', TELEGRAM_CHAT_ID: '1', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on',
     CONTROL: { idFromName: () => 'a', get: () => ({ fetch: async () => Response.json({ halted: { at: 1 }, lastHaltAt: 0 }) }) },
     ARCHIVE: { put: async (k, v) => { r2.set(k, v); } } };
   const post = (e) => e.fetch(new Request('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ rules: true }) })).then((x) => x.json());

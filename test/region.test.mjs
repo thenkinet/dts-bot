@@ -42,7 +42,7 @@ await t('The pause flag is named and placed by ENGINE_REGION, like the engine', 
   const ADMIN = 'a'.repeat(20);
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dts-telegram-webhook:${ADMIN}`));
   const secret = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', CONTROL, ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2',
+  const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', CONTROL, ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2',
     ENGINE: { idFromName: (n) => n, get: () => ({ fetch: async () => Response.json({}) }) } };
   await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
     body: JSON.stringify({ message: { text: '/resume', chat: { id: 1 }, from: { id: 2 } } }) }), env);
@@ -126,7 +126,7 @@ await t('Telegram /placeprobe asks 2 hints x 6 slots of each kind (PR #177: 5 an
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (u, i) => { if (String(u).endsWith('/sendMessage')) sent.push(JSON.parse(i.body).text); return Response.json({ ok: true, result: true }); };
   try {
-    const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2', ENGINE: kind('engine'), CONTROL: kind('control') };
+    const env = { MARKET: 'BTC-USD-PERP', ENGINE_REGION: 'apac-ne', ADMIN_TOKEN: ADMIN, TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_ON: 'on', TELEGRAM_CHAT_ID: '1', TELEGRAM_USER_IDS: '2', ENGINE: kind('engine'), CONTROL: kind('control') };
     await worker.fetch(new Request('https://x.workers.dev/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
       body: JSON.stringify({ message: { text: '/placeprobe', chat: { id: 1 }, from: { id: 2 } } }) }), env);
     const probes = asked.filter(([, id, h]) => /~\d$/.test(id) && /^apac/.test(h));

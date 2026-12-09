@@ -123,7 +123,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
     <div class="card">
       <b>Not set up yet</b>
       <ol><li>Open the DTS app on your iPhone, tap <b>Alerts &amp; settings</b>, then <b>Add a device</b> (Face ID).</li><li>Open the link it gives on the new device (works once, for 10 minutes).</li></ol>
-      <p class="muted">Backup while Telegram is on: send <b>/app</b> to your DTS bot.</p>
+      <p class="muted">Lost every device? Use <b>Backup: set up with the Admin token</b> below (Admin token from Apple Passwords).</p>
     </div>
   </div>
 
@@ -141,7 +141,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           <button data-cmd="latency">Latency</button><button data-cmd="version">Version</button>
           <button data-cmd="oi">Open interest</button><button data-cmd="binance">Binance (~10 s)</button>
           <button data-cmd="egress">Egress (~6 s)</button><button data-cmd="placeprobe">Place probe</button><button data-cmd="rtt">Round trips</button>
-          <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button><button data-cmd="logs">Logs</button><button data-cmd="incidents">Black box</button><button data-cmd="cro">CRO</button><button data-cmd="propr">Propr</button>
+          <button data-cmd="archive">Archive</button><button data-cmd="depthsize">Depth size</button><button data-cmd="logs">Logs</button><button data-cmd="incidents">Black box</button><button data-cmd="cro">CRO</button><button data-cmd="propr">Propr</button><button data-cmd="leader">Engine slot</button>
         </div>
       </div>
       <div class="card" id="answer-card"><b id="ans-title">Answer</b> <span class="muted" id="ans-when"></span><div id="ans"><p class="muted">Tap a command: its answer shows here.</p></div></div>
@@ -155,12 +155,13 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
         <div class="opts">Hours <select id="o-dlh"><option>1</option><option selected>2</option><option>6</option><option>12</option></select></div>
         <div class="grid"><a class="dl" id="dl-rows" href="#">100 ms rows</a><a class="dl" id="dl-trades" href="#">Paradex trades</a></div>
       </div>
-      <div class="card risk"><b>Risk actions</b> <span class="muted">(tap twice, then Face ID; Telegram is told)</span>
+      <div class="card risk"><b>Risk actions</b> <span class="muted">(tap twice, then Face ID; noted in the inbox)</span>
         <div class="grid">
           <button class="r" data-cmd="killall" data-label="Halt + cancel all">Halt + cancel all</button>
           <button class="r" data-cmd="flatten" data-label="Close positions">Close positions</button>
           <button class="r" data-cmd="resume" data-label="Resume (lift halt)">Resume (lift halt)</button>
           <button class="r" data-cmd="check" data-label="Check (tiny order)">Check (tiny order)</button>
+          <button class="r" data-cmd="leader" data-args="home" data-label="Engine back to home slot (pauses)">Engine back to home slot (pauses)</button>
         </div>
         <div class="opts">Latency test <select id="o-lt"><option value="">Pro</option><option value="retail">Retail</option><option value="rules">Paradex rules</option></select>
           cycles <select id="o-ltn"><option>3</option><option selected>5</option><option>10</option></select></div>
@@ -397,6 +398,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
     if (c === 'spread' || c === 'latency' || c === 'incidents') return $('o-period').value;
     if (c === 'quotes') return $('o-book').value;
     if (c === 'replay' || c === 'flow') return $('o-hours').value + 'h';
+    if (b.getAttribute('data-args')) return b.getAttribute('data-args');
     if (c === 'latencytest') return ($('o-lt').value ? $('o-lt').value + ' ' : '') + (b.getAttribute('data-go') ? 'go ' + $('o-ltn').value : '');
     return '';
   }
@@ -416,7 +418,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
   var FACE = { replay: 1, flow: 1, killall: 1, flatten: 1, resume: 1, check: 1 };
   [].forEach.call(document.querySelectorAll('#p-cmd button[data-cmd]'), function (b) {
     b.onclick = function () {
-      var c = b.getAttribute('data-cmd'), args = argsFor(b), face = FACE[c] || b.getAttribute('data-go');
+      var c = b.getAttribute('data-cmd'), args = argsFor(b), face = FACE[c] || b.getAttribute('data-go') || b.getAttribute('data-args');
       if (!face) { runCmd(c, args); return; }
       if (b.classList.contains('r') && !b.classList.contains('arm')) {   // first tap: arm for 4 s
         b.classList.add('arm'); b.textContent = 'Tap again: ' + b.getAttribute('data-label');
