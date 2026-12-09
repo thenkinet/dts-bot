@@ -138,6 +138,18 @@ await t('A refused modify still cancels its order; the clean-up waits until Para
   assert.ok(r.checks.find((c) => c.n === 10), 'the test went on after the refused modify');
 });
 
+await t('With fills on (the app run): checks 13-18 follow checks 1-12 in one answer; no trader = unclear, flat', async () => {
+  const v = venue();
+  for (const c of [v.px, v.pro]) { c.positions = async () => ({ results: [] }); c.fills = async () => ({ results: [] }); }
+  const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep, fills: true, fillOpts: { waitMs: 3000 } });
+  assert.deepEqual(r.checks.map((c) => c.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  for (const c of r.checks.filter((c) => c.n >= 13)) assert.equal(c.verdict, 'unclear');
+  assert.equal(r.fillPart.flat, true); assert.deepEqual(r.leftOpen, []);
+  const txt = describeRulesTest(r);
+  assert.match(txt, /checks 13\+: tiny orders at the touch/);
+  assert.match(txt, /Fill part: the account is flat again/);
+});
+
 // ---------- who can start it ----------
 const sent = [], engineCalls = [];
 globalThis.fetch = async (url, init = {}) => { sent.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null }); return Response.json({ ok: true, result: true }); };
