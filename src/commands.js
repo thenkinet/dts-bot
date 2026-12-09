@@ -212,8 +212,20 @@ async function runCommandNow(env, line, out) {
     let args = line.trim().toLowerCase().split(/\s+/).slice(1);
     // PR #68: "/latencytest retail" explains, "/latencytest retail go [cycles]" runs the Retail version.
     const retail = args[0] === 'retail';
-    if (retail) args = args.slice(1);
-    if (retail && args[0] !== 'go') {
+    // PR #191: "/latencytest rules" explains, "/latencytest rules go" checks Paradex's Retail/Pro rules: APP ONLY (Face ID).
+    const rules = args[0] === 'rules';
+    if (retail || rules) args = args.slice(1);
+    if (rules && args[0] !== 'go') {
+      await out.text(`PARADEX RULES TEST with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. It checks, one by one, what Paradex support told us on 5 and 9 Dec: the 300 ms speed bump on new and modified Retail orders, the 300 ms minimum quote life on cancels, the INTERACTIVE flag, that cancels cost nothing and a batch costs one unit of the Retail budget, what happens over the 3-a-second limit, that an RPI order from the Pro login has no bump, and the RPI maker fee. `
+        + `Retail orders on ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount' : 'the main account (no Retail subaccount keys set)'}; Pro orders on the main account.\n`
+        + `About 16 orders over ~30 s, all BUY at the minimum size (~$10), post-only, 10% below the best bid so none can fill; at most 4 open at once; everything cancelled and checked at the end. It runs even while the bot is paused; /killall stops it.\n`
+        + 'Start it from the DTS app only (Commands > Latency test "Paradex rules" > Run, with Face ID). The answer comes in Telegram and is saved for Claude.');
+    } else if (rules) {
+      if (out.to !== 'app') { await out.text('The Paradex rules test starts only from the DTS app, with Face ID (Commands > Latency test "Paradex rules" > Run).'); return; }
+      const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ rules: true }) })).json();
+      await out.text(r.refused ? `Paradex rules test refused: ${r.refused}`
+        : `Paradex rules test started (Retail orders on the ${r.sub ? 'Retail subaccount' : 'main account'}${r.paused ? '; bot paused: only these test orders go out' : ''}). Results in Telegram in about 40 s.`);
+    } else if (retail && args[0] !== 'go') {
       await out.text(`RETAIL latency test with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}, sent with a Retail (interactive) login token: Paradex adds a 300 ms speed bump to each order and cancel, charges 0 fees, and allows 3 orders a second, 30 a minute, 300 an hour, 1,000 a day (more switches the account to Pro behaviour). `
         + `Account: ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount (PARADEX_RETAIL_ACCOUNT)' : 'the main account (no Retail subaccount keys set)'}.\n`
         + `Each cycle: one post-only BUY at the minimum size (~$10), 10% below the best bid so it cannot fill, timed until it rests, then cancelled; then one IOC BUY at the same price, which cannot fill and expires. 3 orders a cycle, 3 s apart, at most ${RETAIL_TEST_MAX_CYCLES} cycles. It runs even while the bot is paused; /killall stops it.\n`
@@ -295,7 +307,7 @@ export const COMMANDS = [
   { command: 'placeprobe', description: 'Where would a new engine land? Read-only' },
   { command: 'rtt', description: 'Round trips to Paradex, Hyperliquid, Propr, Binance: p50, p99, max (1 h, 24 h, 7 d)' },
   { command: 'egress', description: 'Seen from which country? Binance perp, other perps (read-only, ~6 s)' },
-  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode' },
+  { command: 'latencytest', description: 'Real-order latency: place, rest, cancel (asks to confirm); "retail" for Retail mode; "rules" explains the Paradex rules test (app only)' },
   { command: 'quotes', description: 'Step 2 shadow: what the bot would quote now (paper only)' },
   { command: 'strategies', description: 'Strategy slots (paper only): what each test strategy does and how it did' },
   { command: 'replay', description: 'Replay recorded hours through step 2, e.g. /replay 12h' },

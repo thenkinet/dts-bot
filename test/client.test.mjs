@@ -88,5 +88,31 @@ const posts = (log) => log.filter((l) => l === 'POST /orders').length;
     typeof c.accountInfo === 'function' && typeof c.account === 'string' && info.account_value === '150.25' && seen.at(-1) === '/v1/account');
 }
 
+{ // PR #191: batch (one request, an array of signed orders) and modify (PUT, signed like a new order); never retried;
+  // onReply sees each reply's headers
+  const seen = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url), path = u.pathname.replace('/v1', ''), method = init.method || 'GET';
+    seen.push({ method, path, body: init.body ? JSON.parse(init.body) : null });
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '498' } });
+    if (path === '/system/config') return json(200, { starknet_chain_id: V.chain_id_str });
+    if (path.startsWith('/auth/')) return json(200, { jwt_token: 'jwt' });
+    if (method === 'POST' && path === '/orders/batch') return json(201, { orders: [{ id: 'b1' }, { id: 'b2' }], errors: [] });
+    if (method === 'PUT') return json(500, { error: 'X' });
+    return json(404, {});
+  };
+  const c = px();
+  const rem = [];
+  c.onReply = (res) => rem.push(res.headers.get('x-ratelimit-remaining'));
+  const b = await c.placeBatch([order('b1'), order('b2')]);
+  const bb = seen.find((x) => x.path === '/orders/batch').body;
+  check('PR #191 batch: one POST /orders/batch with two signed orders', b.orders.length === 2 && Array.isArray(bb) && bb.length === 2 && bb.every((o) => o.signature && o.client_id && o.price === '100000'));
+  let threw = false;
+  try { await c.modifyOrder('o9', { market: 'BTC-USD-PERP', side: 'BUY', type: 'LIMIT', size: '0.001', price: '99000' }); } catch (e) { threw = e.status === 500; }
+  const puts = seen.filter((x) => x.method === 'PUT');
+  check('PR #191 modify: PUT /orders/{id} with id, price and a signature; never retried', threw && puts.length === 1 && puts[0].path === '/orders/o9' && puts[0].body.id === 'o9' && puts[0].body.price === '99000' && puts[0].body.signature && !('instruction' in puts[0].body));
+  check('PR #191 onReply sees each private reply', rem.length >= 2 && rem[0] === '498');
+}
+
 console.log(fail ? `\n${fail} client check(s) failed` : '\nAll client checks passed');
 process.exit(fail ? 1 : 0);
