@@ -15,7 +15,10 @@
 //   9 ...the next order, a second later, is Retail again   the 4th, which goes out as Pro (no INTERACTIVE), no error
 //  10 RPI order from the Pro login: no bump            11 RPI maker fee read from GET /markets (fee_config.rpi_fee)
 //  12 the hourly header is the Retail one: limit 500, window 3600
+// PR #199: then, from the app (fills: true), the FILL part (fill-test.js): checks 13-18, the fees Paradex actually
+// charges on one Pro, one RPI and one Retail maker fill (each closed at once with an IOC), Retail/Pro taker fees, FastFills.
 import { floorToTick, ceilToStep } from './paradex-client.js';
+import { runFillTest } from './fill-test.js';
 
 export const RULES_MAX_ORDERS = 20;      // hard cap on orders (new + batch members + modifies) in one run
 export const RULES_MAX_OPEN = 6;         // at most this many test orders open at once (PR #196: 6, to find where the 3-a-second bucket runs out)
@@ -30,7 +33,7 @@ const hasFlag = (o, f) => Array.isArray(o?.flags) && o.flags.map(String).map((x)
 // px: Retail client (interactive token; subaccount or main account). pro: the normal (Pro) client of the main
 // account. stop: async check before each step (a halt stops the test). now/sleep: injectable for tests.
 export async function runRulesTest({ px, pro, market, maxSize, stop = async () => null, now = () => Date.now(),
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 20, timeoutMs = 3000, account = null }) {
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 20, timeoutMs = 3000, account = null, fills = false, fillOpts = {} }) {
   const spec = await px.market(market);
   const top = await px.bestPrices(market);
   const anchor = Number(top.bid || top.ask);
@@ -266,8 +269,19 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
     }
     for (const c of [px, pro]) if (c) c.onReply = null;
   }
+  // PR #199 (Thierry 9 Dec): then the FILL part (fill-test.js): one order of each kind filled by a real trader and
+  // closed at once, to read the fees Paradex charges. Only if everything above is confirmed closed.
+  let fill = null;
+  if (fills && !open.size && !(await stop())) {
+    try {
+      fill = await runFillTest({ px, pro, market, size, tick, step: spec.order_size_increment, fee, stop, now, sleep, ...fillOpts });
+      checks.push(...fill.checks); events.push(...fill.events); errors.push(...fill.errors);
+      for (const id of fill.leftOpen) open.set(id, null);
+    } catch (e) { errors.push(`fill part: ${String(e.message || e).slice(0, 140)}`); }
+  }
   checks.sort((a, b) => a.n - b.n);
-  return { size, price, account, orders: sent, checks, events, errors, leftOpen: [...open.keys()] };
+  return { size, price, account, orders: sent + (fill?.orders || 0), checks, events, errors, leftOpen: [...open.keys()],
+    fillPart: fill ? { orders: fill.orders, flat: fill.flat, skipped: !!fill.skipped } : null };
 }
 
 // Thierry 9 Dec: re-run regularly. The checks that place no order (fees, limits, settings) already run every hour in
@@ -277,7 +291,7 @@ export const RULES_REMIND_DAYS = 7;
 export function rulesReminder(lastAt, now = Date.now()) {
   const days = lastAt ? (now - lastAt) / 86_400_000 : null;
   if (days != null && days < RULES_REMIND_DAYS) return null;
-  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~18 tiny orders that cannot fill. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
+  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~18 tiny orders that cannot fill, then the real fees with up to 3 tiny fills closed at once. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
 }
 // Any claim the exchange contradicted: one WARNING (the guide must be corrected).
 export function rulesWarning(r) {
@@ -289,7 +303,7 @@ export function rulesWarning(r) {
 export function describeRulesTest(r) {
   if (r.refused) return `Paradex rules test refused: ${r.refused}`;
   const mark = { confirmed: 'CONFIRMED', contradicted: 'CONTRADICTED', unclear: 'unclear' };
-  const lines = [`Paradex rules test (real orders): ${r.orders} orders, BUY ${r.size} @ ${r.price} (10% below the bid, cannot fill)${r.account ? `, Retail orders on the ${r.account}` : ''}`];
+  const lines = [`Paradex rules test (real orders): ${r.orders} orders; checks 1-12: BUY ${r.size} @ ${r.price} (10% below the bid, cannot fill)${r.fillPart ? '; checks 13+: tiny orders at the touch, filled by real traders and closed at once' : ''}${r.account ? `; Retail orders on the ${r.account}` : ''}`];
   const n = (v) => r.checks.filter((c) => c.verdict === v).length;
   lines.push(`${n('confirmed')} confirmed, ${n('contradicted')} contradicted, ${n('unclear')} unclear`, '');
   for (const c of r.checks) {
@@ -302,5 +316,6 @@ export function describeRulesTest(r) {
   lines.push('', 'Timings are read back over REST every ~20 ms (about +-10 ms). Our order signing (~4 ms) is not included.');
   if (r.errors.length) lines.push(`Errors: ${r.errors.join('; ')}`);
   lines.push(r.leftOpen.length ? `STILL OPEN: ${r.leftOpen.join(', ')}. Run /killall.` : 'All test orders are cancelled and confirmed closed.');
+  if (r.fillPart && !r.fillPart.skipped) lines.push(r.fillPart.flat ? 'Fill part: the account is flat again.' : 'Fill part: A POSITION IS STILL OPEN. Use Flatten in the app (Face ID).');
   return lines.join('\n');
 }

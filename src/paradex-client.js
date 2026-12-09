@@ -254,6 +254,8 @@ export class Paradex {
   accountInfo() { return this.priv('GET', '/account'); }       // account_value, free_collateral, ...
 
   getOrder(id) { return this.priv('GET', `/orders/${id}`); }
+  // PR #199: our own fills (fee, liquidity, flags such as fastfill / interactive), newest first. startAt: ms.
+  fills(market, startAt) { return this.priv('GET', `/fills?market=${encodeURIComponent(market)}${startAt ? `&start_at=${Math.floor(startAt)}` : ''}&page_size=100`); }
   openOrders(market) { return this.priv('GET', market ? `/orders?market=${encodeURIComponent(market)}` : '/orders'); }
   positions() { return this.priv('GET', '/positions'); }
   cancelOrder(id) { return this.priv('DELETE', `/orders/${id}`); }

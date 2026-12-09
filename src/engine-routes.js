@@ -163,7 +163,7 @@ function startRulesTest(eng, { haltSeenAt, paused }) {
   const env = eng.env, st = eng.ctx.storage;
   const sub = looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY);
   const account = sub ? 'Retail subaccount' : 'main account';
-  eng._latencyTest = runRulesTest({ px: eng.pxRetail(sub), pro: eng.px(), market: env.MARKET, maxSize: env.MAX_POSITION, account,
+  eng._latencyTest = runRulesTest({ px: eng.pxRetail(sub), pro: eng.px(), market: env.MARKET, maxSize: env.MAX_POSITION, account, fills: true,   // PR #199: + the fill part (fill-test.js)
     stop: async () => {
       const c = await controlCall(env, '');
       if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
