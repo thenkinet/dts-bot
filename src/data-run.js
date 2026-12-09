@@ -28,11 +28,15 @@ export function jobSettings(env) {
   return out;
 }
 
-// PR #191: /replay and /flow charge Paradex's own RPI maker fee, as the engine last read it (market-spec.js), instead
-// of the assumed QUOTE_RPI_FEE_BPS. Not read yet: the settings stay as they are.
+// PR #191: /replay and /flow get Paradex's RPI maker fee as the engine last read it (market-spec.js). Charged only when
+// not below QUOTE_RPI_FEE_BPS (the floor until a real RPI fill shows our rate); either way the reports show it.
 export function withLiveRpiFee(settings, spec) {
   const bps = spec?.rpiFeeBps;
-  return Number.isFinite(bps) ? { ...settings, QUOTE_RPI_FEE_BPS: String(bps), QUOTE_RPI_FEE_FROM: 'paradex' } : settings;
+  if (!Number.isFinite(bps)) return settings;
+  const floor = Number(settings.QUOTE_RPI_FEE_BPS);
+  const out = { ...settings, QUOTE_RPI_FEE_PARADEX: String(bps) };
+  if (!Number.isFinite(floor) || bps >= floor) Object.assign(out, { QUOTE_RPI_FEE_BPS: String(bps), QUOTE_RPI_FEE_FROM: 'paradex' });
+  return out;
 }
 
 const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padStart(15, '0')}`;

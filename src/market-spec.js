@@ -88,12 +88,23 @@ export class MarketSpec {
 }
 
 // PR #191: put Paradex's RPI maker fee (bp; null = not read yet: nothing changes) on a paper order book and its
-// settings. A plain field write: nothing on the quoting path. cfg.rpiFeeFrom = 'paradex' tells the reports where it came from.
-export function applyRpiFee(oms, cfg, bps) {
+// settings. A plain field write: nothing on the quoting path. FLOOR (Thierry, 9 Dec): the market setting may not be
+// our account's rate (it also lists Pro maker 0 / taker 2 bp, while the fee page and our account say 0.5 / 4.5 bp), so
+// paper never charges less than floorBps (QUOTE_RPI_FEE_BPS, 0.5) until a real RPI fill shows our true rate. Paradex's
+// value is kept in cfg.rpiFeeParadex for the reports; cfg.rpiFeeFrom = 'paradex' only when Paradex's value is charged.
+export function applyRpiFee(oms, cfg, bps, floorBps = 0) {
   if (!(Number.isFinite(bps))) return false;
-  if (oms) oms.rpiFeeBps = bps;
-  if (cfg) { cfg.rpiFeeBps = bps; cfg.rpiFeeFrom = 'paradex'; }
+  const floor = Number.isFinite(floorBps) ? floorBps : 0, charged = Math.max(bps, floor);
+  if (oms) oms.rpiFeeBps = charged;
+  if (cfg) { cfg.rpiFeeBps = charged; cfg.rpiFeeParadex = bps; cfg.rpiFeeFrom = bps >= floor ? 'paradex' : 'assumed'; }
   return true;
+}
+
+// The RPI fee line of a report: "0.5 bp assumed (Paradex's market setting: 0 bp, not proven for our account)".
+export function rpiFeeText(cfg) {
+  const bps = cfg?.rpiFeeBps ?? 0.5, px = cfg?.rpiFeeParadex;
+  if (cfg?.rpiFeeFrom === 'paradex') return `${bps} bp (Paradex's market setting)`;
+  return `${bps} bp assumed${Number.isFinite(px) ? ` (Paradex's market setting says ${px} bp, not proven for our account)` : ', unverified'}`;
 }
 
 // The spec from settings: QUOTE_TICK (wrangler.toml) is only the starting tick, before Paradex's own is read.

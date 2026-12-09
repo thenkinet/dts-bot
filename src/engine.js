@@ -286,8 +286,8 @@ export class Engine extends DurableObject {
         assertCro(maker, `book ${b.id}`);
         this._makers[b.id] = maker;
         spec.listeners.add((sp) => { maker.cfg.tick = sp.tick; });
-        // PR #191: an RPI book charges Paradex's own RPI maker fee once read (hourly with the spec), not the assumed one.
-        if (b.rpi) { const fee = (sp) => applyRpiFee(maker.oms, maker.cfg, sp.rpiFeeBps); spec.feeListeners.add(fee); fee(spec); }
+        // PR #191: an RPI book reads Paradex's RPI maker fee (hourly with the spec); it charges it only if not below QUOTE_RPI_FEE_BPS.
+        if (b.rpi) { const floor = c.rpiFeeBps, fee = (sp) => applyRpiFee(maker.oms, maker.cfg, sp.rpiFeeBps, floor); spec.feeListeners.add(fee); fee(spec); }
       }
     }
   }
@@ -329,9 +329,9 @@ export class Engine extends DurableObject {
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
-      // PR #191: a solo Pro slot's RPI orders (if any) pay Paradex's own RPI maker fee once read.
+      // PR #191: same for a solo Pro slot's RPI orders (if any): never below QUOTE_RPI_FEE_BPS.
       if (!pf && runner.venue.profile === 'pro' && this._spec) {
-        const fee = (sp) => applyRpiFee(runner.oms, runner.managed?.cfg, sp.rpiFeeBps);
+        const floor = qc.rpiFeeBps, fee = (sp) => applyRpiFee(runner.oms, runner.managed?.cfg, sp.rpiFeeBps, floor);
         this._spec.feeListeners.add(fee); fee(this._spec);
       }
       // PR #157: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.

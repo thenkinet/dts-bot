@@ -1,6 +1,6 @@
 // market-spec.test.mjs (PR #147): one rounding rule for every paper order, from Paradex's market settings.
 import assert from 'node:assert/strict';
-import { onTick, MarketSpec, specFromEnv, DEFAULT_SPEC, rpiFeeBpsOf, applyRpiFee } from '../src/market-spec.js';
+import { onTick, MarketSpec, specFromEnv, DEFAULT_SPEC, rpiFeeBpsOf, applyRpiFee, rpiFeeText } from '../src/market-spec.js';
 import { withLiveRpiFee } from '../src/data-run.js';
 import { quoteConfig } from '../src/quoter.js';
 import { StrategyRunner } from '../src/runner.js';
@@ -152,8 +152,14 @@ await t('PR #191: the RPI maker fee comes from Paradex\'s market settings (fee_c
   assert.match(sp.describe(), /RPI maker fee 0 bp/);
   const oms = new PaperOms({ makerFeeBps: 0.5, rpiFeeBps: 0.5 }), cfg = { rpiFeeBps: 0.5 };
   assert.equal(applyRpiFee(oms, cfg, null), false); assert.equal(oms.rpiFeeBps, 0.5, 'not read yet: fallback stays');
-  assert.equal(applyRpiFee(oms, cfg, 0), true);
-  assert.equal(oms.rpiFeeBps, 0); assert.equal(cfg.rpiFeeBps, 0); assert.equal(cfg.rpiFeeFrom, 'paradex');
+  assert.equal(applyRpiFee(oms, cfg, 0, 0.5), true);
+  assert.equal(oms.rpiFeeBps, 0.5, 'Thierry 9 Dec: never below the 0.5 bp floor until our own RPI fill proves the rate');
+  assert.equal(cfg.rpiFeeParadex, 0); assert.equal(cfg.rpiFeeFrom, 'assumed');
+  assert.match(rpiFeeText(cfg), /0\.5 bp assumed \(Paradex's market setting says 0 bp, not proven for our account\)/);
+  applyRpiFee(oms, cfg, 0.8, 0.5);
+  assert.equal(oms.rpiFeeBps, 0.8, 'a higher Paradex rate is charged'); assert.equal(cfg.rpiFeeFrom, 'paradex');
+  applyRpiFee(oms, cfg, 0, 0);
+  assert.equal(oms.rpiFeeBps, 0, 'no floor: Paradex\'s value');
   assert.equal(oms.makerFeeBps, 0.5, 'the Pro maker fee is untouched');
 });
 
@@ -161,12 +167,15 @@ await t('PR #191: /replay settings carry the live RPI fee when the engine has re
   const base = { QUOTE_RPI_FEE_BPS: '0.5', QUOTE_RPI: 'on', QUOTING: 'shadow' };
   assert.equal(withLiveRpiFee(base, null), base); assert.equal(withLiveRpiFee(base, { rpiFeeBps: null }), base);
   const s = withLiveRpiFee(base, { rpiFeeBps: 0 });
-  assert.equal(s.QUOTE_RPI_FEE_BPS, '0'); assert.equal(base.QUOTE_RPI_FEE_BPS, '0.5', 'the original is not changed');
-  const c = quoteConfig(s); assert.equal(c.rpiFeeBps, 0); assert.equal(c.rpiFeeFrom, 'paradex');
-  assert.equal(quoteConfig(base).rpiFeeFrom, 'assumed');
+  assert.equal(s.QUOTE_RPI_FEE_BPS, '0.5', 'floor kept'); assert.equal(s.QUOTE_RPI_FEE_PARADEX, '0');
+  const c = quoteConfig(s); assert.equal(c.rpiFeeBps, 0.5); assert.equal(c.rpiFeeFrom, 'assumed'); assert.equal(c.rpiFeeParadex, 0);
+  const hi = quoteConfig(withLiveRpiFee(base, { rpiFeeBps: 0.7 }));
+  assert.equal(hi.rpiFeeBps, 0.7); assert.equal(hi.rpiFeeFrom, 'paradex');
+  assert.equal(base.QUOTE_RPI_FEE_PARADEX, undefined, 'the original is not changed');
+  assert.equal(quoteConfig(base).rpiFeeFrom, 'assumed'); assert.equal(quoteConfig(base).rpiFeeParadex, null);
 });
 
-await t('PR #191 engine: the RPI paper books charge Paradex\'s RPI fee after the hourly read; the Pro book is untouched', async () => {
+await t('PR #191 engine: the RPI paper books read Paradex\'s RPI fee hourly, never charge below 0.5 bp; the Pro book is untouched', async () => {
   globalThis.fetch = async () => new Response('{}', { status: 503 });
   const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } },
     { PARADEX_ENV: 'prod', MARKET: 'BTC-USD-PERP', PARADEX_ACCOUNT: 'later', PARADEX_PRIVATE_KEY: 'later', H1_FEED: 'on', QUOTING: 'shadow', SLOT_FSQ: 'on', QUOTE_TICK: '0.1', QUOTE_RPI_FEE_BPS: '0.5', QUOTE_MAKER_FEE_BPS: '0.5' });
@@ -174,10 +183,12 @@ await t('PR #191 engine: the RPI paper books charge Paradex\'s RPI fee after the
   try {
     assert.equal(e.makerFor('rpi').oms.rpiFeeBps, 0.5, 'fallback until read');
     await e.refreshSpec(async () => Response.json({ results: [{ symbol: 'BTC-USD-PERP', price_tick_size: '0.1', order_size_increment: '0.00001', min_notional: '10', fee_config: { rpi_fee: { maker_fee: { fee: '0' } } } }] }));
-    assert.equal(e.makerFor('rpi').oms.rpiFeeBps, 0); assert.equal(e.makerFor('rpi').cfg.rpiFeeFrom, 'paradex');
-    assert.equal(e.makerFor('rpinohang').oms.rpiFeeBps, 0);
-    assert.equal(e.makerFor('pro').oms.makerFeeBps, 0.5); assert.equal(e.makerFor('pro').cfg.rpiFeeFrom, 'assumed');
-    assert.equal(e._runners.fsq.oms.rpiFeeBps, 0, 'a solo Pro slot too');
+    assert.equal(e.makerFor('rpi').oms.rpiFeeBps, 0.5, 'Paradex says 0: the 0.5 floor stays'); assert.equal(e.makerFor('rpi').cfg.rpiFeeParadex, 0);
+    assert.equal(e.makerFor('rpinohang').cfg.rpiFeeParadex, 0);
+    assert.equal(e.makerFor('pro').oms.makerFeeBps, 0.5); assert.equal(e.makerFor('pro').cfg.rpiFeeParadex, null, 'the Pro book is untouched');
+    await e.refreshSpec(async () => Response.json({ results: [{ symbol: 'BTC-USD-PERP', price_tick_size: '0.1', order_size_increment: '0.00001', min_notional: '10', fee_config: { rpi_fee: { maker_fee: { fee: '0.0001' } } } }] }));
+    assert.equal(e.makerFor('rpi').oms.rpiFeeBps, 1, 'a higher Paradex rate is charged'); assert.equal(e.makerFor('rpi').cfg.rpiFeeFrom, 'paradex');
+    assert.equal(e._runners.fsq.oms.rpiFeeBps, 1, 'a solo Pro slot too');
   } finally { e._h1?.stop(); e._busy?.stop(); }
 });
 
