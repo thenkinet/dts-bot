@@ -566,7 +566,7 @@ export class Engine extends DurableObject {
       await this.step();
     } catch (e) {
       console.log(JSON.stringify({ event: 'engine.alarm_failed', error: String(e.message || e) }));
-      await alert(this.env, 'warning', `ENGINE ERROR: ${String(e.message || e).slice(0, 300)}`).catch(() => {});   // PR #195: to the app
+      await alert(this.env, 'warning', `ENGINE ERROR: ${String(e.message || e).slice(0, 300)}`).catch(() => {});   // PR #197: to the app
     } finally {
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + RECONCILE_MS);
     }

@@ -306,7 +306,7 @@ export default {
 
     if (url.pathname === '/telegram' && request.method === 'POST') {
       if (!safeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), await webhookSecret(env))) return new Response('forbidden', { status: 403 });
-      // PR #195: Telegram is switched off: commands typed there are not obeyed (the DTS app's Commands tab instead).
+      // PR #197: Telegram is switched off: commands typed there are not obeyed (the DTS app's Commands tab instead).
       // 200, so Telegram does not resend; logged, so a typed command is not lost without trace.
       if (!telegramOn(env)) { console.log(JSON.stringify({ event: 'telegram.off', what: 'command ignored' })); return new Response('telegram off'); }
       const update = await request.json().catch(() => ({}));

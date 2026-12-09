@@ -11,7 +11,7 @@
 //   ▲ WARNING   something is off; the bot handles it but you should know
 //   ■ INFO      back to normal, done, a result you asked for
 
-// PR #195 (Thierry, 9 Dec 2026): Telegram is switched off and kept only as a silent emergency backup, used when the
+// PR #197 (Thierry, 9 Dec 2026): Telegram is switched off and kept only as a silent emergency backup, used when the
 // DTS app shows it cannot reach him (telegram.js, app/alerts.js). false = no Telegram at all.
 export const TELEGRAM_BACKUP = true;
 
