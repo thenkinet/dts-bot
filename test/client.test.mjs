@@ -114,5 +114,12 @@ const posts = (log) => log.filter((l) => l === 'POST /orders').length;
   check('PR #192 onReply sees each private reply', rem.length >= 2 && rem[0] === '498');
 }
 
+{ // PR #196: a modify is signed as "ModifyOrder" (order fields + id). Reference from the official SDK
+  // (paradex-py 0.11.1, build_modify_order_message, 9 Dec 2026) for these exact values.
+  const { modifyOrderHash } = await import('../src/paradex-sign.js');
+  const h = modifyOrderHash(V.chain_id_str, V.account_address, { timestamp: 1796818145000, market: 'BTC-USD-PERP', side: 'BUY', orderType: 'LIMIT', size: '0.00025', price: '43724.6', id: '1796818144360201709229710000' });
+  check('PR #196 modify hash = the official SDK\'s ModifyOrder hash', '0x' + h.toString(16) === '0x71bc9d41441e5566b7fab7fe3ac76f86295fa026352daed33a396bfb9db3350');
+}
+
 console.log(fail ? `\n${fail} client check(s) failed` : '\nAll client checks passed');
 process.exit(fail ? 1 : 0);

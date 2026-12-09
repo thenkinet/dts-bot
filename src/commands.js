@@ -218,7 +218,7 @@ async function runCommandNow(env, line, out) {
     if (rules && args[0] !== 'go') {
       await out.text(`PARADEX RULES TEST with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. It checks, one by one, what Paradex support told us on 5 and 9 Dec: the 300 ms speed bump on new and modified Retail orders, the 300 ms minimum quote life on cancels, the INTERACTIVE flag, that cancels cost nothing and a batch costs one unit of the Retail budget, what happens over the 3-a-second limit, that an RPI order from the Pro login has no bump, and the RPI maker fee. `
         + `Retail orders on ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount' : 'the main account (no Retail subaccount keys set)'}; Pro orders on the main account.\n`
-        + `About 16 orders over ~30 s, all BUY at the minimum size (~$10), post-only, 10% below the best bid so none can fill; at most 4 open at once; everything cancelled and checked at the end. It runs even while the bot is paused; /killall stops it.\n`
+        + `About 18 orders over ~30 s, all BUY at the minimum size (~$10), post-only, 10% below the best bid so none can fill; at most 6 open at once; everything cancelled and checked at the end. It runs even while the bot is paused; /killall stops it.\n`
         + 'Start it from the DTS app only (Commands > Latency test "Paradex rules" > Run, with Face ID). The answer comes in Telegram and is saved for Claude.');
     } else if (rules) {
       if (out.to !== 'app') { await out.text('The Paradex rules test starts only from the DTS app, with Face ID (Commands > Latency test "Paradex rules" > Run).'); return; }

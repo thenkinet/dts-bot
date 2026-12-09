@@ -11,14 +11,14 @@
 //   1 Retail new order: 300 ms speed bump              2 INTERACTIVE flag on a Retail order, not on a Pro one
 //   3 cancel of an order older than 300 ms: instant     4 cancel of a younger order waits until it is 300 ms old
 //   5 modify (PUT): 300 ms bump, keeps its id           6 a cancel costs nothing in the Retail budget (header)
-//   7 a batch of 3 costs one unit (header)              8 4 orders at once: the per-second bucket (3) is empty for
+//   7 a batch of 3 costs one unit (header)              8 6 orders at once: the per-second bucket (3) is empty for
 //   9 ...the next order, a second later, is Retail again   the 4th, which goes out as Pro (no INTERACTIVE), no error
 //  10 RPI order from the Pro login: no bump            11 RPI maker fee read from GET /markets (fee_config.rpi_fee)
 //  12 the hourly header is the Retail one: limit 500, window 3600
 import { floorToTick, ceilToStep } from './paradex-client.js';
 
 export const RULES_MAX_ORDERS = 20;      // hard cap on orders (new + batch members + modifies) in one run
-export const RULES_MAX_OPEN = 4;         // at most this many test orders open at once
+export const RULES_MAX_OPEN = 6;         // at most this many test orders open at once (PR #196: 6, to find where the 3-a-second bucket runs out)
 const BUMP_MS = 250;                     // a leg this long or longer shows the 300 ms bump (Pro: ~14 ms to rest)
 const FAST_MS = 120;                     // a leg shorter than this shows no bump
 
@@ -120,9 +120,10 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
         !h || h.limit == null ? 'unclear' : h.limit === 500 && (h.window == null || h.window === 3600) ? 'confirmed' : 'contradicted');
       await sleep(1000);
       const c = await cancel(px, r1.id, '3 cancel of an order > 300 ms old');
-      check(3, 'No bump on a cancel when the order is older than 300 ms', 'support 9 Dec', `gone in < ${FAST_MS} ms`,
-        `ack ${ms(c.cancelAckMs)}, gone after ${ms(c.goneMs)} (order age ~${r1.restAt ? Math.round(now() - r1.restAt) : '?'} ms)`,
-        c.goneMs == null ? 'unclear' : c.goneMs < FAST_MS ? 'confirmed' : 'contradicted');
+      // PR #196: judged on the cancel's answer (ack). "Gone" also holds the ~100 ms Paradex takes to show CLOSED, Pro too.
+      check(3, 'No bump on a cancel when the order is older than 300 ms', 'support 9 Dec', `cancel answered in < ${FAST_MS} ms`,
+        `ack ${ms(c.cancelAckMs)}, shown closed after ${ms(c.goneMs)} (order age ~${r1.restAt ? Math.round(c.sentAt - r1.restAt) : '?'} ms)`,
+        c.cancelAckMs < FAST_MS ? 'confirmed' : c.cancelAckMs >= BUMP_MS - 50 ? 'contradicted' : 'unclear');
     });
     if (!go1) return;
 
@@ -142,8 +143,8 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
       const y = await place(px, '4 Retail order, cancelled as soon as it rests');
       const c = await cancel(px, y.id, '4 cancel of an order < 300 ms old');
       check(4, '300 ms minimum quote life: cancelling a Retail order younger than 300 ms waits until it is 300 ms old', 'support 9 Dec',
-        `gone after >= ${BUMP_MS - 50} ms (about 300 ms minus its age)`, `cancel sent ~${y.restAt ? Math.max(0, Math.round(c.sentAt - y.restAt)) : '?'} ms after it was seen resting; ack ${ms(c.cancelAckMs)}, gone after ${ms(c.goneMs)}`,
-        c.goneMs == null ? 'unclear' : c.goneMs >= BUMP_MS - 50 ? 'confirmed' : c.goneMs < FAST_MS ? 'contradicted' : 'unclear');
+        `cancel answered after >= ${BUMP_MS - 50} ms (about 300 ms minus its age)`, `cancel sent ~${y.restAt ? Math.max(0, Math.round(c.sentAt - y.restAt)) : '?'} ms after it was seen resting; ack ${ms(c.cancelAckMs)}, shown closed after ${ms(c.goneMs)}`,
+        c.cancelAckMs >= BUMP_MS - 50 ? 'confirmed' : c.cancelAckMs < FAST_MS ? 'contradicted' : 'unclear');
     });
     if (!go3) return;
 
@@ -155,7 +156,9 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
       const newPrice = floorToTick(Number(price) - 10 * Number(tick), tick);
       last = null;
       const t0 = now();
-      const r = await px.modifyOrder(m.id, { market, side: 'BUY', type: 'LIMIT', size, price: newPrice });
+      let r;
+      try { r = await px.modifyOrder(m.id, { market, side: 'BUY', type: 'LIMIT', size, price: newPrice }); }
+      catch (e) { await sleep(400); await cancel(px, m.id, '5 cancel after a refused modify'); throw e; }
       const tAck = now(), hdr = last;
       const seen = await pollFor(px, m.id, (x) => x?.status === 'OPEN' && Number(x.price) === Number(newPrice));
       events.push({ step: '5 modify', id: m.id, ackMs: tAck - t0, seenMs: seen ? seen.at - t0 : null, flags: r?.flags || [], sameId: (r?.id ?? m.id) === m.id, hdr });
@@ -184,6 +187,7 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
         d1 == null ? 'unclear' : d1 <= 1 ? 'confirmed' : 'contradicted');
       await sleep(400);
       await cancel(px, b.id, '6b cancel B');
+      const c6 = checks.find((c) => c.n === 6);
       await sleep(400);
       budget(3);
       last = null;
@@ -195,15 +199,20 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
       const flags = (r?.orders || []).map((o) => (hasFlag(o, 'INTERACTIVE') ? 'I' : '-')).join('');
       events.push({ step: '7 batch of 3', ackMs: tAck - t0, ids, errors: r?.errors || [], flags, hdr });
       const rc = hdr?.remaining, d2 = rb != null && rc != null ? rb - rc : null;
+      // PR #196 (9 Dec run: 498 -> 496 -> 499): the hourly header can go UP within a second, which a refill (one
+      // unit every ~7 s) cannot explain. Support warned it is only a rough guide. A rise anywhere = both unclear.
+      const noisy = rc != null && rb != null && ra != null && (rc > rb || rb > ra);
+      if (noisy && c6) { c6.verdict = 'unclear'; c6.seen += ' (header not usable as a counter: it rose within the test)'; }
       check(7, 'A batch (POST /orders/batch) costs one unit, whatever its size', 'support 9 Dec', 'remaining drops by 1 from order B to the batch of 3 (not by 3)',
         `remaining ${rb ?? '-'} -> ${rc ?? '-'} (drop ${d2 ?? '-'}); ${ids.length}/3 orders accepted${(r?.errors || []).length ? `, errors ${JSON.stringify(r.errors).slice(0, 80)}` : ''}; INTERACTIVE per order: ${flags || '-'}`,
-        d2 == null ? 'unclear' : d2 <= 1 ? 'confirmed' : d2 >= 3 ? 'contradicted' : 'unclear');
+        noisy ? 'unclear' : d2 == null ? 'unclear' : d2 >= 0 && d2 <= 1 ? 'confirmed' : d2 >= 3 ? 'contradicted' : 'unclear');
+      if (noisy) checks.at(-1).seen += ' (header not usable as a counter: it rose within the test)';
       await sleep(500);
       for (const id of ids) { await cancel(px, id, '7 cancel batch order'); }
     });
     if (!go5) return;
 
-    // 8 + 9: 4 orders at once against the 3-a-second bucket.
+    // 8 + 9: 6 orders at once against the 3-a-second bucket.
     await sleep(2000);
     const go6 = await step('8-9 breach', async () => {
       budget(RULES_MAX_OPEN);
@@ -216,9 +225,10 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
       for (const r of got) { const p = await pollFor(px, r.id, (x) => x?.status === 'OPEN'); rests.push({ id: r.id, retail: hasFlag(r, 'INTERACTIVE') || hasFlag(p?.o, 'INTERACTIVE'), restMs: p ? p.at - t0 : null }); }
       const nRetail = rests.filter((x) => x.retail).length, pros = rests.filter((x) => !x.retail);
       events.push({ step: '8 four at once', rests, refused });
-      check(8, 'Over the limit (3 a second): no error, no 429; that order is simply handled as Pro (no INTERACTIVE)', 'support 9 Dec', '4 accepted: 3 Retail, 1 Pro; nothing refused',
-        `${got.length}/4 accepted${refused.length ? ` (refused: ${refused.join('; ')})` : ''}; Retail ${nRetail}, Pro ${pros.length}${pros.length ? ` (the Pro one rested ~${ms(pros[0].restMs)} after sending)` : ''}`,
-        refused.length ? 'contradicted' : got.length === 4 && nRetail === 3 && pros.length === 1 ? 'confirmed' : nRetail === 4 ? 'unclear' : 'contradicted');
+      const N = RULES_MAX_OPEN;
+      check(8, 'Over the limit (3 a second): no error, no 429; the extra orders are simply handled as Pro (no INTERACTIVE)', 'support 9 Dec', `${N} sent at once: all accepted, 3 Retail, ${N - 3} Pro`,
+        `${got.length}/${N} accepted${refused.length ? ` (refused: ${refused.join('; ')})` : ''}; Retail ${nRetail}, Pro ${pros.length}${pros.length ? ` (Pro ones rested ~${ms(pros[0].restMs)} after sending)` : ''}`,
+        refused.length ? 'contradicted' : got.length === N && nRetail === 3 ? 'confirmed' : nRetail === N ? 'contradicted' : 'unclear');
       await sleep(400);
       for (const r of got) { await cancel(px, r.id, '8 cancel'); }
       await sleep(1000);
@@ -248,8 +258,10 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
       try {
         const o = await c.getOrder(id);
         if (o?.status !== 'CLOSED') await c.cancelOrder(id);
-        const again = await c.getOrder(id);
-        if (again?.status === 'CLOSED') open.delete(id);
+        // PR #196: Paradex shows CLOSED ~100 ms after the cancel's answer (and up to 300 ms for a young Retail order):
+        // read it back until then, not just once (9 Dec: a closed order was reported as still open).
+        const again = await pollFor(c, id, (x) => x?.status === 'CLOSED');
+        if (again) open.delete(id);
       } catch (e) { errors.push(`clean-up ${id}: ${String(e.message || e).slice(0, 80)}`); }
     }
     for (const c of [px, pro]) if (c) c.onReply = null;
@@ -265,7 +277,7 @@ export const RULES_REMIND_DAYS = 7;
 export function rulesReminder(lastAt, now = Date.now()) {
   const days = lastAt ? (now - lastAt) / 86_400_000 : null;
   if (days != null && days < RULES_REMIND_DAYS) return null;
-  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~16 tiny orders that cannot fill. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
+  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~18 tiny orders that cannot fill. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
 }
 // Any claim the exchange contradicted: one WARNING (the guide must be corrected).
 export function rulesWarning(r) {

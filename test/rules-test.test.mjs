@@ -10,7 +10,7 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // A fake venue on a fake clock. honest = behaves as support said; liar = no bump, cancels counted, batch per order.
-function venue({ honest = true } = {}) {
+function venue({ honest = true, noisy = false } = {}) {
   let clock = 1_000_000, n = 0, perSec = 3, perSecAt = clock, hourly = 500;
   const orders = new Map(), log = [];
   const bump = honest ? 300 : 10;
@@ -34,6 +34,7 @@ function venue({ honest = true } = {}) {
       },
       placeBatch: async (list) => {
         if (!honest) { hourly -= list.length - 1; }
+        if (noisy) hourly += 4;                           // 9 Dec run: the header rose 496 -> 499 within a second
         const r = retail && take();
         const out = [];
         for (const o of list) { const id = `o${++n}`; log.push(['place', 'batch', o]); orders.set(id, { id, status: 'NEW', price: o.price, openAt: clock + bump, flags: r ? ['INTERACTIVE'] : [], retail: r }); out.push({ id, flags: orders.get(id).flags }); }
@@ -52,8 +53,8 @@ function venue({ honest = true } = {}) {
         if (!honest) hourly--;
         const x = orders.get(id);
         const life = x.retail && honest ? Math.max(clock, (x.modAt ?? x.openAt) + 300) : clock;   // 300 ms minimum quote life
-        x.closeAt = life + 5;
-        clock += 8; c.onReply?.(headers());
+        x.closeAt = life + 100;                          // Paradex shows CLOSED ~100 ms after (9 Dec run)
+        clock = life + 8; c.onReply?.(headers());         // the answer waits for the quote life (9 Dec run: ack 285 ms)
         return {};
       },
       getOrder: async (id) => {
@@ -77,7 +78,7 @@ await t('Rules test on an exchange that behaves as support said: every check con
   for (const [k, vd] of Object.entries(byN)) assert.equal(vd, 'confirmed', `check ${k}: ${JSON.stringify(r.checks.find((c) => c.n === Number(k)))}`);
   assert.deepEqual(r.leftOpen, []);
   assert.deepEqual(r.errors, []);
-  assert.equal(r.orders, 16); assert.ok(r.orders <= RULES_MAX_ORDERS);
+  assert.equal(r.orders, 18); assert.ok(r.orders <= RULES_MAX_ORDERS);
   for (const [k, , o] of v.log.filter(([k]) => k === 'place')) assert.deepEqual([o.side, o.price, ['POST_ONLY', 'RPI'].includes(o.instruction)], ['BUY', '81000', true], k);
   assert.ok(v.log.some(([k, w, o]) => k === 'place' && w === 'pro' && o.instruction === 'RPI'), 'an RPI order from the Pro login');
   const txt = describeRulesTest(r);
@@ -94,7 +95,7 @@ await t('Rules test on an exchange that does NOT behave so: the wrong claims sho
   assert.deepEqual(r.leftOpen, []);
 });
 
-await t('Rules test refuses above MAX_POSITION (4 orders open at once) and an empty book; a halt stops it and it still cleans up', async () => {
+await t('Rules test refuses above MAX_POSITION (6 orders open at once) and an empty book; a halt stops it and it still cleans up', async () => {
   const v = venue();
   assert.match((await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.0004', now: v.now, sleep: v.sleep })).refused, /above MAX_POSITION/);
   assert.equal(v.log.length, 0);
@@ -118,6 +119,23 @@ await t('Regular re-runs: a reminder only after 7 days (never a run); a WARNING 
   const v = venue({ honest: false });
   const bad = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep });
   assert.match(rulesWarning(bad), /PARADEX RULES: \d rule\(s\) did not hold.*#1 /);
+});
+
+await t('A header that rises within the test makes the budget checks (6, 7) unclear, not confirmed or contradicted', async () => {
+  const v = venue({ noisy: true });
+  const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep });
+  const byN = Object.fromEntries(r.checks.map((c) => [c.n, c]));
+  assert.equal(byN[6].verdict, 'unclear'); assert.equal(byN[7].verdict, 'unclear');
+  assert.match(byN[7].seen, /not usable as a counter/);
+});
+
+await t('A refused modify still cancels its order; the clean-up waits until Paradex shows it closed', async () => {
+  const v = venue();
+  v.px.modifyOrder = async () => { throw Object.assign(new Error('PUT -> HTTP 400: verification failed on Curve'), { status: 400 }); };
+  const r = await runRulesTest({ px: v.px, pro: v.pro, market: 'M', maxSize: '0.002', now: v.now, sleep: v.sleep });
+  assert.match(r.errors.join(), /verification failed/);
+  assert.deepEqual(r.leftOpen, []);
+  assert.ok(r.checks.find((c) => c.n === 10), 'the test went on after the refused modify');
 });
 
 // ---------- who can start it ----------
