@@ -41,11 +41,11 @@ export const PERP_BBO_KEEP_MS = 6 * 3_600_000;
 export const H1_HL_BBO_PREFIX = 'h1hb:';    // Hyperliquid best bid/ask at each change (HL_BBO_COLS)
 export const H1_HL_TRADE_PREFIX = 'h1ht:';  // every Hyperliquid trade (BIN_TRADE_COLS)
 export const H1_CTX_PREFIX = 'h1x:';        // open interest + funding, Binance perp, Hyperliquid, Paradex (CTX_COLS)
-export const H1_CLOCK_PREFIX = 'h1k:';      // PR #194: each venue's clock vs ours, once a minute (clock-watch.js CLOCK_COLS)
+export const H1_CLOCK_PREFIX = 'h1k:';      // PR #195: each venue's clock vs ours, once a minute (clock-watch.js CLOCK_COLS)
 export const VENUE_PREFIXES = [H1_HL_BBO_PREFIX, H1_HL_TRADE_PREFIX, H1_CTX_PREFIX, H1_CLOCK_PREFIX];   // kept like the Binance trades (48 h)
 export const BIN_TRADES_PER_KEY = 2000;   // ~110 kB a key
 export const LOG_ROWS_PER_KEY = 500;      // PR #122: technical log lines a key (at most ~1 MB)
-// PR #194: the venue clock readers (clock-watch.js). Binance: through the relay's REST allow-list (/fapi/v1/time is on it); named slot only.
+// PR #195: the venue clock readers (clock-watch.js). Binance: through the relay's REST allow-list (/fapi/v1/time is on it); named slot only.
 export function clockReaders({ relayFetch = null, slot = null, fetchFn = fetch, env = 'prod' } = {}) {
   const r = {};
   if (relayFetch && slot && slot !== 'auto') {
@@ -55,7 +55,7 @@ export function clockReaders({ relayFetch = null, slot = null, fetchFn = fetch, 
   return r;
 }
 
-export const CLOCK_WATCH = true;   // PR #194: false = the clock rows are not measured (rollback without a setting)
+export const CLOCK_WATCH = true;   // PR #195: false = the clock rows are not measured (rollback without a setting)
 export const H1_KEEP_MS = 7 * 24 * 3_600_000;   // default; H1_KEEP_DAYS in wrangler.toml
 export const h1Key = (prefix, t) => `${prefix}${String(t).padStart(15, '0')}`;
 
@@ -118,7 +118,7 @@ export class Observer {
     if (cfg.depth) this.feed.depthRec = new DepthRecorder();   // PR #124
     if (cfg.hyperliquid || (relayFetch && cfg.perpSlot && cfg.binanceCtxMs)) this.feed.recordVenues();   // PR #167
     this.relayFetch = relayFetch; this.ctxNextAt = 0; this.ctxBusy = false;
-    // PR #194: each venue's clock vs ours, once a minute in the background (clock-watch.js), recorded with the venues.
+    // PR #195: each venue's clock vs ours, once a minute in the background (clock-watch.js), recorded with the venues.
     // CLOCK_WATCH is a code switch (the 128-setting limit): false = never measured.
     this.clock = CLOCK_WATCH && this.feed.venueRec ? new ClockWatch({
       readers: clockReaders({ relayFetch, slot: cfg.perpSlot, fetchFn, env: cfg.env }), stamps: this.feed.stamps, now,
@@ -222,7 +222,7 @@ export class Observer {
     try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
     try { this.msgRates.maybeSample(t, Object.fromEntries(this.sockets.map((s) => [s.name, s.stats?.messages || 0]))); } catch { /* counting never breaks the tick */ }
     this.maybeReadBinanceContext(t);
-    try { this.clock?.maybeRun(t); } catch { /* a clock read never breaks the tick */ }   // PR #194
+    try { this.clock?.maybeRun(t); } catch { /* a clock read never breaks the tick */ }   // PR #195
     try { this.health.evaluate(t); } catch (e) { console.log(JSON.stringify({ event: 'h1.health_failed', error: String(e.message || e) })); }
     const t0 = t - (t % this.cfg.snapshotMs);
     const m = t0 - (t0 % 60_000);

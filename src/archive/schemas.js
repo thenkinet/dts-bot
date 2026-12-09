@@ -19,7 +19,7 @@ export const BBO = ['venue', 'market', 't', 'at', 'bid', 'ask', 'bid_size', 'ask
 // scaled to 8 h so venues compare; mark, index (Hyperliquid: its oracle price); premium = mark / index - 1 or the venue's.
 export const CONTEXT = ['venue', 'market', 't', 'at', 'open_interest', 'funding', 'funding_8h', 'mark', 'index', 'premium'];
 
-// PR #194: each venue's clock vs ours, one line a minute (src/clock-watch.js). offset_ms = venue clock minus ours (NTP
+// PR #195: each venue's clock vs ours, one line a minute (src/clock-watch.js). offset_ms = venue clock minus ours (NTP
 // style, best of 3), err_ms = at most that wrong, age_ms = median "at - t" of its live best bid/ask, delay_ms =
 // age_ms + offset_ms (one-way delay with the clock gap removed), same_stamp_pct = share of arrivals sharing a stamp.
 export const CLOCK = ['venue', 'market', 't', 'offset_ms', 'err_ms', 'rtt_ms', 'age_ms', 'delay_ms', 'same_stamp_pct'];

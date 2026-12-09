@@ -31,7 +31,7 @@ export const SOURCES = [
   binanceLiveSource,       // every Binance BTCUSDT trade our engine heard live, spot and perp (PR #116)
   hyperliquidSource,       // every Hyperliquid BTC perp trade and best bid/ask change our engine heard live (PR #167)
   contextSource,           // open interest and funding: Binance perp, Hyperliquid, Paradex (PR #167)
-  clockSource,             // each venue's clock vs ours, once a minute (PR #194)
+  clockSource,             // each venue's clock vs ours, once a minute (PR #195)
   paradexAccountSource,    // Paradex's own history of our real account (fills, orders), hourly, read-only (PR #122)
   paradexHistorySource,    // Paradex's public history: trades, 1 min candles (last, mark, index), funding (PR #115)
   binanceResearchSource,   // Binance's free daily files, RESEARCH ONLY, own bucket, deleted before live (PR #115)

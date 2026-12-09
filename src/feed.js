@@ -2,7 +2,7 @@
 // Paradex (book, best bid/ask, trades, mark, our own orders and fills) and Binance spot arrive here,
 // each stamped with our clock in ms on arrival. From them: the fair price (VAMP, our own orders left
 // out) and the price series used to measure who leads. Read-only: no orders.
-import { StampCounter } from './clock-watch.js';   // PR #194
+import { StampCounter } from './clock-watch.js';   // PR #195
 import { Lob } from './lob.js';
 import { Trades } from './trades.js';
 import { ReadOnlyOms } from './oms.js';
@@ -107,7 +107,7 @@ export class Feed {
     this.hl = null; this.hlCtx = null; this.hlHeardAt = null; this.hlGap = null;
     this.hlTradeListeners = new Set();   // fn(trade) with trade = { t, at, px, sz, side, id } (the Propr paper test)
     this.venueRec = null;   // PR #167: what is kept for the archive (recordVenues), null = nothing
-    this.stamps = new StampCounter();   // PR #194: arrival stamps shared by a burst, per venue (clock-watch.js)
+    this.stamps = new StampCounter();   // PR #195: arrival stamps shared by a burst, per venue (clock-watch.js)
     this.usdc = null;       // unused since PR #64 (1 USD = 1 USDT = 1 USDC): kept only if a USDC stream is ever re-added
     this.counts = {};       // messages per feed
     this.fillListeners = new Set();    // PR #122: fn(fill, at) for each of our fills (the real account's ledger)
@@ -148,7 +148,7 @@ export class Feed {
     if (family === 'bbo') {
       this.bbo = { bid: Number(d.bid), ask: Number(d.ask), bidSize: Number(d.bid_size), askSize: Number(d.ask_size), t: Number(d.last_updated_at) || null, at };
       this.age.bbo.add(at - this.bbo.t);
-      this.stamps.see('paradex', at);   // PR #194
+      this.stamps.see('paradex', at);   // PR #195
       if (this.bbo.bid > 0 && this.bbo.ask > 0) this.series.paradexBbo.push(at, (this.bbo.bid + this.bbo.ask) / 2);
     } else if (family === 'order_book') {
       this.lob.apply(d, at);
@@ -238,7 +238,7 @@ export class Feed {
       // PR #190 (Thierry): the perp's best bid/ask, kept for the archive like Hyperliquid's (one array push, no work).
       if (this.binTrades) this.keepBinanceRow(this.binTrades.perpBbo, [e.exchTs ?? e.at, e.at, e.bid, e.ask, e.bidSize, e.askSize]);
       this.age.binancePerp.add(e.at - e.exchTs);
-      this.stamps.see('binance', e.at);   // PR #194
+      this.stamps.see('binance', e.at);   // PR #195
       this.race.perp.onBook(e.at, e.bid, e.ask);
       const usd = this.binancePerpUsd();
       if (usd) this.series.binancePerp.push(e.at, usd);
@@ -258,7 +258,7 @@ export class Feed {
     if (e.kind === 'hlBbo') {
       this.hl = { bid: e.bid, ask: e.ask, bidSize: e.bidSize, askSize: e.askSize, t: e.exchTs, at: e.at };
       if (e.exchTs) this.age.hl.add(e.at - e.exchTs);
-      this.stamps.see('hyperliquid', e.at);   // PR #194
+      this.stamps.see('hyperliquid', e.at);   // PR #195
       const mid = this.hlMid();
       if (mid) this.series.hl.push(e.at, mid);
       if (rec) this.keepRow(rec.hlBbo, [e.exchTs ?? e.at, e.at, e.bid, e.ask, e.bidSize, e.askSize]);
@@ -284,8 +284,8 @@ export class Feed {
   }
 
   // PR #167: start keeping Hyperliquid's best bid/ask and trades, and every venue's open interest and funding.
-  recordVenues() { if (!this.venueRec) this.venueRec = { hlBbo: [], hlTrades: [], ctx: [], clock: [], dropped: 0, lastCtx: {} }; }   // PR #194: + clock rows
-  // PR #194: one clock row (clock-watch.js CLOCK_COLS), kept for the archive with the venues' rows.
+  recordVenues() { if (!this.venueRec) this.venueRec = { hlBbo: [], hlTrades: [], ctx: [], clock: [], dropped: 0, lastCtx: {} }; }   // PR #195: + clock rows
+  // PR #195: one clock row (clock-watch.js CLOCK_COLS), kept for the archive with the venues' rows.
   keepClock(row) { if (this.venueRec) this.keepRow(this.venueRec.clock, row); }
   keepRow(list, row) {
     if (list.length >= HL_ROWS_MAX_PER_MIN) { this.venueRec.dropped++; return; }

@@ -19,7 +19,7 @@ export const TS_DIGITS = 15;                        // keys end with the time in
 export const DEFAULT_KEEP_MS = 7 * 86_400_000;      // as the engine (H1_KEEP_DAYS)
 export const CLEAN_EVERY_MS = 10 * 60_000;
 export const SHORT_KEEP_PREFIXES = ['h1bs:', 'h1bp:', 'h1pb:', 'h1hb:', 'h1ht:', 'h1x:', 'h1k:'];
-// Binance trades (PR #116), venue clocks (h1k:, PR #194) + perp best bid/ask (PR #190), Hyperliquid + venue context (PR #167): kept a shorter time, as the engine
+// Binance trades (PR #116), venue clocks (h1k:, PR #195) + perp best bid/ask (PR #190), Hyperliquid + venue context (PR #167): kept a shorter time, as the engine
 export const PERP_BBO_KEEP_MS = 6 * 3_600_000;        // PR #190: the Binance perp best bid/ask (h1pb:), as the engine (src/recorder.js)
 export const DEPTH_KEEP_PREFIXES = ['h1d:', 'h1dr:'];    // order book rows: kept H1_DEPTH_KEEP_HOURS (as the engine, PR #124)
 const MAX_PUT_KEYS = 128;                           // Durable Object storage writes at most 128 keys at once

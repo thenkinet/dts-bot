@@ -487,7 +487,7 @@ await t('Binance perp best bid/ask (PR #190): kept per relay message (symbol onl
   assert.equal(lines[1], `binance,BTCUSDT-PERP,${hour + 1},${hour + 20},92000.1,92000.2,3.5,0.2`);
 });
 
-await t('Venue clocks (PR #194): NTP-style offset from the shortest round trip; delay = age + offset', async () => {
+await t('Venue clocks (PR #195): NTP-style offset from the shortest round trip; delay = age + offset', async () => {
   // Venue clock 30 ms ahead of ours: sent at 0, it reads 30 + one-way 5 = 35, we get it back at 10.
   const o = bestOffset([{ t0: 0, t1: 40, server: 50 }, { t0: 100, t1: 110, server: 135 }, { t0: 0, t1: 0, server: null }]);
   assert.deepEqual(o, { offsetMs: 30, errMs: 5, rttMs: 10 });

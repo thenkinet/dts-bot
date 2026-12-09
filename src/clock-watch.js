@@ -1,4 +1,4 @@
-// clock-watch.js: how far each venue's clock is from ours, measured once a minute (PR #194).
+// clock-watch.js: how far each venue's clock is from ours, measured once a minute (PR #195).
 //
 // Thierry (9 Dec 2026): "synchronization between all venue clocks we analyze". Every recorded row has two stamps: the
 // venue's own time (t) and our arrival (at, the engine's clock). Comparing venues on `at` is already fair (one clock).

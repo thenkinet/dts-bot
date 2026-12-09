@@ -155,9 +155,9 @@ await t('recorder: one Hyperliquid connection when on; Binance open interest rea
   assert.ok(obs.health.keys.includes('hl'));
   obs.tick(clock);
   await new Promise((r) => setTimeout(r, 10));
-  const ctxUrls = () => urls.filter((u) => !u.includes('/fapi/v1/time'));   // PR #194: the clock reads (3 a minute) aside
+  const ctxUrls = () => urls.filter((u) => !u.includes('/fapi/v1/time'));   // PR #195: the clock reads (3 a minute) aside
   assert.equal(ctxUrls().length, 2);
-  assert.equal(urls.length - ctxUrls().length, 3, 'PR #194: Binance clock read through the relay, best of 3');
+  assert.equal(urls.length - ctxUrls().length, 3, 'PR #195: Binance clock read through the relay, best of 3');
   assert.ok(urls.every((u) => u.includes('slot=small-0')), 'the running relay is asked, no other container woken');
   assert.deepEqual(obs.feed.binanceCtx && [obs.feed.binanceCtx.openInterest, obs.feed.binanceCtx.funding], [80000.5, 0.0001]);
   obs.tick(clock + 5000); await new Promise((r) => setTimeout(r, 10));
