@@ -40,6 +40,7 @@ import { cfStatus, copyBlackBox, cfAnalytics, CF_ANALYTICS_PREFIX } from './cf-h
 import { cronLookups } from './lookups.js';
 import { kickListener } from './ams-listen.js';
 import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
+import { rulesReminder } from './rules-test.js';
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
 import { captureConsole, shipLogs } from './logbook.js';
@@ -413,6 +414,14 @@ export default {
         alert: (level, text) => alert(env, level, text),
       }).then((r) => console.log(JSON.stringify({ event: 'paradex.rules_watch', ...r }))).catch((e) => console.log(JSON.stringify({ event: 'paradex.rules_watch_failed', error: String(e?.message || e) })));
     }
+    // PR #192: once a day (07:00 UTC = 08:00 UTC+1), remind Thierry when the Paradex rules test (real orders, app + Face
+    // ID only) has not run for 7 days. Never runs the test itself.
+    { const d = new Date(event?.scheduledTime || Date.now());
+      if (env.ARCHIVE && env.LATENCY_TEST === 'on' && d.getUTCHours() === 7 && d.getUTCMinutes() < 10) {
+        ctx.waitUntil(env.ARCHIVE.get('lookups/rulestest/latest.json').then((o) => (o ? o.json() : null)).catch(() => null)
+          .then((last) => { const t = rulesReminder(last?.at, d.getTime()); return t ? alert(env, 'info', t) : null; })
+          .catch((e) => console.log(JSON.stringify({ event: 'rulestest.remind_failed', error: String(e?.message || e).slice(0, 200) }))));
+      } }
     if (!env.ARCHIVE && !env.RESEARCH) return;   // no bucket bound yet: nothing to do
     const engineRead = async (prefix, from, to) => {
       const r = await engine(env).fetch(`https://engine/archive/read?prefix=${encodeURIComponent(prefix)}&from=${from}&to=${to}`);
