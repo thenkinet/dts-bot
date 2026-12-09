@@ -17,7 +17,7 @@ export class AppDesk extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.s = memoryStore(ctx.storage);
-    // PR #195: Telegram is off; it is only the emergency backup (telegram.js TELEGRAM_BACKUP). In the old mode
+    // PR #197: Telegram is off; it is only the emergency backup (telegram.js TELEGRAM_BACKUP). In the old mode
     // (TELEGRAM_ON) Telegram already has every alert, so the backup stays quiet there.
     const on = env?.TELEGRAM_ON === 'on';
     this.alerts = new AppAlerts(this.s, {

@@ -141,7 +141,7 @@ export async function routeLatencytest(eng, url, request) {
   return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
 }
 
-// PR #195: a test's answer (latency test, rules test) goes to the DTS app: a result under Commands > Results (kept
+// PR #197: a test's answer (latency test, rules test) goes to the DTS app: a result under Commands > Results (kept
 // 7 days, fixed-width) and a short INFO line in the inbox. Telegram only in the old mode (TELEGRAM_ON).
 export async function answerInApp(env, cmd, text) {
   if (telegramOn(env)) return telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
@@ -156,7 +156,7 @@ export async function answerInApp(env, cmd, text) {
 
 // PR #192: the Paradex rules test (rules-test.js), "/latencytest rules go", from the DTS app only (Face ID; the front
 // door refuses it from elsewhere). Retail orders on the Retail subaccount when its keys are set, else the main account;
-// the Pro orders (flag reference, RPI) on the main account. The result goes to the app (PR #195; Telegram before) and to the private R2 archive
+// the Pro orders (flag reference, RPI) on the main account. The result goes to the app (PR #197; Telegram before) and to the private R2 archive
 // (lookups/rulestest/), where Claude reads it without asking Thierry to copy anything.
 export const RULESTEST_KEY = 'lookups/rulestest/';
 function startRulesTest(eng, { haltSeenAt, paused }) {

@@ -246,7 +246,7 @@ async function runCommandNow(env, line, out) {
 export const APP_COMMANDS = {
   status: {}, feed: {}, quotes: {}, strategies: {}, spread: {}, latency: {}, version: {}, binance: {}, egress: {}, oi: {}, placeprobe: {}, rtt: {}, archive: {}, depthsize: {}, logs: {}, incidents: {}, cro: {}, propr: {},
   replay: { face: true, job: true }, flow: { face: true, job: true },
-  check: { face: true }, latencytest: { face: 'go' }, leader: { face: 'arg' },   // PR #195: 'arg' = Face ID to hand over, not to read
+  check: { face: true }, latencytest: { face: 'go' }, leader: { face: 'arg' },   // PR #197: 'arg' = Face ID to hand over, not to read
   killall: { face: true }, flatten: { face: true }, resume: { face: true },
 };
 export const appJson = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -286,7 +286,7 @@ export async function appCommand(request, env, store, url) {
   if (id) await store.cmdStart(id, line);
   const outs = [];
   const out = { text: async (t) => { outs.push({ kind: 'text', text: String(t) }); return true; }, pre: async (t) => { outs.push({ kind: 'pre', text: String(t) }); return true; }, to: 'app', id };
-  // A risk command run from the app is noted in the app's inbox (PR #195; Telegram before), so nothing happens unseen.
+  // A risk command run from the app is noted in the app's inbox (PR #197; Telegram before), so nothing happens unseen.
   if (face) await alert(env, 'info', `RISK ACTION from the DTS app (${u.passkey.name}, Face ID): ${line}`).catch(() => {});
   try { await runCommand(env, line, out); } catch (e) { outs.push({ kind: 'text', text: `${line} FAILED: ${String(e.message || e).slice(0, 300)}` }); }
   if (id && !outs.some((o) => /^Replaying|^Running/.test(o.text))) await store.cmdDone(id, outs.map((o) => o.text).join('\n'), false);

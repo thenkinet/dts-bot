@@ -304,7 +304,7 @@ await t('PR #162: page offers Add a device, desktop wording, no Telegram needed 
   assert.match(APP_HTML, /\$\('b-link'\)\.onclick = function \(\) \{ faceThen\(makeLink\); \};/, 'Face ID starts straight from the tap');
   assert.match(APP_HTML, /Use a phone or tablet/);
   const newCard = APP_HTML.slice(APP_HTML.indexOf('id="v-new"'), APP_HTML.indexOf('id="v-home"'));
-  assert.match(newCard, /Add a device/); assert.match(newCard, /Admin token/); assert.doesNotMatch(newCard, /Telegram/);   // PR #195
+  assert.match(newCard, /Add a device/); assert.match(newCard, /Admin token/); assert.doesNotMatch(newCard, /Telegram/);   // PR #197
 });
 
 if (fails) { console.log(`${fails} app test(s) failed`); process.exit(1); }
