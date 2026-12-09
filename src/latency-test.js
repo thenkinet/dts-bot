@@ -142,7 +142,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
   return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, errors, leftOpen: [...open.keys()], headers };
 }
 
-// PR #71: Paradex documents no way to read Retail rate-limit usage (3/s, 30/min, 300/h, 1,000/day). These
+// PR #71: Paradex documents no way to read Retail rate-limit usage (3/s, 30/min, 500/h, 2,000/day per Paradex support). These
 // lines show whether its replies carry limit-like headers anyway. Values only for limit-like names.
 export const LIMIT_HEADER = /rate|limit|remaining|quota|bucket|retry|throttl|weight|usage|reset|credit/i;
 const NEVER_SHOW = /cookie|authorization|token|signature/i;

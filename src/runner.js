@@ -300,9 +300,10 @@ export class StrategyRunner {
     for (const o of toCancel) this.oms.cancel(o.id, t, why);
     // Step 5: a take with stp 'expire-maker' first expires our own resting orders in its way (portfolio.js).
     for (const k of takes) for (const x of k.expire || []) x.oms.cancel(x.id, t, 'stp');
-    const sent = (tt) => { this.placedAt.push(tt); if (this.account) this.account.placed(tt); else this.venue.add(tt); };
-    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); sent(t); }
-    for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); sent(t); }
+    for (const w of toPlace) { this.oms.place({ side: w.side, price: w.price, size: w.size, role: w.role || 'quote', meta: { slot: this.slot.id } }, t); this.placedAt.push(t); }
+    for (const k of takes) { this.oms.take({ side: k.side, size: k.size, limitPx: k.limitPx, meta: { slot: this.slot.id } }, t); this.placedAt.push(t); }
+    // PR #191: the step's new orders go out together: on Retail one batch request (1 unit per 50 orders).
+    if (nNew) { if (this.account) this.account.placed(t, nNew); else this.venue.add(t, nNew); }
     if (this.placedAt.length > this.stats.maxOrdersHour) this.stats.maxOrdersHour = this.placedAt.length;
     this.stats.kept += used.size;
     return { placed: toPlace.length, cancelled: toCancel.length, kept: used.size, ...(takes.length ? { took: takes.length } : {}) };

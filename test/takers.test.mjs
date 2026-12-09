@@ -71,7 +71,7 @@ t('Retail profile: taker orders pay 0 (Paradex: Retail 0%), Pro 4.5 bp (PR #140)
 t('PR #144: a Retail-profile account waits the ~315 ms speed bump; cancels and Pro stay fast', () => {
   const ret = setup(take('BUY', LOT), { ...byId('tkr'), profile: 'retail' });
   assert.deepEqual([ret.oms.exchange.ackMs, ret.oms.exchange.cancelMs], [PROFILE_DELAYS.retail.ackMs, PROFILE_DELAYS.retail.cancelMs]);
-  assert.equal(PROFILE_DELAYS.retail.ackMs, 315); assert.equal(PROFILE_DELAYS.retail.cancelMs, 11);
+  assert.equal(PROFILE_DELAYS.retail.ackMs, 315); assert.equal(PROFILE_DELAYS.retail.cancelMs, 11); assert.equal(PROFILE_DELAYS.retail.minLifeMs, 300);   // PR #191
   ret.r.tick(1000);
   ret.mk.ask = 60_020; ret.r.tick(1300);
   assert.equal(ret.oms.position, 0, '300 ms after it was sent: still in the speed bump');

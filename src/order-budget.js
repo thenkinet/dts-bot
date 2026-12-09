@@ -1,6 +1,13 @@
 // order-budget.js: how many NEW orders an account may send, per Paradex profile (PR #140). PAPER ONLY today; the live
 // OMS (build step 8) will use the same counter. Cancels are never counted.
 //
+// PR #191, Paradex support's full answer (9 Dec 2026): Retail limits count REQUESTS, not orders. POST /orders,
+// POST /orders/batch (up to 50 orders) and PUT /orders/{id} (modify) cost 1 unit each; no cancel of any kind counts.
+// So on the Retail profile one step's new orders are counted as ONE batch request (two past 50 orders): the live OMS
+// must send them the same way (one POST /orders/batch per step) when it is built for Retail. Pro and Propr keep
+// counting single orders (our own caps, against a runaway strategy). An order sent while a Retail bucket is empty is
+// not refused by Paradex: it is silently handled as Pro (no RPI, Pro fees). We never send it: the step is held.
+//
 // Paradex support (5 Dec 2026): the limits 3 a second, 30 a minute, 500 an hour and 2,000 a day on placing orders
 // apply to the RETAIL profile only. Pro orders fall only under the general limit of 800 requests a second per
 // account. The rate-limit headers are not a reliable counter, so we count ourselves, over rolling windows (a rolling
@@ -48,9 +55,13 @@ export const PROPR_FEES = { makerFeeBps: 1.5, rpiFeeBps: 1.5, takerFeeBps: 4.5 }
 // is sent and a cancel lands ~11 ms after; a Retail order (and a Retail taker order) waits Paradex's speed bump, ~315 ms
 // in all, but a Retail cancel has no bump (~11 ms). Docs say the bump is 300 ms on submit and cancel; we follow what
 // we measured.
+// PR #191, Paradex support (9 Dec 2026) confirms it: 300 ms on NEW and MODIFIED orders from a Retail session (post-only
+// and IOC alike), none on cancels, BUT a 300 ms MINIMUM QUOTE LIFE: a cancel of a Retail order that has rested less
+// than 300 ms waits until it has (minLifeMs). Our quick ~11 ms cancels were of older orders. RPI orders sent from a Pro
+// session get no bump and no minimum life.
 // PR #166: Propr's delays are NOT measured yet (where api.propr.xyz runs is unknown): 150 ms each way is a cautious guess
 // until a read-only ping from the engine measures it. A trend follower barely notices.
-export const PROFILE_DELAYS = { pro: { ackMs: 14, cancelMs: 11 }, retail: { ackMs: 315, cancelMs: 11 }, propr: { ackMs: 150, cancelMs: 150 } };
+export const PROFILE_DELAYS = { pro: { ackMs: 14, cancelMs: 11 }, retail: { ackMs: 315, cancelMs: 11, minLifeMs: 300 }, propr: { ackMs: 150, cancelMs: 150 } };
 
 // A paper account on a Paradex profile: Retail gets Retail's fees (0 / 0) and Retail's delays; Pro keeps the paper
 // defaults (they are Pro's). Each paper order book has its own paper exchange, so this changes only this account.
@@ -63,9 +74,15 @@ export function applyProfile(oms, profile) {
   return oms;
 }
 
+// PR #191: Paradex's batch endpoint takes up to 50 orders per request.
+export const BATCH_MAX = 50;
+// Profiles whose limits count requests (a batch = 1 unit) rather than single orders.
+export const COUNTS_REQUESTS = { retail: true };
+
 export class OrderBudget {
   constructor(profile = 'pro') {
     this.profile = ORDER_LIMITS[profile] ? profile : 'pro';
+    this.batch = Boolean(COUNTS_REQUESTS[this.profile]);
     this.windows = ORDER_LIMITS[this.profile];
     this.longest = Math.max(...this.windows.map((w) => w.ms));
     this.sent = [];                                   // send times, oldest first, within the longest window
@@ -80,15 +97,20 @@ export class OrderBudget {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (this.sent[mid] <= t - ms) lo = mid + 1; else hi = mid; }
     return this.sent.length - lo;
   }
-  // Would n more new orders at t break a window? Its label ('an hour' ...), or null when they fit.
+  // PR #191: the units n new orders sent together cost: Retail = one batch request per 50 orders, else n.
+  units(n) { return n > 0 ? (this.batch ? Math.ceil(n / BATCH_MAX) : n) : 0; }
+  // Would n more new orders, sent together at t, break a window? Its label ('an hour' ...), or null when they fit.
   full(t, n) {
-    if (!(n > 0)) return null;
+    const u = this.units(n);
+    if (!(u > 0)) return null;
     this.prune(t);
-    for (const w of this.windows) if (this.count(t, w.ms) + n > w.max) { this.held[w.label]++; return w.label; }
+    for (const w of this.windows) if (this.count(t, w.ms) + u > w.max) { this.held[w.label]++; return w.label; }
     return null;
   }
-  add(t) {
-    this.sent.push(t);
+  // n new orders sent together at t (one request each, or one batch on Retail).
+  add(t, n = 1) {
+    const u = this.units(n);
+    for (let i = 0; i < u; i++) this.sent.push(t);
     for (const w of this.windows) { const c = this.count(t, w.ms); if (c > this.peak[w.label]) this.peak[w.label] = c; }
   }
   lastHour(t) { return this.count(t, HOUR_MS); }

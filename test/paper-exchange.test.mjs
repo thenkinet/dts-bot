@@ -6,6 +6,7 @@ import { PaperExchange } from '../src/paper-exchange.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { rowsToEvents, ReplayMarket } from '../src/replay-quotes.js';
 import { BookMerge } from '../src/replay-depth.js';
+import { applyProfile, PROFILE_DELAYS } from '../src/order-budget.js';
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -17,6 +18,26 @@ t('delays: an order is in the book 14 ms after it is sent; a cancel lands 11 ms 
   oms.cancel(id, 1020);
   assert.equal(oms.onTrade({ at: 1025, px: 99, sz: 0.4, side: 'SELL' }).length, 1); // cancel not landed: still fills
   assert.equal(oms.onTrade({ at: 1040, px: 99, sz: 1, side: 'SELL' }).length, 0);   // cancel landed
+});
+
+t('PR #191 Retail minimum quote life: a cancel of an order younger than 300 ms waits; older ones cancel in 11 ms; Pro has none', () => {
+  assert.equal(PROFILE_DELAYS.retail.minLifeMs, 300);
+  const ret = applyProfile(new PaperOms(), 'retail');
+  const id = ret.place({ side: 'BUY', price: 100, size: 1 }, 0);          // live at 315 (speed bump)
+  ret.cancel(id, 400);                                                   // only 85 ms after it went live
+  assert.equal(ret.orders.get(id).cancelAt, 615, 'lands when it has rested 300 ms');
+  assert.equal(ret.onTrade({ at: 600, px: 99, sz: 0.5, side: 'SELL' }).length, 1, 'can still fill while the cancel waits');
+  assert.equal(ret.onTrade({ at: 620, px: 99, sz: 0.5, side: 'SELL' }).length, 0, 'gone after');
+  const early = ret.place({ side: 'BUY', price: 100, size: 1 }, 1000);    // cancelled during its own speed bump
+  ret.cancel(early, 1100);
+  assert.equal(ret.orders.get(early).cancelAt, 1615);
+  const old = ret.place({ side: 'BUY', price: 100, size: 1 }, 2000);      // rested well over 300 ms
+  ret.cancel(old, 3000);
+  assert.equal(ret.orders.get(old).cancelAt, 3011, 'no wait for an old order (what /latencytest measured)');
+  const pro = new PaperOms();
+  const p = pro.place({ side: 'BUY', price: 100, size: 1 }, 0);
+  pro.cancel(p, 20);
+  assert.equal(pro.orders.get(p).cancelAt, 31, 'Pro: no minimum life');
 });
 
 t('trade through: best price first, up to the trade size, at our price', () => {
