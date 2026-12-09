@@ -15,15 +15,21 @@
 //   9 ...the next order, a second later, is Retail again   the 4th, which goes out as Pro (no INTERACTIVE), no error
 //  10 RPI order from the Pro login: no bump            11 RPI maker fee read from GET /markets (fee_config.rpi_fee)
 //  12 the hourly header is the Retail one: limit 500, window 3600
+//  19 (PR #200) when does the 300 ms quote life start: at sending or at resting? Cancels at fixed delays after SENDING
 // PR #199: then, from the app (fills: true), the FILL part (fill-test.js): checks 13-18, the fees Paradex actually
 // charges on one Pro, one RPI and one Retail maker fill (each closed at once with an IOC), Retail/Pro taker fees, FastFills.
 import { floorToTick, ceilToStep } from './paradex-client.js';
 import { runFillTest } from './fill-test.js';
 
-export const RULES_MAX_ORDERS = 20;      // hard cap on orders (new + batch members + modifies) in one run
+export const RULES_MAX_ORDERS = 26;      // hard cap on orders (new + batch members + modifies) in one run
 export const RULES_MAX_OPEN = 6;         // at most this many test orders open at once (PR #196: 6, to find where the 3-a-second bucket runs out)
 const BUMP_MS = 250;                     // a leg this long or longer shows the 300 ms bump (Pro: ~14 ms to rest)
 const FAST_MS = 120;                     // a leg shorter than this shows no bump
+// PR #200 (Thierry 9 Dec disputes the ~650 ms blind window): one Retail order per delay, cancelled this long after it
+// was SENT. Quote life from sending: every cancel answers at once. From resting (~315 ms after sending): a cancel at
+// 400 ms waits ~230 ms, at 500 ~130, at 600 ~30, at 700 none.
+export const QUOTE_LIFE_DELAYS = [320, 400, 500, 600, 700];
+const HELD_MS = 100;                     // a cancel answer this slow or slower was held
 
 const num = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
 // Paradex's fee_config gives each fee as an object ({ fee: '0.00005', ... }, as the hourly watch reads it) or a number.
@@ -150,6 +156,36 @@ export async function runRulesTest({ px, pro, market, maxSize, stop = async () =
         c.cancelAckMs >= BUMP_MS - 50 ? 'confirmed' : c.cancelAckMs < FAST_MS ? 'contradicted' : 'unclear');
     });
     if (!go3) return;
+
+    // 19 (PR #200): the quote life clock. Each order: send, wait until DELAY ms after sending, cancel, time the answer.
+    await sleep(1200);
+    const goQ = await step('19 quote life clock', async () => {
+      const rows = [];
+      for (const d of QUOTE_LIFE_DELAYS) {
+        budget(1);
+        const t0 = now();
+        const r = await px.placeOrder(order());
+        const ackMs = now() - t0;
+        open.set(r.id, px);
+        if (now() - t0 < d) await sleep(d - (now() - t0));
+        const sentAt = now();
+        await px.cancelOrder(r.id);
+        const cancelAckMs = now() - sentAt;
+        const gone = await pollFor(px, r.id, (x) => x?.status === 'CLOSED');
+        if (gone) open.delete(r.id);
+        const row = { delay: d, sentAfterMs: sentAt - t0, placeAckMs: ackMs, cancelAckMs, answeredAfterMs: sentAt - t0 + cancelAckMs, retail: hasFlag(r, 'INTERACTIVE') };
+        rows.push(row);
+        events.push({ step: `19 cancel ${d} ms after sending`, id: r.id, ...row });
+        await sleep(1200);                                  // stay inside the 3-a-second Retail bucket
+      }
+      const held = rows.filter((x) => x.sentAfterMs >= 380 && x.cancelAckMs >= HELD_MS);
+      const allFast = rows.every((x) => x.cancelAckMs < HELD_MS);
+      check(19, 'The 300 ms minimum quote life starts when the order RESTS (~315 ms after sending), not when it is sent: blind window ~650 ms (our reading of runs 1-3; Thierry: from sending, ~300 ms)', 'measured 9 Dec',
+        'cancels sent 400-600 ms after sending are held (answer ~300 ms after the order rested); Thierry\'s reading: all answered at once',
+        rows.map((x) => `cancel sent ${Math.round(x.sentAfterMs)} ms after sending -> answered in ${Math.round(x.cancelAckMs)} ms (${Math.round(x.answeredAfterMs)} ms after sending)`).join('; '),
+        held.length ? 'confirmed' : allFast ? 'contradicted' : 'unclear');
+    });
+    if (!goQ) return;
 
     await sleep(1200);
     const go4 = await step('5 modify', async () => {
@@ -291,7 +327,7 @@ export const RULES_REMIND_DAYS = 7;
 export function rulesReminder(lastAt, now = Date.now()) {
   const days = lastAt ? (now - lastAt) / 86_400_000 : null;
   if (days != null && days < RULES_REMIND_DAYS) return null;
-  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~18 tiny orders that cannot fill, then the real fees with up to 3 tiny fills closed at once. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
+  return `Reminder: the Paradex rules test ${days == null ? 'has not been run yet' : `last ran ${Math.floor(days)} days ago`}. It checks the speed bump, quote life, Retail limits and RPI with ~23 tiny orders that cannot fill, then the real fees with up to 3 tiny fills closed at once. Run it from the DTS app: Commands > Latency test "Paradex rules" > Run (Face ID).`;
 }
 // Any claim the exchange contradicted: one WARNING (the guide must be corrected).
 export function rulesWarning(r) {
