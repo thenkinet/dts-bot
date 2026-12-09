@@ -14,6 +14,7 @@ import { describeFeed } from './reports/feed.js';
 import { describePlaces, describeRtt } from './place-watch.js';
 import { egressProbe } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
+import { runRulesTest, describeRulesTest, rulesWarning } from './rules-test.js';
 import { describeMaker, describeBooks } from './maker.js';
 import { describeStrategies } from './runner.js';
 import { runDataJob, minuteReader, jobSettings, withLiveRpiFee } from './data-run.js';
@@ -115,7 +116,8 @@ export async function routeLatencytest(eng, url, request) {
   const ctl = await controlCall(env, '');
   const haltSeenAt = ctl.lastHaltAt || 0, paused = Boolean(ctl.halted);
   if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
-  const { cycles, retail } = await request.json().catch(() => ({}));
+  const { cycles, retail, rules } = await request.json().catch(() => ({}));
+  if (rules) return startRulesTest(eng, { haltSeenAt, paused });
   const h = eng.ensureFeed();
   // PR #68, Retail mode: a separate client logged in with an interactive (Retail) token, on the Retail
   // subaccount when its keys are set (PARADEX_RETAIL_ACCOUNT, PARADEX_RETAIL_PRIVATE_KEY), else on the
@@ -137,6 +139,44 @@ export async function routeLatencytest(eng, url, request) {
     .finally(() => { eng._latencyTest = null; });
   eng.ctx.waitUntil(eng._latencyTest);
   return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+}
+
+// PR #192: the Paradex rules test (rules-test.js), "/latencytest rules go", from the DTS app only (Face ID; the front
+// door refuses it from Telegram). Retail orders on the Retail subaccount when its keys are set, else the main account;
+// the Pro orders (flag reference, RPI) on the main account. The result goes to Telegram and to the private R2 archive
+// (lookups/rulestest/), where Claude reads it without asking Thierry to copy anything.
+export const RULESTEST_KEY = 'lookups/rulestest/';
+function startRulesTest(eng, { haltSeenAt, paused }) {
+  const env = eng.env, st = eng.ctx.storage;
+  const sub = looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY);
+  const account = sub ? 'Retail subaccount' : 'main account';
+  eng._latencyTest = runRulesTest({ px: eng.pxRetail(sub), pro: eng.px(), market: env.MARKET, maxSize: env.MAX_POSITION, account,
+    stop: async () => {
+      const c = await controlCall(env, '');
+      if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
+      if (!paused && c.halted) return 'the bot was halted';
+      return null;
+    } })
+    .then(async (r) => {
+      const at = Date.now(), text = describeRulesTest(r);
+      st.put('rulestest:last', { at, ...r });
+      if (env.ARCHIVE) {
+        const iso = new Date(at).toISOString(), day = `${iso.slice(0, 10)}/${iso.slice(11, 19).replace(/:/g, '')}`;
+        const head = `/latencytest rules go · ${iso.replace('T', ' ').slice(0, 19)} UTC · via app\n${'-'.repeat(60)}\n`;
+        const txt = { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }, js = { httpMetadata: { contentType: 'application/json' } };
+        await Promise.all([
+          env.ARCHIVE.put(`${RULESTEST_KEY}latest.txt`, head + text + '\n', txt), env.ARCHIVE.put(`${RULESTEST_KEY}${day}.txt`, head + text + '\n', txt),
+          env.ARCHIVE.put(`${RULESTEST_KEY}latest.json`, JSON.stringify({ at, ...r }), js), env.ARCHIVE.put(`${RULESTEST_KEY}${day}.json`, JSON.stringify({ at, ...r }), js),
+        ]).catch(() => {});
+      }
+      const warn = rulesWarning(r);
+      if (warn) await alert(env, 'warning', warn).catch(() => {});
+      return telegram(env, `<pre>${esc(text)}</pre>`, env.TELEGRAM_CHAT_ID, 'HTML');
+    })
+    .catch((e) => alert(env, 'warning', `Paradex rules test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
+    .finally(() => { eng._latencyTest = null; });
+  eng.ctx.waitUntil(eng._latencyTest);
+  return Response.json({ started: true, paused, rules: true, sub });
 }
 
 // PR #122: the Worker hands over its own log lines (commands, alerts, app) at the end of each request.

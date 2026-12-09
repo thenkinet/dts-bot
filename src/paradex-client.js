@@ -129,7 +129,9 @@ export class Paradex {
   // Private call: fresh token, and one re-login on HTTP 401.
   async priv(method, path, opts = {}) {
     await this.ensureLogin();
-    const onResponse = this.headerLog ? (res, c) => this.#logHeaders(res, c) : undefined;
+    // onReply (PR #192, the rules test): sees each private reply, to read its rate-limit headers one request at a time.
+    const onResponse = this.headerLog || this.onReply
+      ? (res, c) => { if (this.headerLog) this.#logHeaders(res, c); if (this.onReply) this.onReply(res, c); } : undefined;
     try {
       return await call(this.base, method, path, { ...opts, jwt: this.jwt, onResponse });
     } catch (e) {
@@ -195,6 +197,27 @@ export class Paradex {
   }
 
   async #postOrder(o) {
+    return this.priv('POST', '/orders', { body: await this.#orderBody(o), idempotent: false });
+  }
+
+  // PR #192: several orders in one request (POST /orders/batch; Paradex docs: 1-10 orders). Paradex support (9 Dec
+  // 2026): a batch costs one unit of the Retail budget. Answer: { orders: [...], errors: [...] }. Never retried.
+  async placeBatch(list) {
+    const body = [];
+    for (const o of list) body.push(await this.#orderBody(o));
+    return this.priv('POST', '/orders/batch', { body, idempotent: false });
+  }
+
+  // PR #192: change an open order's price or size (PUT /orders/{id}); the order keeps its id. Signed like a new
+  // order (as the official SDK does). o: same fields as placeOrder (market, side, type, size, price). Never retried.
+  async modifyOrder(id, o) {
+    const b = await this.#orderBody(o);
+    const body = { id, market: b.market, side: b.side, type: b.type, size: b.size, price: b.price, signature: b.signature, signature_timestamp: b.signature_timestamp };
+    if (b.trigger_price !== undefined) body.trigger_price = b.trigger_price;
+    return this.priv('PUT', `/orders/${id}`, { body, idempotent: false });
+  }
+
+  async #orderBody(o) {
     if (!this.chainId) await this.init();
     const ts = Date.now();
     const type = o.type || 'LIMIT';
@@ -210,7 +233,7 @@ export class Paradex {
     if (o.triggerPrice !== undefined) body.trigger_price = o.triggerPrice;
     if (o.flags) body.flags = o.flags;
     if (o.clientId) body.client_id = o.clientId;
-    return this.priv('POST', '/orders', { body, idempotent: false });
+    return body;
   }
 
   // Mark price, last trade, index (oracle) price, funding: Paradex's market summary. Public.
