@@ -202,6 +202,16 @@ new_sqlite_classes = ["AppDesk"]
 tag = "v3"
 new_sqlite_classes = ["Cro"]
 
+# PR #187: a read-only listener in Amsterdam (ams-listen.js): 10 min an hour until 11 Dec 06:00 UTC (then off by itself), measures the Cloudflare hop
+# Tokyo -> Amsterdam and Binance's lead over Hyperliquid as seen in Europe (where Propr's server is). No key, no order.
+[[durable_objects.bindings]]
+name = "LISTENER"
+class_name = "Listener"
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["Listener"]
+
 # Cloudflare's own version id and upload time for the running code, shown by /version.
 [version_metadata]
 binding = "CF_VERSION_METADATA"

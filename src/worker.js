@@ -38,6 +38,7 @@ import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
 import { cfStatus, copyBlackBox, cfAnalytics, CF_ANALYTICS_PREFIX } from './cf-health.js';
 import { cronLookups } from './lookups.js';
+import { kickListener } from './ams-listen.js';
 import { paradexRulesWatch, readRules, httpGetJson, RULES_KEY } from './paradex-watch.js';
 import { BASES } from './paradex-client.js';
 import { dashboardRead, deskDashboard, deskStub } from './desk-read-dash.js';
@@ -53,6 +54,7 @@ export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (
 export { Control } from './control.js';
 export { Cro } from './cro-do.js';   // the CRO (risk officer), beside the pause flag
 export { Engine } from './engine.js';
+export { Listener } from './ams-listen.js';   // PR #187: read-only Amsterdam listener (measurement only, never trades)
 export { describeVersions, SECRET_NAMES, PROBE_HINTS, PROBE_SLOTS } from './common.js';
 export { APP_COMMANDS } from './commands.js';
 
@@ -393,6 +395,12 @@ export default {
         save: async () => {} })   // runCommand already saves each answer (via cron)
         .then((r) => console.log(JSON.stringify({ event: 'lookups.cron', ...r, level: r.failed.length ? 'warning' : 'info' })))
         .catch((e) => console.log(JSON.stringify({ event: 'lookups.cron_failed', error: String(e?.message || e).slice(0, 200) }))));
+    }
+    // PR #187: the read-only Amsterdam listener's window for this hour (10 min, until LISTEN_UNTIL): Binance perp via the
+    // Tokyo relay + Hyperliquid direct, stamped in Amsterdam (ams-listen.js). Its own object in Europe; the engine never waits.
+    if (env.ARCHIVE && env.LISTENER && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
+      ctx.waitUntil(kickListener(env).then((r) => console.log(JSON.stringify({ event: 'amslead.kick', ...r })))
+        .catch((e) => console.log(JSON.stringify({ event: 'amslead.kick_failed', error: String(e?.message || e).slice(0, 200) }))));
     }
     // PR #141: once an hour (the first run of the hour), did Paradex change its rules for our market? Public GETs only.
     if (env.ARCHIVE && new Date(event?.scheduledTime || Date.now()).getUTCMinutes() < 10) {
