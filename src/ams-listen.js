@@ -15,7 +15,7 @@
 //   - every 10 s times the hop to the relay box in Tokyo and back (dts-probe /hop: Cloudflare's internal round trip);
 //   - every minute times Propr's public health check from here (~16 ms from Amsterdam, ~240 ms from Tokyo);
 //   - (Thierry 9 Dec: "we also have a small advantage on this same HL price, right?") ALSO receives Hyperliquid through
-//     a twin of this object in Tokyo (TOKYO_NAME, hint apac-ne): it opens Hyperliquid there and forwards each best
+//     a twin of this object in Tokyo (tokyoName(k), hint apac-ne, the first slot that lands in NRT): it opens Hyperliquid there and forwards each best
 //     bid/ask over Cloudflare's network, stamped with its Tokyo arrival time. The same Hyperliquid update (same block
 //     time and prices) then reaches Amsterdam twice: direct (Propr's likely path) and through Tokyo + Cloudflare (ours).
 //     The difference, update by update, says which path is faster and by how much.
@@ -55,7 +55,8 @@ export const OUT_PREFIX = 'lookups/amslead/';
 export const RAW_PREFIX = 'research/amslead/';
 export const STATE_KEY = 'lookups/amslead/slot.json';
 export const listenerName = (k) => `amslead@${LISTEN_HINT}~${k}`;
-export const TOKYO_NAME = 'amslead-hl@apac-ne~1';
+export const tokyoName = (k) => `amslead-hl@apac-ne~${k}`;
+export const TOKYO_COLO = 'NRT';                                    // PR #188: the twin must sit where the engine sits (slot 1 landed in KIX)
 export const TOKYO_HINT = 'apac-ne';
 export const MATCH_KEEP = 5000;                                     // Hyperliquid updates kept for matching the two paths
 
@@ -225,7 +226,20 @@ export async function kickListener(env, now = Date.now()) {
     state = { slot: pick.slot, where: pick.where, seen, at: now };
     await env.ARCHIVE.put(STATE_KEY, JSON.stringify(state), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
   }
-  const r = await stub(state.slot).fetch(`https://listener/start?slot=${state.slot}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ error: String(e?.message || e) }));
+  // PR #188: the Tokyo twin's slot, chosen once like Amsterdam's: the first that lands in Tokyo (NRT), where the engine runs.
+  if (!state.tokyoSlot) {
+    const tstub = (k) => env.LISTENER.get(env.LISTENER.idFromName(tokyoName(k)), { locationHint: TOKYO_HINT });
+    const seen = [];
+    for (const k of LISTEN_SLOTS) {
+      const w = await tstub(k).fetch('https://listener/where').then((x) => x.json()).catch(() => ({}));
+      seen.push({ slot: k, where: w.where || null });
+      if (new RegExp(`colo=${TOKYO_COLO}\\b`).test(w.where || '')) break;
+    }
+    const pick = seen.find((x) => new RegExp(`colo=${TOKYO_COLO}\\b`).test(x.where || '')) || seen[0];
+    state = { ...state, tokyoSlot: pick.slot, tokyoWhere: pick.where, tokyoSeen: seen };
+    await env.ARCHIVE.put(STATE_KEY, JSON.stringify(state), { httpMetadata: { contentType: 'application/json' } }).catch(() => {});
+  }
+  const r = await stub(state.slot).fetch(`https://listener/start?slot=${state.slot}&tokyo=${state.tokyoSlot}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ error: String(e?.message || e) }));
   return { slot: state.slot, where: state.where, ...r };
 }
 
@@ -238,13 +252,13 @@ export class Listener extends DurableObject {
     if (url.pathname === '/hlrelay') return this.hlRelay();
     if (url.pathname === '/start' && request.method === 'POST') {
       if (this.win) return Response.json({ running: true, since: this.win.startedAt });
-      await this.begin(Number(url.searchParams.get('slot')) || null);
+      await this.begin(Number(url.searchParams.get('slot')) || null, Number(url.searchParams.get('tokyo')) || 1);
       return Response.json({ started: true, until: this.endAt });
     }
     return new Response('not found', { status: 404 });
   }
 
-  async begin(slot) {
+  async begin(slot, tokyoSlot = 1) {
     const env = this.env, now = Date.now();
     this.win = new Window({ startedAt: now, slot, where: await whereAmI() });
     this.endAt = now + LISTEN_MIN * 60_000;
@@ -258,7 +272,7 @@ export class Listener extends DurableObject {
     }
     this.socks.push(hyperliquidSocket({ onEvent: (e) => win.onHyperliquid(e) }));
     // Hyperliquid through the Tokyo twin (a WebSocket to that object: Cloudflare's network all the way).
-    const tokyo = env.LISTENER.get(env.LISTENER.idFromName(TOKYO_NAME), { locationHint: TOKYO_HINT });
+    const tokyo = env.LISTENER.get(env.LISTENER.idFromName(tokyoName(tokyoSlot)), { locationHint: TOKYO_HINT });
     this.socks.push(new Socket({ name: 'hyperliquid via Tokyo', url: 'https://listener/hlrelay', fetchFn: (u, i) => tokyo.fetch(u, i), silentMs: 15_000,
       onText(text, at) { let m; try { m = JSON.parse(text); } catch { return; } win.onTokyo(m, at); } }));
     for (const s of this.socks) s.start();
