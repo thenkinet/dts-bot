@@ -12,6 +12,10 @@ import { binanceLiveSource, BINANCE_LIVE_PREFIXES } from '../src/archive/source-
 import { Feed, BIN_TRADE_COLS } from '../src/feed.js';
 import { binanceTradeEntries, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX, BIN_TRADES_PER_KEY } from '../src/recorder.js';
 import { HL_BBO_COLS } from '../src/feed.js';
+import { bestOffset, measure, StampCounter, ClockWatch, CLOCK_COLS } from '../src/clock-watch.js';
+import { clockSource } from '../src/archive/source-clock.js';
+import { CLOCK } from '../src/archive/schemas.js';
+import { venueEntries, H1_CLOCK_PREFIX, VENUE_PREFIXES, clockReaders } from '../src/recorder.js';
 import { BBO } from '../src/archive/schemas.js';
 import { binancePerpSocket } from '../src/binance-ws.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
@@ -481,6 +485,69 @@ await t('Binance perp best bid/ask (PR #190): kept per relay message (symbol onl
   const lines = (await gunzip((await bucket.get(rec.files['perp-bbo'].key)).bytes)).trim().split('\n');
   assert.equal(lines[0], BBO.join(','));
   assert.equal(lines[1], `binance,BTCUSDT-PERP,${hour + 1},${hour + 20},92000.1,92000.2,3.5,0.2`);
+});
+
+await t('Venue clocks (PR #194): NTP-style offset from the shortest round trip; delay = age + offset', async () => {
+  // Venue clock 30 ms ahead of ours: sent at 0, it reads 30 + one-way 5 = 35, we get it back at 10.
+  const o = bestOffset([{ t0: 0, t1: 40, server: 50 }, { t0: 100, t1: 110, server: 135 }, { t0: 0, t1: 0, server: null }]);
+  assert.deepEqual(o, { offsetMs: 30, errMs: 5, rttMs: 10 });
+  assert.equal(bestOffset([]), null);
+  let clock = 1000;
+  const now = () => clock;
+  const m = await measure(async () => { clock += 4; const v = clock - 27; clock += 4; return v; }, now, 3);
+  assert.deepEqual(m, { offsetMs: -27, errMs: 4, rttMs: 8 });
+  assert.equal(await measure(async () => { throw new Error('down'); }, now), null, 'every try failed: no guess');
+  const st = new StampCounter();
+  st.see('binance', 5); st.see('binance', 5); st.see('paradex', 5); st.see('binance', 6);
+  assert.equal(st.take('binance'), 33.3); assert.equal(st.take('paradex'), 100); assert.equal(st.take('binance'), null, 'reset after take');
+  const rows = [];
+  const cw = new ClockWatch({ readers: { binance: async () => clock - 27, paradex: async () => { throw new Error('x'); } }, ages: () => ({ binance: -25, paradex: 36, hyperliquid: 210 }),
+    stamps: st, keep: (r) => rows.push(r), now });
+  st.see('hyperliquid', 9); st.see('hyperliquid', 9);
+  await cw.maybeRun(clock);
+  assert.equal(cw.maybeRun(clock + 1000), null, 'at most once a minute');
+  const by = Object.fromEntries(rows.map((r) => [r[0], Object.fromEntries(CLOCK_COLS.map((c, i) => [c, r[i]]))]));
+  assert.equal(by.binance.offsetMs, -27); assert.equal(by.binance.delayMs, -52, 'age -25 + offset -27');
+  assert.equal(by.paradex.offsetMs, null, 'a failed read leaves the offset empty'); assert.equal(by.paradex.ageMs, 36);
+  assert.equal(by.hyperliquid.offsetMs, null); assert.equal(by.hyperliquid.sameStampPct, 50);
+  // Readers: Binance only through a named relay slot (never "auto"), Paradex straight.
+  assert.equal(clockReaders({ relayFetch: async () => ({}), slot: 'auto' }).binance, undefined);
+  const seen = [];
+  const rd = clockReaders({ relayFetch: async (u) => { seen.push(u); return new Response(JSON.stringify({ serverTime: 123 }), { status: 200 }); }, slot: 'small-0',
+    fetchFn: async (u) => { seen.push(u); return new Response(JSON.stringify({ server_time: 456 }), { status: 200 }); } });
+  assert.equal(await rd.binance(), 123); assert.equal(await rd.paradex(), 456);
+  assert.match(seen[0], /\/rest\/fapi\/v1\/time\?slot=small-0/); assert.match(seen[1], /\/system\/time$/);
+});
+
+await t('Venue clocks: the feed counts burst stamps and keeps clock rows; saved under h1k:; archived as dataset=clock per venue', async () => {
+  const f = new Feed({ market: 'BTC-USD-PERP', binanceSymbol: 'BTCUSDT' });
+  f.recordVenues();
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 1, ask: 2, bidSize: 1, askSize: 1, exchTs: 100, at: 90 });
+  f.onBinance({ kind: 'perpBbo', symbol: 'BTCUSDT', bid: 1, ask: 2, bidSize: 1, askSize: 2, exchTs: 101, at: 90 });
+  assert.equal(f.stamps.take('binance'), 50);
+  f.keepClock(['binance', 5, -27, 4, 8, -25, -52, 50]);
+  const v = f.drainVenues();
+  assert.equal(v.clock.length, 1);
+  assert.ok(VENUE_PREFIXES.includes(H1_CLOCK_PREFIX), 'kept and cleaned like the other venue rows, readable by the archive');
+  const hour = Date.parse('2026-12-09T13:00:00Z');
+  const store = new Map();
+  for (let i = 0; i < 60; i++) {
+    const mm = hour + i * 60_000;
+    const e = venueEntries(mm, { hlBbo: [], hlTrades: [], ctx: [], clock: [['binance', mm + 5, -27.5, 4, 8, -25, -52.5, 2], ['paradex', mm + 5, 1, 3, 6, 36, 37, 0], ['hyperliquid', mm + 5, null, null, null, 210, null, 10]] });
+    for (const [k, val] of Object.entries(e)) store.set(k, val);
+  }
+  const readRange = async (prefix, from, to) => [...store.entries()].filter(([k]) => k.startsWith(prefix) && k >= h1Key(prefix, from) && k < h1Key(prefix, to));
+  assert.ok(SOURCES.includes(clockSource));
+  const bucket = new FakeBucket();
+  const env = { H1_FEED: 'on', MARKET: 'BTC-USD-PERP' };
+  const rec = await archiveHour({ bucket, source: clockSource, market: 'BTC-USD-PERP', hour, env, readRange, now: hour + 2 * 3_600_000, version: 'x' });
+  assert.equal(rec.files['binance-clock'].key, 'v1/venue=binance/market=BTCUSDT-PERP/dataset=clock/date=2026-12-09/binance_BTCUSDT-PERP_clock_2026-12-09_13h.csv.gz');
+  assert.equal(rec.files['paradex-clock'].minutes, 60);
+  const lines = (await gunzip((await bucket.get(rec.files['hyperliquid-clock'].key)).bytes)).trim().split('\n');
+  assert.equal(lines[0], CLOCK.join(','));
+  assert.equal(lines[1], `hyperliquid,BTC-PERP,${hour + 5},,,,210,,10`);
+  const b = (await gunzip((await bucket.get(rec.files['binance-clock'].key)).bytes)).trim().split('\n');
+  assert.equal(b[1], `binance,BTCUSDT-PERP,${hour + 5},-27.5,4,8,-25,-52.5,2`);
 });
 
 if (fails) { console.log(`\n${fails} archive test(s) FAILED`); process.exit(1); }

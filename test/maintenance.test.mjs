@@ -54,7 +54,7 @@ async function rig({ start = SUNDAY_NOON, withState = true } = {}) {
     onAlert: (x) => alerts.push(x),
     readState: withState ? async () => { state.reads++; if (state.s instanceof Error) throw state.s; return state.s; } : null });
   o.start(); await flush();
-  const px = () => net.sockets.findLast((s) => s.url.includes('paradex') && !retailOf(s));
+  const px = () => net.sockets.findLast((s) => s.url.includes('paradex') && !s.url.includes('/system/time') && !retailOf(s));   // PR #194: not the clock read
   const rt = () => net.sockets.findLast(retailOf);
   // mode: 'live' (book changes), 'still' (only the market summary: a quiet market), 'none' (silent)
   const mode = { paradex: 'live', retail: 'live' };

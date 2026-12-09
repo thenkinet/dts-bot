@@ -104,6 +104,7 @@ await t('PR #125: coverage = complete from the first minute received; a gap rest
   assert.equal(PERP_BBO_KEEP_MS, ENGINE_PERP_BBO_KEEP_MS);
   assert.equal(keepFor('h1pb:', { keepMs: 7 * 86_400_000, shortKeepMs: 48 * 3_600_000 }), 6 * 3_600_000);
   assert.equal(keepFor('h1pb:', {}), 6 * 3_600_000);
+  assert.equal(keepFor('h1k:', { keepMs: 7, shortKeepMs: 3 }), 3, 'PR #194: venue clocks kept like the other venue rows');
   assert.equal(keepFor('h1pb:', { shortKeepMs: 2 * 3_600_000 }), 2 * 3_600_000);
   // A prefix kept a shorter time is complete only over that time.
   const { r: r2 } = make();
