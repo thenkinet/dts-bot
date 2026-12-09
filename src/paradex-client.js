@@ -1,7 +1,7 @@
 // Minimal Paradex REST client for the DTS starter kit.
 // Works in Node 20+ and in Cloudflare Workers (both have fetch).
 // Message schemas match Paradex's official SDK (paradex-py); see test/sdk_oracle.py.
-import { authHash, orderHash, signHash, quantize8, publicKeyOf, LIMIT_TYPES } from './paradex-sign.js';
+import { authHash, orderHash, modifyOrderHash, signHash, quantize8, publicKeyOf, LIMIT_TYPES } from './paradex-sign.js';
 
 export const BASES = {
   testnet: 'https://api.testnet.paradex.trade/v1',
@@ -208,12 +208,16 @@ export class Paradex {
     return this.priv('POST', '/orders/batch', { body, idempotent: false });
   }
 
-  // PR #192: change an open order's price or size (PUT /orders/{id}); the order keeps its id. Signed like a new
-  // order (as the official SDK does). o: same fields as placeOrder (market, side, type, size, price). Never retried.
+  // PR #192: change an open order's price or size (PUT /orders/{id}); the order keeps its id. Signed as
+  // "ModifyOrder" (order fields + id), as the official SDK does (PR #196). o: same fields as placeOrder (market, side, type, size, price). Never retried.
   async modifyOrder(id, o) {
-    const b = await this.#orderBody(o);
-    const body = { id, market: b.market, side: b.side, type: b.type, size: b.size, price: b.price, signature: b.signature, signature_timestamp: b.signature_timestamp };
-    if (b.trigger_price !== undefined) body.trigger_price = b.trigger_price;
+    if (!this.chainId) await this.init();
+    const ts = Date.now(), type = o.type || 'LIMIT';
+    const sig = signHash(modifyOrderHash(this.chainId, this.account, {
+      timestamp: ts, market: o.market, side: o.side, orderType: type, size: o.size, price: o.price, id,
+    }), this.privateKey);
+    const body = { id, market: o.market, side: o.side, type, size: o.size, price: o.price, signature: sig.wire, signature_timestamp: ts };
+    if (o.triggerPrice !== undefined) body.trigger_price = o.triggerPrice;
     return this.priv('PUT', `/orders/${id}`, { body, idempotent: false });
   }
 

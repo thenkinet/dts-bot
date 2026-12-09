@@ -43,6 +43,7 @@ const structHash = (name, fields, values) => {
 const DOMAIN_FIELDS = ['name', 'chainId', 'version'];
 const REQUEST_FIELDS = ['method', 'path', 'body', 'timestamp', 'expiration'];
 const ORDER_FIELDS = ['timestamp', 'market', 'side', 'orderType', 'size', 'price'];
+const MODIFY_FIELDS = [...ORDER_FIELDS, 'id'];   // PR #196: a modify signs "ModifyOrder", the order fields + the order id
 
 // chainIdStr is the StarkNet chain id string from Paradex's /system/config.
 // = hashOnElements(['StarkNet Message', domain hash, account, struct hash]); the first three steps
@@ -85,6 +86,20 @@ export function orderHash(chainIdStr, account, o) {
     orderType: o.orderType,
     size: quantize8(o.size),
     price: LIMIT_TYPES.includes(o.orderType) ? quantize8(o.price) : '0',
+  });
+}
+
+// PR #196: PUT /orders/{id} is signed as "ModifyOrder" (official SDK: build_modify_order_message), not "Order":
+// the same fields plus the order's id. Signing it as a new order is refused ("verification failed on Curve", 9 Dec).
+export function modifyOrderHash(chainIdStr, account, o) {
+  return messageHash(chainIdStr, account, 'ModifyOrder', MODIFY_FIELDS, {
+    timestamp: String(o.timestamp),
+    market: o.market,
+    side: o.side === 'BUY' ? '1' : '2',
+    orderType: o.orderType,
+    size: quantize8(o.size),
+    price: LIMIT_TYPES.includes(o.orderType) ? quantize8(o.price) : '0',
+    id: String(o.id),
   });
 }
 
