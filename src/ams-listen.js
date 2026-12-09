@@ -7,7 +7,7 @@
 // This object holds no key, places no order and is not on the trading path: it is its own Durable Object, in Europe,
 // and the engine (Tokyo) neither calls it nor waits for it.
 //
-// What it does, for LISTEN_MIN minutes at the start of every hour until LISTEN_UNTIL (both code constants: no new
+// What it does, for LISTEN_MIN minutes at the start of every hour until LISTEN_UNTIL, 11 Dec 06:00 UTC (both code constants: no new
 // setting, dts-bot is at Cloudflare's 128-setting cap):
 //   - opens the Binance perp through the same Tokyo relay the engine uses (dts-probe, slot PERP_RELAY_SLOT): each
 //     message crosses Cloudflare's own network Tokyo -> Amsterdam;
@@ -31,7 +31,8 @@
 //
 // Safety: the relay box serves the engine too. If the relay reports its CPU above RELAY_BUSY_PCT of its share, this
 // listener drops ITS relay socket at once (the engine's own socket is untouched) and says so in the summary.
-// Cost (estimate, unverified): 10 min an hour ~ 130 msgs/s -> under $1.50 a month; the archive adds ~10 MB a day.
+// Cost (estimate, unverified): ~8 h of listening in all (48 windows x 10 min) -> well under $0.50, then nothing. Keeping it
+// longer = one PR moving LISTEN_UNTIL (Thierry's decision). The archive adds ~10 MB a day while it runs.
 import { DurableObject } from 'cloudflare:workers';
 import { binancePerpSocket } from './binance-ws.js';
 import { hyperliquidSocket } from './hyperliquid-ws.js';
@@ -40,7 +41,7 @@ import { whereAmI } from './probes.js';
 import { Socket } from './socket.js';
 
 export const LISTEN_MIN = 10;                                       // minutes per hourly window
-export const LISTEN_UNTIL = Date.parse('2026-12-16T00:00:00Z');      // one week of windows, then it stops by itself
+export const LISTEN_UNTIL = Date.parse('2026-12-11T06:00:00Z');      // ~2 days of 10-min windows (~8 h listening), then it stops by itself
 export const LISTEN_HINT = 'weur';
 export const LISTEN_SLOTS = [1, 2, 3, 4, 5, 6];                     // the first that lands in WANT_COLO is kept
 export const WANT_COLO = 'AMS';
