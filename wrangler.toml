@@ -134,7 +134,7 @@ SLOT_TRD = "on"                  # build step 5: slot "trd", test strategy #4, t
 SLOT_PTF = "on"                  # PR #166 (Thierry, 6 Dec: Propr challenge): slot "ptf", the trend follower as on a $5k Propr Classic 1-Step account, ALONE on paper: Propr fees (taker 4.5 / maker 1.5 bp, confirmed by Propr 7 Dec), lots of 0.005 BTC, target 0.025 BTC, enters 20 bp past (15 / 60 min averages), daily stop $150 = 3% (CRO: $5k balance, 6% = $300). Warms up 60 min after each restart. PAPER ONLY, nothing talks to Propr. "off" = drop it
 SLOT_QMM = "on"                  # Thierry 5 Dec: slot "qmm", the quantpylib-style market maker (our own code from its design, strategies/ref-skew.js), ALONE (solo paper account): Binance fair + smoothed Paradex premium, 6 bp each side, inventory skew up to 4 bp (tanh), never ahead of Paradex's 2nd level, requote past 2 bp; 1-lot orders, max 2 lots. PAPER ONLY. "off" = drop it
 QUOTE_RPI_SHARE = "0.5"          # ...half of each side's volume rests as RPI orders in the Retail book (Retail takers only), half on Pro; one MAX_POSITION
-QUOTE_RPI_FEE_BPS = "0.5"        # ...RPI maker fee ASSUMED 0.5 bp (unverified: Paradex has not answered yet)
+QUOTE_RPI_FEE_BPS = "0.5"        # ...RPI maker fee FALLBACK only: PR #191 reads Paradex's own (market settings, hourly; 0 bp on 9 Dec)
 QUOTE_RPI_FROM_TOUCH = "on"      # PR #98 (Thierry): the RPI ladder starts at the Retail best bid/ask (the touch). "off" = from the width (PR #94)
 
 # Latency test with real orders (src/latency-test.js): started only by Thierry, "/latencytest go" in Telegram.

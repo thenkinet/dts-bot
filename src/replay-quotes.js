@@ -442,7 +442,7 @@ export function rpiLine(runs) {
   const n = (x, d) => (x == null || !Number.isFinite(x) ? '-' : x.toFixed(d));
   const c = b.st.counts;
   return `Pro + RPI vs Pro only: PnL $${n(b.st.pnl, 2)} vs $${n(a.st.pnl, 2)}, fills ${c.fills} (${c.rpiFills || 0} on RPI orders, $${n(c.rpiVolume || 0, 0)}) vs ${a.st.counts.fills}, worst DD $${n(b.st.stats.maxDrawdown, 2)} vs $${n(a.st.stats.maxDrawdown, 2)}. `
-    + `RPI orders get ${Math.round((b.cfg.rpiShare ?? 0.5) * 100)}% of each side's volume and fill only on RPI trades through their price (${(b.rpiTrades || 0).toLocaleString('en-US')} RPI trades in the window); RPI fee ${b.cfg.rpiFeeBps} bp assumed (unverified).`;
+    + `RPI orders get ${Math.round((b.cfg.rpiShare ?? 0.5) * 100)}% of each side's volume and fill only on RPI trades through their price (${(b.rpiTrades || 0).toLocaleString('en-US')} RPI trades in the window); RPI fee ${b.cfg.rpiFeeBps} bp ${b.cfg.rpiFeeFrom === 'paradex' ? "(Paradex's market settings)" : 'assumed (unverified)'}.`;
 }
 
 // PR #75: today's orders split by outcome and how long positions stayed open.

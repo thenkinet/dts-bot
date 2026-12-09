@@ -11,6 +11,8 @@
 // (trade at our price or book touching it, assumed first in line); there is no switch back.
 //   - Delays: an order rests ackMs after it is sent (Tokyo place -> ack ~14 ms); a cancel lands cancelMs after it is
 //     sent (~11 ms); a trade in between still fills it.
+//   - PR #191, Retail minimum quote life (Paradex support, 9 Dec 2026): a cancel cannot land before the order has
+//     rested minLifeMs (300 ms on Retail, 0 on Pro) since it went live; until then a trade can still fill it.
 //   - Trade through: a recorded trade whose taker sold strictly BELOW our bid (a taker buy strictly ABOVE our ask).
 //     A trade at our price fills nothing. Size: up to the trade's size, best price first. Price: ours.
 //   - Book cross: Paradex's best ask strictly below our resting bid (best bid strictly above our ask). Size: what sits
@@ -24,10 +26,14 @@
 //     price has enough size for our 1-4 lots.
 // Unverified assumptions, to be checked against real fills (high-fidelity simulation design).
 export class PaperExchange {
-  constructor({ ackMs = 14, cancelMs = 11 } = {}) { Object.assign(this, { ackMs, cancelMs }); }
+  constructor({ ackMs = 14, cancelMs = 11, minLifeMs = 0 } = {}) { Object.assign(this, { ackMs, cancelMs, minLifeMs }); }
 
   liveAt(sentAt) { return sentAt + this.ackMs; }
-  cancelAt(sentAt) { return sentAt + this.cancelMs; }
+  // A cancel sent at sentAt lands cancelMs later, but never before the order o has rested minLifeMs (PR #191).
+  cancelAt(sentAt, o = null) {
+    const at = sentAt + this.cancelMs;
+    return this.minLifeMs > 0 && o?.liveAt != null ? Math.max(at, o.liveAt + this.minLifeMs) : at;
+  }
   // Is the order in the book at t (live, cancel not landed yet)?
   inBook(o, t) { return t >= o.liveAt && (o.cancelAt == null || t < o.cancelAt); }
 

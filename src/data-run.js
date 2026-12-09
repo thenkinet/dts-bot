@@ -28,6 +28,13 @@ export function jobSettings(env) {
   return out;
 }
 
+// PR #191: /replay and /flow charge Paradex's own RPI maker fee, as the engine last read it (market-spec.js), instead
+// of the assumed QUOTE_RPI_FEE_BPS. Not read yet: the settings stay as they are.
+export function withLiveRpiFee(settings, spec) {
+  const bps = spec?.rpiFeeBps;
+  return Number.isFinite(bps) ? { ...settings, QUOTE_RPI_FEE_BPS: String(bps), QUOTE_RPI_FEE_FROM: 'paradex' } : settings;
+}
+
 const keyAt = (prefix, t) => `${prefix}${String(Math.max(0, Math.floor(t))).padStart(15, '0')}`;
 // readMinutes(kind, a, b) on a storage-like list() ({ prefix, start, end } -> Map, or [key, value] pairs).
 export function minuteReader(list) {

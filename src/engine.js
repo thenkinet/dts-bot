@@ -2,7 +2,7 @@
 // Moved out of worker.js unchanged (PR #118, no behaviour change).
 import { DurableObject } from 'cloudflare:workers';
 import { BASES } from './paradex-client.js';
-import { specFromEnv, SPEC_REFRESH_MS } from './market-spec.js';
+import { specFromEnv, SPEC_REFRESH_MS, applyRpiFee } from './market-spec.js';
 import { warmPedersen } from './paradex-sign.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8 } from './paradex-client.js';
@@ -286,6 +286,8 @@ export class Engine extends DurableObject {
         assertCro(maker, `book ${b.id}`);
         this._makers[b.id] = maker;
         spec.listeners.add((sp) => { maker.cfg.tick = sp.tick; });
+        // PR #191: an RPI book charges Paradex's own RPI maker fee once read (hourly with the spec), not the assumed one.
+        if (b.rpi) { const fee = (sp) => applyRpiFee(maker.oms, maker.cfg, sp.rpiFeeBps); spec.feeListeners.add(fee); fee(spec); }
       }
     }
   }
@@ -327,6 +329,11 @@ export class Engine extends DurableObject {
       oms.records = pf ? fanOutHooks(paperLedgerHooks(this._h1.ledger(s.id)), paperLedgerHooks(this._h1.ledger(pf.id))) : paperLedgerHooks(this._h1.ledger(s.id));
       attachRunner(this._h1, runner);
       this._runners[s.id] = runner;
+      // PR #191: a solo Pro slot's RPI orders (if any) pay Paradex's own RPI maker fee once read.
+      if (!pf && runner.venue.profile === 'pro' && this._spec) {
+        const fee = (sp) => applyRpiFee(runner.oms, runner.managed?.cfg, sp.rpiFeeBps);
+        this._spec.feeListeners.add(fee); fee(this._spec);
+      }
       // PR #157: recorded for the dashboard like a paper book (slot-view.js), so it can be picked on Chart and Stats.
       this._slotViews[s.id] = attachSlotRecords(this._h1, runner);
     }

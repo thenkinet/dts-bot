@@ -12,6 +12,21 @@
 // then once an hour (engine.js refreshSpec), and the hourly rules watch (paradex-watch.js, PR #141) warns when Paradex
 // changes it. Until the first read, and in replays and tests, the starting values below are used.
 // Read-only: arithmetic only, no network here, no order.
+//
+// PR #191 (Paradex support, 9 Dec 2026: "read the RPI fee from the market settings rather than hard-coding it; staking
+// discounts don't apply to RPI fills"): the same hourly read also takes the RPI maker fee
+// (fee_config.rpi_fee.maker_fee.fee, a fraction: 0.00005 = 0.5 bp) into rpiFeeBps. null until read, or when Paradex's
+// answer has no sensible value (outside -10..+10 bp): then the paper books keep QUOTE_RPI_FEE_BPS (0.5 bp) as fallback.
+export const RPI_FEE_LIMIT_BPS = 10;
+export function rpiFeeBpsOf(m) {
+  const raw = m?.fee_config?.rpi_fee?.maker_fee;
+  const v = raw && typeof raw === 'object' ? raw.fee : raw;
+  if (v == null || String(v).trim() === '') return null;
+  const f = Number(v);
+  if (!Number.isFinite(f)) return null;
+  const bps = Math.round(f * 1e4 * 1e4) / 1e4;
+  return Math.abs(bps) <= RPI_FEE_LIMIT_BPS ? bps : null;
+}
 
 export const DEFAULT_SPEC = { market: 'BTC-USD-PERP', tick: 0.1, step: 0.00001, minNotional: null };
 export const SPEC_REFRESH_MS = 3_600_000;
@@ -36,6 +51,8 @@ export class MarketSpec {
     this.source = 'default';      // 'default' until Paradex's own settings were read ('paradex')
     this.readAt = null;
     this.listeners = new Set();   // called with the spec after Paradex changed the tick or the size step
+    this.rpiFeeBps = null;        // PR #191: Paradex's RPI maker fee in bp, once read
+    this.feeListeners = new Set();   // called with the spec when the RPI maker fee was read for the first time or changed
   }
 
   price(p, side) { return onTick(p, this.tick, side); }
@@ -57,12 +74,26 @@ export class MarketSpec {
     Object.assign(this, { tick, step, minNotional: min > 0 ? min : null, source: 'paradex', readAt: at });
     if (m.symbol) this.market = m.symbol;
     if (changed) for (const fn of this.listeners) { try { fn(this); } catch { /* a listener never breaks the update */ } }
+    const rpi = rpiFeeBpsOf(m);
+    if (rpi != null && rpi !== this.rpiFeeBps) {
+      this.rpiFeeBps = rpi;
+      for (const fn of this.feeListeners) { try { fn(this); } catch { /* a listener never breaks the update */ } }
+    }
     return changed;
   }
 
   describe() {
-    return `${this.market}: tick ${this.tick} USD, size step ${this.step} BTC, minimum order ${this.minNotional ?? '?'} USD (${this.source === 'paradex' ? `Paradex's settings, read ${new Date(this.readAt).toISOString().slice(11, 16)} UTC` : 'starting values, not read from Paradex yet'})`;
+    return `${this.market}: tick ${this.tick} USD, size step ${this.step} BTC, minimum order ${this.minNotional ?? '?'} USD${this.rpiFeeBps != null ? `, RPI maker fee ${this.rpiFeeBps} bp` : ''} (${this.source === 'paradex' ? `Paradex's settings, read ${new Date(this.readAt).toISOString().slice(11, 16)} UTC` : 'starting values, not read from Paradex yet'})`;
   }
+}
+
+// PR #191: put Paradex's RPI maker fee (bp; null = not read yet: nothing changes) on a paper order book and its
+// settings. A plain field write: nothing on the quoting path. cfg.rpiFeeFrom = 'paradex' tells the reports where it came from.
+export function applyRpiFee(oms, cfg, bps) {
+  if (!(Number.isFinite(bps))) return false;
+  if (oms) oms.rpiFeeBps = bps;
+  if (cfg) { cfg.rpiFeeBps = bps; cfg.rpiFeeFrom = 'paradex'; }
+  return true;
 }
 
 // The spec from settings: QUOTE_TICK (wrangler.toml) is only the starting tick, before Paradex's own is read.

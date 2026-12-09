@@ -559,7 +559,7 @@ export function describeBooks(books) {
   const rpi = on.find(([l]) => /RPI/.test(l))?.[1];
   return ['Paper books side by side (since the last restart)', `${'book'.padEnd(w)}${'PnL$'.padStart(8)}${'fills'.padStart(6)}${'RPI'.padStart(5)}${'pos BTC'.padStart(9)}${'DD$'.padStart(7)}`,
     ...on.map(([l, st]) => row(l, st)),
-    ...(rpi ? [`RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp assumed, unverified).`] : []),
+    ...(rpi ? [`RPI = fills on RPI orders (Retail takers only, a trade through our price; fee ${rpi.cfg?.rpiFeeBps ?? 0.5} bp ${rpi.cfg?.rpiFeeFrom === 'paradex' ? "from Paradex's market settings" : 'assumed, unverified'}).`] : []),
     ...(on.some(([l]) => /no hanging exit/i.test(l)) ? ['No hanging exit = no exit order: positions close only through the skewed ladder (martingale and last resort the same).'] : [])].join('\n');
 }
 
@@ -592,7 +592,7 @@ export function describeMaker(st) {
   const top = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r, k]) => `${r} ${pct(k, s.ticks)}`).join('; ');
   if (top) lines.push(`  blocked by: ${top}`);
   lines.push(`  orders placed ${st.counts.placed}, cancelled ${st.counts.cancelled} (${n((st.counts.placed + st.counts.cancelled) / Math.max(1, st.upMs / 60_000), 0)}/min), fast cancels ${s.fastCancels}`);
-  if (st.cfg?.rpiShare > 0) lines.push(`  RPI fills ${st.counts.rpiFills || 0} ($${n(st.counts.rpiVolume || 0, 0)}), only on RPI trades through our price, fee ${st.cfg.rpiFeeBps} bp (assumed, unverified)`);
+  if (st.cfg?.rpiShare > 0) lines.push(`  RPI fills ${st.counts.rpiFills || 0} ($${n(st.counts.rpiVolume || 0, 0)}), only on RPI trades through our price, fee ${st.cfg.rpiFeeBps} bp (${st.cfg.rpiFeeFrom === 'paradex' ? "Paradex's market settings" : 'assumed, unverified'})`);
   lines.push(`  fills ${st.counts.fills} ($${n(st.counts.volume, 0)}), exits placed ${s.hangs}, filled ${s.hangsFilled}, dropped ${s.hangsDropped}, moved closer or resized ${s.hangsMoved || 0}`);
   const T = st.track;
   if (T) {

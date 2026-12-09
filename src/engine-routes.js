@@ -16,7 +16,7 @@ import { egressProbe } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { describeMaker, describeBooks } from './maker.js';
 import { describeStrategies } from './runner.js';
-import { runDataJob, minuteReader, jobSettings } from './data-run.js';
+import { runDataJob, minuteReader, jobSettings, withLiveRpiFee } from './data-run.js';
 import { parseHours, window, fileName, mb, EXPORT_MAX_HOURS, REPLAY_MAX_HOURS, TELEGRAM_FILE_MAX } from './data-jobs.js';
 import { LivePush } from './live-push.js';
 import { chartData, liveForView, livePanel, BOOKS, BOOK_LABEL, parseBook, parseView } from './dashboard.js';
@@ -239,7 +239,7 @@ export async function routeDataJob(eng, url, request) {
   // PR #125: computed in the desk Worker when it holds the whole window, else here as before (data-run.js).
   const kind = isFlow ? 'flow' : isReplay ? 'replay' : 'export';
   const desk = await eng.deskForJob(from);
-  const args = { kind, from, to, settings: jobSettings(env) };
+  const args = { kind, from, to, settings: withLiveRpiFee(jobSettings(env), eng._spec) };
   const run = desk ? desk.job(args)
     : runDataJob({ ...args, readMinutes: minuteReader((o) => st.list(o)) });
   const job = run.then(async (out) => {
