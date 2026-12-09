@@ -33,6 +33,7 @@ import { checkInitData, parseView } from './dashboard.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 import { handleApp, appUser, createEnrolLink } from './app/routes.js';
 import { runArchive, LAST_RUN_KEY, orderAfterStop } from './archive/archive.js';
+import { feedAuditStep } from './archive/feed-audit.js';
 import { SOURCES } from './archive/sources.js';
 import { deskRangeReader } from './archive/desk-read.js';
 import { engineWatch, WATCH_KEY } from './watchdog.js';
@@ -421,6 +422,17 @@ export default {
         ctx.waitUntil(env.ARCHIVE.get('lookups/rulestest/latest.json').then((o) => (o ? o.json() : null)).catch(() => null)
           .then((last) => { const t = rulesReminder(last?.at, d.getTime()); return t ? alert(env, 'info', t) : null; })
           .catch((e) => console.log(JSON.stringify({ event: 'rulestest.remind_failed', error: String(e?.message || e).slice(0, 200) }))));
+      } }
+    // PR #194 (Thierry): the daily feed audit. Yesterday's recording vs each venue's own record (archive/feed-audit.js),
+    // one part per run from 06:10 UTC (not in the first run of the hour, which has the hourly jobs); then one app INFO,
+    // or a WARNING when an hour has a hole. Read-only; in the background, never in the engine. FEED_AUDIT = "off" stops it.
+    { const d = new Date(event?.scheduledTime || Date.now());
+      if (env.ARCHIVE && d.getUTCMinutes() >= 10) {
+        ctx.waitUntil(feedAuditStep({ bucket: env.ARCHIVE, env, now: d.getTime(),
+          relayFetch: env.PERP_RELAY ? (u, i) => env.PERP_RELAY.fetch(u, i) : null,
+          alert: (level, text) => alert(env, level, text) })
+          .then((r) => { if (r.did !== 'done' && r.did !== 'wait') console.log(JSON.stringify({ event: 'feed.audit', ...r, level: r.did === 'retry' ? 'warning' : 'info' })); })
+          .catch((e) => console.log(JSON.stringify({ event: 'feed.audit_failed', level: 'warning', error: String(e?.message || e).slice(0, 200) }))));
       } }
     if (!env.ARCHIVE && !env.RESEARCH) return;   // no bucket bound yet: nothing to do
     const engineRead = async (prefix, from, to) => {
