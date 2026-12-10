@@ -2,7 +2,7 @@
 // Moved out of worker.js unchanged (PR #118, no behaviour change).
 import { runCheck } from './check.js';
 import { floorToStep, floorToTick, ceilToTick } from './paradex-client.js';
-import { syncDisasterStop, describeStop } from './disaster.js';
+import { syncDisasterStop, describeStop, cancelKeepingStops } from './disaster.js';
 import { binanceSymbol } from './market-watch.js';
 import { describeBinance } from './binance-stream.js';
 import { describeSlotSearch, betterStep, BETTER_RUNS } from './slot-search.js';
@@ -183,8 +183,10 @@ async function runCommandNow(env, line, out) {
   if (cmd === '/killall') {
     const r = await killAll(env);
     await out.text((r.openOrdersLeft === 0
-      ? 'Kill switch: HALTED, all orders cancelled and verified. Positions untouched; /flatten to close them.'
-      : `Kill switch: HALTED, but ${r.openOrdersLeft} order(s) still open after 3 checks. Act manually now.`) + `\n${r.protection}`);
+      ? `Kill switch: HALTED, ${r.cancelled} order(s) cancelled and verified; ${r.stopsKept} stop loss(es) kept on purpose. Positions untouched; /flatten to close them.`
+      : `Kill switch: HALTED, but ${r.openOrdersLeft} order(s) still open after 3 checks. Act manually now.`)
+      + (r.fallback ? '\nSingle cancels failed: Paradex cancel-all was used (it removes stops too), so the disaster stop was put back.' : '')
+      + `\n${r.protection}`);
   }
   if (cmd === '/flatten') {
     const r = await flatten(env);
@@ -329,18 +331,10 @@ export const setCommands = (env) => fetch(`https://api.telegram.org/bot${env.TEL
 export async function killAll(env) {
   const halt = await controlCall(env, '/halt');                 // 1. persistent halt first
   const px = paradex(env, { kill: true });
-  await px.cancelAll();                                           // 2. cancel everything
-  let open = [];
-  for (let i = 0; i < 3; i++) {                                   // 3. verify, up to 3 reads
-    await new Promise((r) => setTimeout(r, 1000));
-    open = list(await px.openOrders());
-    if (open.length === 0) break;
-  }
-  // Cancelling everything also removed the disaster stops: put them back on any open position.
-  let protection;
-  try { protection = open.length === 0 ? describeStop(await syncDisasterStop(px, env.MARKET, { bps: stopBps(env) })) : 'not re-placed: orders still open'; }
-  catch (e) { protection = `DISASTER STOP FAILED: ${String(e.message || e).slice(0, 200)}`; }
-  return { halted: Boolean(halt.halted), openOrdersLeft: open.length, protection };
+  // 2. cancel every order EXCEPT the stop losses (PR #202: Paradex's cancel-all now removes stops too),
+  // 3. verify (up to 3 reads), 4. check the disaster stop is there, re-place it if not.
+  const r = await cancelKeepingStops(px, { stopMarket: env.MARKET, bps: stopBps(env) });
+  return { halted: Boolean(halt.halted), openOrdersLeft: r.left, stopsKept: r.kept, cancelled: r.cancelled, fallback: r.fallback, protection: r.protection };
 }
 
 // Closes each open position with a reduce-only IOC LIMIT order capped FLATTEN_CAP_BPS (default

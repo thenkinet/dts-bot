@@ -60,3 +60,52 @@ export async function syncDisasterStop(px, market, { bps = DEFAULT_STOP_BPS, now
 export const describeStop = (s) => (s.action === 'none' ? 'Disaster stop: none needed (no position).'
   : s.action === 'cancelled' ? `Disaster stop: ${s.cancelled} cancelled (no position).`
   : `Disaster stop ${s.action}: ${s.side} ${s.size} if the mark price ${s.side === 'SELL' ? 'falls to' : 'rises to'} ${s.trigger}.`);
+
+// PR #202: cancelling while KEEPING the stop losses.
+// Paradex changed "cancel all orders in one market" on 9 Dec 2026 (changelog v1.175.2): it now also cancels
+// untriggered stop and TP/SL orders and orders still in the speed bump. Calling it on a kill would wipe the
+// disaster stop and leave any open position with no protection if the connection then dropped. Rule (Thierry,
+// 10 Dec): cancel first, then close; a position is never left without a stop. So the kill switch cancels
+// orders ONE BY ONE and keeps every protective order: a reduce-only order with a trigger (stop or take-profit).
+// Exchange cancel-all is only the last resort, when single cancels fail, and the disaster stop goes back at once.
+export const TRIGGER_TYPES = ['STOP_MARKET', 'STOP_LIMIT', 'STOP_LOSS_MARKET', 'STOP_LOSS_LIMIT', 'TAKE_PROFIT_MARKET', 'TAKE_PROFIT_LIMIT'];
+const DONE = ['CLOSED', 'CANCELED', 'CANCELLED'];
+// A protective order can only shrink a position: a trigger type AND the REDUCE_ONLY flag. A trigger order
+// WITHOUT reduce-only could open or grow a position, so a kill cancels it like any other order.
+export const isProtective = (o) => TRIGGER_TYPES.includes(o?.type) && (o.flags || []).includes('REDUCE_ONLY');
+const isLive = (o) => o && !DONE.includes(o.status);
+
+// px: a Paradex client. market: one market, or none = every market (the kill switch's scope).
+// Returns { cancelled, failed, left, kept, fallback, protection }; protection is the disaster stop's state
+// (describeStop text) after the cancels, re-checked or re-placed for env.MARKET (stopMarket).
+export async function cancelKeepingStops(px, { market, stopMarket, bps = DEFAULT_STOP_BPS, tries = 3,
+  wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const out = { cancelled: 0, failed: 0, left: 0, kept: 0, fallback: false, protection: null };
+  const read = async () => rows(await px.openOrders(market)).filter(isLive);
+  let open = await read();
+  for (let i = 0; i < tries; i++) {
+    const todo = open.filter((o) => !isProtective(o));
+    if (!todo.length) break;
+    // In parallel: the kill must be quick (Pro limit 800/s; at most 150 open orders per market).
+    const res = await Promise.allSettled(todo.map((o) => px.cancelOrder(o.id)));
+    for (const r of res) r.status === 'fulfilled' ? out.cancelled++ : out.failed++;
+    await wait(1000);
+    open = await read();
+  }
+  out.left = open.filter((o) => !isProtective(o)).length;
+  out.kept = open.filter(isProtective).length;
+  if (out.left > 0) {
+    // Single cancels did not work: the kill must still kill. Exchange cancel-all (it also removes the stops),
+    // then the disaster stop goes straight back below.
+    out.fallback = true;
+    try { await px.cancelAll(market); } catch { /* reported through `left` */ }
+    await wait(1000);
+    open = await read();
+    out.left = open.filter((o) => !isProtective(o)).length;
+    out.kept = open.filter(isProtective).length;
+  }
+  // Always: the position must carry its disaster stop (kept -> nothing sent; missing -> placed now).
+  try { out.protection = describeStop(await syncDisasterStop(px, stopMarket || market, { bps })); }
+  catch (e) { out.protection = `DISASTER STOP FAILED: ${String(e?.message || e).slice(0, 200)}`; }
+  return out;
+}
