@@ -23,7 +23,7 @@ import { FlowAlarm } from './flow.js';
 import { MarkoutBook, HORIZONS_S, HEADLINE_S } from './markout.js';
 import { CancelCheck, cancelCheckLines } from './cancel-check.js';
 import { IOMEGA_LABEL } from './internal-omega.js';
-import { FEEDS } from './health.js';
+import { FEEDS, bookProblem } from './health.js';
 import { pickReference, nextBasis, marketSnapshot, replayGate, RecordedPrices } from './market-view.js';
 import { StrategyRunner } from './runner.js';
 import { STRATEGIES } from './slots.js';
@@ -137,7 +137,8 @@ export class ReplayMarket {
   gate(t) {
     const s = this.s;
     return replayGate({ t, paradexAt: s.pxAt, reference: this.reference(t),
-      extra: [this.rpi && s.pxAt != null && t - s.pxAt <= FEEDS.paradex.staleMs && !this.bookOf(s.px) ? 'no Retail book (RPI orders rest there)' : null] });
+      extra: [this.rpi && s.pxAt != null && t - s.pxAt <= FEEDS.paradex.staleMs && !this.bookOf(s.px) ? 'no Retail book (RPI orders rest there)' : null,
+        s.px ? bookProblem(s.px.bid, s.px.ask) : null] });   // PR #205: the same wrong-book check as live
   }
   // For the RPI maker the "book we post into" is the Retail one: clamp and spread come from it.
   snapshot(t) {

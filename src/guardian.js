@@ -40,6 +40,19 @@ export async function guardianCancel({ px, market, halt, bps = DEFAULT_STOP_BPS,
   return out;
 }
 
+// PR #205 (monte review: "start Stopped after a restart and cancel what an earlier run left"). After a restart the
+// engine has forgotten the orders it had on Paradex, so the CRO runs the same guardian steps as for a silence:
+// pause first, cancel our resting LIMIT orders one by one, keep every stop loss, check the disaster stop. Only when
+// the bot was running (a paused bot has no live quotes). A deploy is a restart too: after a merge, a running bot
+// waits for Thierry's /resume (app, 2 taps + Face ID).
+export function restartText(r, gapMs) {
+  const s = Math.round(Math.max(0, gapMs) / 1000);
+  return `RESTART GUARD: the engine restarted (a deploy or a Cloudflare restart; ${s} s since its last report), so it no longer knows its orders. `
+    + `Pause flag: ${r.halted ? 'SET' : `NOT CONFIRMED${r.haltError ? ` (${r.haltError})` : ''}`}. `
+    + `Left-over limit orders cancelled: ${r.cancelled}${r.failed ? `, ${r.failed} failed` : ''}; still open: ${r.left ?? '?'}${r.left ? ' -> /killall or act manually' : ''}. `
+    + `Stop losses untouched; disaster stop: ${r.protection}. The bot stays paused until /resume.`;
+}
+
 export function guardianText(r, silentMs) {
   const s = Math.round(silentMs / 1000);
   return `GUARDIAN: the engine has been silent ${s} s, so its quotes were taken off Paradex. `

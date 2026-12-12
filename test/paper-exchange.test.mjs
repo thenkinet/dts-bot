@@ -101,6 +101,15 @@ t('PR #165 replay: recorded rows and book changes carry the size at the best pri
   assert.equal(b.bidSz, 0.7); assert.equal(b.askSz, 0.9);
 });
 
+t('PR #205 replay: a crossed recorded API book closes the replay gate with the live text', () => {
+  const mkt = new ReplayMarket({ now: () => 1000 });
+  mkt.onParadex({ at: 1000, kind: 'paradex', bid: 99.9, ask: 100.1 });
+  const ok = mkt.gate(1000);
+  assert.ok(!ok.reasons.some((r) => /API book/.test(r)));
+  mkt.onParadex({ at: 1100, kind: 'paradex', bid: 100.2, ask: 100.1 });
+  assert.ok(mkt.gate(1100).reasons.some((r) => /Paradex API book crossed/.test(r)));
+});
+
 t('PR #204 fill kinds: trade-backed, book move only, book move while our cancel is on its way; markouts split by kind', () => {
   const oms = new PaperOms();
   const a = oms.place({ side: 'BUY', price: 100, size: 1 }, 0);
