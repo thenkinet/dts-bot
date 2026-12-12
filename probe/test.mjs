@@ -225,5 +225,52 @@ forgetPick();
   const resp = await sb.fetch(new Request('http://container/reroll', { method: 'POST' }));
   assert.equal((await resp.json()).reason, 'not running');
 }
+// PR #203: the race test. Auto start once on the engine's relay connection (not on other calls), one at a time,
+// capped; the alarm saves the result to R2 once the container says it is done; /race shows it.
+{
+  const { SmallBox, RACE_AUTO_TRIES, RACE_MAX_DAY } = await import('./src/small-box.js');
+  const mem = new Map(); const r2 = new Map(); const asked = [];
+  let raceState = { status: 'none' };
+  const container = { running: true, images: { base: 'x' }, start() {},
+    getTcpPort: () => ({ fetch: async (u) => {
+      const s = String(u); asked.push(s);
+      if (s.endsWith('/ready')) return new Response('ok');
+      if (s.includes('/race/start')) { raceState = { status: 'running', kinds: {} }; return Response.json(raceState); }
+      if (s.includes('/race?text=1')) return new Response(`race ${raceState.status}`);
+      if (s.endsWith('/race')) return Response.json(raceState);
+      if (s.endsWith('/clients')) return Response.json({ clients: 1 });
+      return { webSocket: { fake: 1 }, status: 101 };
+    } }), async destroy() {} };
+  const waits = [];
+  const ctx = { container, waitUntil: (p) => waits.push(p), storage: { get: async (k) => mem.get(k), put: async (k, v) => mem.set(k, v), setAlarm: async () => {} } };
+  const env = { ARCHIVE: { put: async (k, v) => r2.set(k, v), get: async (k) => (r2.has(k) ? { text: async () => r2.get(k) } : null) } };
+  const sb = new SmallBox(ctx, env);
+  await sb.fetch(new Request('https://dts-probe/where?quick=1')); await Promise.all(waits);
+  assert.equal(asked.filter((u) => u.includes('/race/start')).length, 0, 'a look-up never starts the test');
+  await sb.fetch(new Request('https://dts-probe/perp?slot=small-0', { headers: { Upgrade: 'websocket' } })); await Promise.all(waits);
+  assert.ok(asked.includes('http://container/race/start?min=60'), 'the engine relay connection starts it');
+  await sb.fetch(new Request('https://dts-probe/perp?slot=small-0', { headers: { Upgrade: 'websocket' } })); await Promise.all(waits);
+  assert.equal(asked.filter((u) => u.includes('/race/start')).length, 1, 'only one at a time');
+  await sb.alarm(); assert.equal(r2.size, 0, 'still running: nothing saved');
+  raceState = { status: 'done', kinds: {} };
+  await sb.alarm();
+  assert.equal(r2.get('lookups/perprace/latest.txt'), 'race done');
+  assert.ok([...r2.keys()].some((k) => /^lookups\/perprace\/\d{8}_\d{4}\.json$/.test(k)));
+  await sb.fetch(new Request('https://dts-probe/perp?slot=small-0', { headers: { Upgrade: 'websocket' } })); await Promise.all(waits);
+  assert.equal(asked.filter((u) => u.includes('/race/start')).length, 1, 'saved once: no new auto start');
+  assert.match(await (await sb.fetch(new Request('https://dts-probe/race'))).text(), /race done/);
+  // /race?start=1 runs another, at most RACE_MAX_DAY a day.
+  assert.match(await (await sb.fetch(new Request('https://dts-probe/race?start=1'))).text(), /Race test started/);
+  raceState = { status: 'done', kinds: {} }; await sb.alarm();
+  assert.match(await (await sb.fetch(new Request('https://dts-probe/race?start=1'))).text(), /Race test started/);
+  raceState = { status: 'done', kinds: {} }; await sb.alarm();
+  assert.match(await (await sb.fetch(new Request('https://dts-probe/race?start=1'))).text(), /Not started: 3 race tests in 24 h/);
+  assert.equal(RACE_AUTO_TRIES, 2); assert.equal(RACE_MAX_DAY, 3);
+  // The Worker route goes to small-0 only.
+  const seen = [];
+  const rEnv = { SMALL: { getByName: (n) => ({ fetch: async (req) => { seen.push([n, req.url]); return new Response('ok'); } }) } };
+  await worker.fetch(new Request('https://dts-probe/race?start=1'), rEnv);
+  assert.deepEqual(seen, [['small-0', 'http://container/race?start=1']]);
+}
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');

@@ -216,6 +216,11 @@ export default {
       if (!env.SMALL || !SMALL_SLOTS.includes(slot)) return new Response('small slots only', { status: 400 });
       return box(env, slot).fetch(new Request('http://container/hop'));
     }
+    // PR #203: the Binance perp race test on the small relay (see SmallBox.startRace). /race = result; /race?start=1 = new run.
+    if (url.pathname === '/race') {
+      if (!env.SMALL) return new Response('no small relay', { status: 400 });
+      return box(env, 'small-0').fetch(new Request(`http://container/race${url.search}`));
+    }
     if (url.pathname === '/slots') {
       const r = await slots(env);
       if (url.searchParams.get('json')) return Response.json(r);
