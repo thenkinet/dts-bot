@@ -14,7 +14,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { CroDesk, TICKET_MS } from './cro.js';
 import { slot, controlCall, blackbox, paradex, engineName, timed, refreshLeader, engineId } from './common.js';
-import { guardianCancel, guardianText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
+import { guardianCancel, guardianText, restartText, GUARD_SILENT_MS, GUARD_CHECK_MS } from './guardian.js';
 import { alert } from './telegram.js';
 import { cfStatus } from './cf-health.js';
 import { captureSilentEngine } from './cpu-capture.js';
@@ -62,8 +62,19 @@ export const backText = (since, t) => `CRO: the engine reports again (silent ale
 export class Cro extends DurableObject {
   // RPC from the engine. reports: [{ scope, equity, limits | plan, base, capUsd, session, label }].
   // Returns { tickets, changes }: one ticket per scope, and the level changes of this report.
-  async report(reports, t = Date.now()) {
+  // meta (PR #205): { boot } = when the reporting engine started; a new value = the engine restarted (restartGuard).
+  async report(reports, t = Date.now(), meta = null) {
     const st = this.ctx.storage;
+    if (meta?.boot) {
+      const prev = await st.get('engineBoot');
+      if (prev !== meta.boot) {
+        await st.put('engineBoot', meta.boot);
+        if (prev) {   // the very first boot this CRO sees is only remembered
+          const job = this.restartGuard(t - ((await st.get('lastReportAt')) || t)).catch((e) => console.log(JSON.stringify({ event: 'cro.restart_guard_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })));
+          if (this.ctx.waitUntil) this.ctx.waitUntil(job);   // in the background: the engine gets its tickets at once
+        }
+      }
+    }
     const desk = new CroDesk((await st.get('books')) || {}, (await st.get('holds')) || {});
     const out = desk.report(reports, t);
     const events = (await st.get('events')) || [];
@@ -134,6 +145,23 @@ export class Cro extends DurableObject {
       bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
     if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
     await this.say({ level: 'critical', text: guardianText(r, silentMs) });
+    return r;
+  }
+
+  // PR #205: the engine restarted (see guardian.js restartText). The same steps as the guardian, only when the bot is
+  // running and has a Paradex account. After a freeze the guardian has usually paused it already: then nothing to do.
+  async restartGuard(gapMs) {
+    const env = this.env;
+    const flag = await controlCall(env, '').catch(() => null);
+    const bb = blackbox(env);
+    if (flag?.halted || !env.PARADEX_ACCOUNT) {
+      if (bb) await bb.incidents([[Date.now(), 'info', 'restart_guard_idle', 'cro', { gapMs, why: flag?.halted ? 'bot paused' : 'no Paradex account' }]]).catch(() => {});
+      return { skipped: true };
+    }
+    const r = await guardianCancel({ px: (this.px || paradex)(env, { kill: true }), market: env.MARKET, halt: () => controlCall(env, '/halt?by=restart'),
+      bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
+    if (bb) await bb.incidents([[Date.now(), 'critical', 'restart_guard', 'cro', { gapMs, ...r }]]).catch(() => {});
+    await this.say({ level: 'critical', text: restartText(r, gapMs) });
     return r;
   }
 

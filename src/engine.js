@@ -358,7 +358,7 @@ export class Engine extends DurableObject {
     const reports = this.croReports(t);
     if (!reports.length) { this._croNext = t + 5_000; return; }
     this._croBusy = true;
-    timed(stub.report(reports, Date.now()), 10_000, 'CRO').then((r) => {
+    timed(stub.report(reports, Date.now(), { boot: this.bornAt }), 10_000, 'CRO').then((r) => {   // PR #205: + when this engine started
       this._cro.set(r?.tickets, Date.now());
       for (const c of r?.changes || []) console.log(JSON.stringify({ event: 'cro.level', ...c }));
       // A book or slot with no price yet had no ticket: asked again in 5 s, not 30.

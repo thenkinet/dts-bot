@@ -26,6 +26,19 @@ export const FEEDS = {
 };
 // PR #167: the gate's reason when no reference price at all is fresh (also used by /replay, market-view.js).
 export const NO_REFERENCE = 'no fresh reference price (Binance perp, Hyperliquid and Binance spot all stale)';
+// PR #205 (monte review, "one feed-health gate"): a Paradex API book that looks wrong closes the gate like a stale feed,
+// so every resting quote is pulled (maker.js pullAll) and quoting comes back on the first check after it looks right.
+//   - one side empty (no bid or no ask) while the connection is alive;
+//   - crossed or locked: best bid at or above best ask. Paradex should never publish that; it means a bad message.
+// Sequence gaps are not checked: every Paradex book message we take is a full snapshot (snapshot@15@50ms), so a lost
+// message is repaired by the next one 50 ms later. Live (recorder.js) and /replay (market-view.js) use the same texts.
+export function bookProblem(bid, ask, label = 'Paradex API book') {
+  const b = Number(bid), a = Number(ask);
+  if (!(b > 0) || !(a > 0)) return `${label} one-sided (${b > 0 ? 'no asks' : a > 0 ? 'no bids' : 'empty'})`;
+  if (b >= a) return `${label} crossed (best bid ${b} >= best ask ${a})`;
+  return null;
+}
+
 export const ALERT_AFTER_MS = 10_000;        // stale this long before Telegram is told (short blips stay quiet)
 export const RECOVER_AFTER_MS = 30_000;      // fresh this long before "back" is sent
 export const COOLDOWN_MS = 10 * 60_000;      // within 10 min of a "back" for the same feed...

@@ -357,4 +357,40 @@ await t('PR #183: once per silence (after 60 s) the CRO takes one CPU profile of
   } finally { Date.now = real; }
 });
 
+await t('PR #205: restart guard: a new engine boot pauses a running bot and cancels left-over quotes, once; stops untouched', async () => {
+  const mk = (halted) => {
+    const m = new Map(); let alarm = null; const flags = []; const jobs = [];
+    const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+    const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { flags.push(String(u)); return Response.json({ halted: halted || /halt/.test(String(u)) ? { by: 'x' } : null }); } }) };
+    const cro = new Cro({ storage, waitUntil: (p) => jobs.push(p) }, { CONTROL, PARADEX_ACCOUNT: '0xabc', MARKET: 'BTC-USD-PERP' });
+    const said = []; cro.say = async (x) => { said.push(x); };
+    const cancelled = [];
+    cro.px = () => ({ openOrders: async () => ({ results: cancelled.length ? [{ id: 's1', market: 'BTC-USD-PERP', type: 'STOP_MARKET', status: 'UNTRIGGERED' }] : [{ id: 'q1', market: 'BTC-USD-PERP', type: 'LIMIT', status: 'OPEN' }, { id: 's1', market: 'BTC-USD-PERP', type: 'STOP_MARKET', status: 'UNTRIGGERED' }] }),
+      cancelOrder: async (id) => { cancelled.push(id); },
+      market: async () => ({ price_tick_size: '0.1', order_size_increment: '0.0001' }), positions: async () => ({ results: [] }) });
+    return { cro, said, cancelled, flags, jobs };
+  };
+  const rep = [{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }];
+  const a = mk(false);
+  await a.cro.report(rep, T0, { boot: 111 });
+  await a.cro.report(rep, T0 + 30_000, { boot: 111 });
+  await Promise.all(a.jobs);
+  assert.equal(a.cancelled.length, 0, 'the first boot the CRO sees, and the same boot again: nothing');
+  await a.cro.report(rep, T0 + 45_000, { boot: 222 });   // the engine restarted
+  await Promise.all(a.jobs);
+  assert.deepEqual(a.cancelled, ['q1'], 'the left-over quote is cancelled, the stop loss is not');
+  assert.ok(a.flags.some((u) => /halt\?by=restart/.test(u)), 'the pause flag is set first');
+  const msg = a.said.find((x) => /RESTART GUARD/.test(x.text));
+  assert.equal(msg.level, 'critical'); assert.match(msg.text, /15 s since its last report[\s\S]*cancelled: 1[\s\S]*Stop losses untouched/);
+  await a.cro.report(rep, T0 + 75_000, { boot: 222 });
+  await Promise.all(a.jobs);
+  assert.equal(a.cancelled.length, 1, 'once per restart');
+  const b = mk(true);
+  await b.cro.report(rep, T0, { boot: 1 }); await b.cro.report(rep, T0 + 30_000, { boot: 2 }); await Promise.all(b.jobs);
+  assert.equal(b.cancelled.length, 0, 'a paused bot: nothing touched');
+  const c = mk(false);
+  await c.cro.report(rep, T0); await c.cro.report(rep, T0 + 30_000); await Promise.all(c.jobs);
+  assert.equal(c.cancelled.length, 0, 'an engine that sends no boot (before PR #205): nothing');
+});
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

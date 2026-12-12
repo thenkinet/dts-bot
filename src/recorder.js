@@ -16,7 +16,7 @@ import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { hyperliquidSocket } from './hyperliquid-ws.js';
 import { binanceContext, relayRest } from './binance-rest.js';
 import { leadLag, followThrough } from './leadlag.js';
-import { FeedHealth } from './health.js';
+import { FeedHealth, bookProblem } from './health.js';
 import { ParadexState, inReleaseWindow } from './paradex-state.js';
 import { dashboardEntries, bookPrefixes } from './dashboard.js';
 import { TRADE_COLS, tradeLine } from './trades.js';
@@ -178,7 +178,7 @@ export class Observer {
     this.health = new FeedHealth({
       keys: ['paradex', ...(hasPerp ? ['perp'] : []), ...(cfg.hyperliquid ? ['hl'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed; PR #167: + Hyperliquid
       lastAt: (k) => this.lastAt(k, paradexSock, retailSock), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
-      blockers: (t) => [this.paradexState?.blocking(t)],
+      blockers: (t) => [this.paradexState?.blocking(t), this.bookBlocker(t)],   // PR #205: + a wrong-looking API book
       quiet: (t) => Boolean(this.paradexState?.inRelease(t)),
       inWindow: inReleaseWindow,
     });
@@ -194,6 +194,15 @@ export class Observer {
       .then((c) => { if (c) this.feed.onBinanceContext(c); })
       .catch(() => { /* the next read tries again; the archive simply has a gap */ })
       .finally(() => { this.ctxBusy = false; });
+  }
+
+  // PR #205: the API book's own check (health.js bookProblem), only once Paradex has sent a book: before that the
+  // stale rule already holds the gate shut, with its own clearer reason.
+  bookBlocker() {
+    const lob = this.feed?.lob;
+    if (!lob || lob.receivedAt == null) return null;
+    const b = lob.best();
+    return bookProblem(b.bid, b.ask);
   }
 
   // May the engine quote right now? (health.js) Step 2 asks this before every quote and pulls its quotes

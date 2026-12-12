@@ -10,7 +10,7 @@ import { fakeFetch, FakeWs } from './fake-ws.mjs';
 import { Socket } from '../src/socket.js';
 import { Observer, h1Config } from '../src/recorder.js';
 import { describeFeed } from '../src/reports/feed.js';
-import { FeedHealth, FEEDS, ALERT_AFTER_MS, RECOVER_AFTER_MS, REALERT_AFTER_MS, START_GRACE_MS } from '../src/health.js';
+import { FeedHealth, FEEDS, bookProblem, ALERT_AFTER_MS, RECOVER_AFTER_MS, REALERT_AFTER_MS, START_GRACE_MS } from '../src/health.js';
 
 let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
@@ -305,6 +305,22 @@ await t('Relay down for good: after an hour without the perp, spot is used as it
   assert.equal(f.reference(later).src, 'spot-raw');
   f.binance.at = later - 5_000;
   assert.equal(f.reference(later), null, 'neither fresh: no reference, so no quoting');
+});
+
+await t('PR #205: a wrong-looking Paradex API book closes the quote gate (crossed, locked, one-sided); a normal book does not', async () => {
+  assert.equal(bookProblem(99.9, 100.1), null);
+  assert.match(bookProblem(100.1, 100), /crossed \(best bid 100.1 >= best ask 100\)/);
+  assert.match(bookProblem(100, 100), /crossed/, 'locked counts too');
+  assert.match(bookProblem(100, null), /one-sided \(no asks\)/);
+  assert.match(bookProblem(null, 100), /one-sided \(no bids\)/);
+  let bad = null;
+  const h = new FeedHealth({ keys: ['paradex'], lastAt: () => 0, reference: () => ({ src: 'perp', price: 100 }), blockers: () => [bad], startedAt: 0 });
+  assert.equal(h.gate(100).ok, true);
+  bad = bookProblem(101, 100);
+  const g = h.gate(100);
+  assert.equal(g.ok, false); assert.match(g.reasons.join(), /Paradex API book crossed/);
+  bad = bookProblem(99, 100);
+  assert.equal(h.gate(200).ok, true, 'quoting comes back on the first check after the book looks right');
 });
 
 if (fails) { console.log(`\n${fails} robustness test(s) FAILED`); process.exit(1); }
