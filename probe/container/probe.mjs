@@ -3,6 +3,7 @@
 // account, never trades. Answers GET /probe on port 8080 with JSON.
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
+import { createRace, describeRace, RACE_MINUTES, RACE_MAX_MINUTES } from './race.mjs';
 
 const IP_ECHO = {
   ipify: 'https://api.ipify.org?format=json',
@@ -101,7 +102,9 @@ const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
 const VCPU = Number(process.env.RELAY_VCPU) > 0 ? Number(process.env.RELAY_VCPU) : 0.25;   // PR #161
 const HEALTH_MS = Number(process.env.RELAY_HEALTH_MS || 30_000);
 const MAX_BUFFER = 4096;
-const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, since: Date.now() };
+const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, upLost: 0, upReopened: 0, since: Date.now() };
+const UP_RETRY_MS = Number(process.env.RELAY_UP_RETRY_MS || 250);       // PR #203: first reopen of a lost Binance connection
+const UP_GIVE_UP_MS = Number(process.env.RELAY_UP_GIVE_UP_MS || 20_000); // ...and how long to keep trying before closing the engine's feed
 // PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
 // one core (a "lite" container gets 1/16 of a core, about 6%); loopLagMs = the worst delay of a 100 ms
 // timer (a busy or throttled CPU shows here); ratePerS = Binance messages read a second; ageMs = our
@@ -122,6 +125,7 @@ const measureRtt = async () => { if (relay.clients > 0) { const c = await clock(
 setInterval(measureRtt, RTT_EVERY_MS).unref();
 const ageOf = (text) => { const m = /"E":(\d+)/.exec(text); if (m) relay.health.ageMs = Date.now() - Number(m[1]); };
 const wss = new WebSocketServer({ noServer: true });
+let race = null;   // PR #203: the race test, if one ran since this container started
 wss.on('connection', (client, req) => {
   const q = new URL(req.url, 'http://x').searchParams;
   const sym = (q.get('symbol') || 'btcusdt').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -140,7 +144,7 @@ wss.on('connection', (client, req) => {
   // PR #161: every 30 s a short health note to the engine (its black box watches the relay). VCPU = this
   // container's CPU share (set by the small relay; the big "basic" slots have 1/4), so busy = cpuPct / share.
   const healthTimer = setInterval(() => {
-    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients, where: whereKnown, binanceRttMs: relay.binance.rttMs }));
+    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients, where: whereKnown, binanceRttMs: relay.binance.rttMs, upLost: relay.upLost, upReopened: relay.upReopened }));
   }, HEALTH_MS);
   let latest = null, lastSent = 0, timer = null;
   const room = () => {
@@ -169,20 +173,39 @@ wss.on('connection', (client, req) => {
     }
     client.send(text); relay.sent++;
   };
-  const ups = Object.entries(PERP_HOSTS).map(([stream, host]) => {
+  // PR #203 (reliability): when one Binance connection closes (Binance ends every connection after 24 h, or a
+  // server drops it), the relay reopens THAT connection (after 0.25 s, then longer if it keeps failing) and the
+  // engine's feed stays open. Before, either close dropped the whole feed and the engine had to reconnect (1-2 s
+  // holes in the archive). Only if a stream stays down UP_GIVE_UP_MS is the engine's feed closed, as before.
+  const ups = {};
+  let gone = false;
+  const open = (stream, host, tries = 0, downSince = null) => {
     const up = new WebSocket(`${host}${sym}@${stream}`);
+    ups[stream] = up;
+    let lostOnce = false;
     up.onmessage = (ev) => {
+      // Back to normal only once data flows again (a server that accepts and closes at once does not count).
+      if (downSince != null) { relay.upReopened++; downSince = null; tries = 0; }
       const text = String(ev.data);
       if (++relay.messages % 50 === 0 && stream === 'bookTicker') ageOf(text);
       (stream === 'bookTicker' ? onBest : onTrade)(text);
     };
-    up.onclose = () => { try { client.close(1011, `binance ${stream} closed`); } catch { /* gone */ } };
-    up.onerror = () => { try { client.close(1011, `binance ${stream} error`); } catch { /* gone */ } };
-    return up;
-  });
+    const lost = (why) => {
+      if (lostOnce || gone) return;
+      lostOnce = true; relay.upLost++;
+      try { up.close(); } catch { /* closed */ }
+      const since = downSince ?? Date.now();
+      if (Date.now() - since >= UP_GIVE_UP_MS) { try { client.close(1011, `binance ${stream} ${why}`); } catch { /* gone */ } return; }
+      setTimeout(() => { if (!gone) open(stream, host, tries + 1, since); }, Math.min(UP_RETRY_MS * 2 ** tries, 4000));
+    };
+    up.onclose = () => lost('closed');
+    up.onerror = () => lost('error');
+  };
+  for (const [stream, host] of Object.entries(PERP_HOSTS)) open(stream, host);
   client.on('close', () => {
+    gone = true;
     relay.clients--; if (timer) clearTimeout(timer); clearInterval(healthTimer);
-    for (const up of ups) { try { up.close(); } catch { /* closed */ } }
+    for (const up of Object.values(ups)) { try { up.close(); } catch { /* closed */ } }
   });
 });
 
@@ -235,6 +258,18 @@ http.createServer(async (req, res) => {
     // For /slots: where this container runs and how far Binance is.
     const [loc, clk] = await Promise.all([where(), clock()]);
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ where: loc, clock: clk, relay, rest: restStats }));
+  } else if (req.url.startsWith('/race')) {
+    // PR #203: the 4-connection race test (race.mjs). /race/start?min=60 starts one (one at a time); /race = its result so far.
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/race/start') {
+      if (race?.running) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'a race is running', result: race.result() })); return; }
+      const minutes = Math.min(Math.max(Number(u.searchParams.get('min')) || RACE_MINUTES, 1), RACE_MAX_MINUTES);
+      race = createRace({ fstream: FSTREAM, minutes, vcpu: VCPU, cpuPct: () => relay.health.cpuPct,
+        busy: () => (relay.health.cpuPct == null ? null : Math.round(relay.health.cpuPct / VCPU)), where: () => whereKnown });
+      where();
+    }
+    if (u.searchParams.get('text')) { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(race ? describeRace(race.result()) : 'No race test has run in this container yet.'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(race ? race.result() : { status: 'none' }));
   } else if (req.url.startsWith('/clients')) {
     // PR #181: how many relay sockets are open, for the small box's idle check (it no longer sees the sockets itself).
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ clients: relay.clients }));

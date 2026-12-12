@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 const fake = new WebSocketServer({ port: 9101 });
 const paths = [];
+let refuse = false;   // PR #203: a Binance that accepts and closes at once
 fake.on('connection', (ws, req) => {
   paths.push(req.url);
+  if (refuse) { ws.close(); return; }
   const e = req.url.includes('bookTicker') ? 'bookTicker' : 'aggTrade';
   // A burst like Binance's: 50 best bid/ask updates at once, or 5 trades.
   setTimeout(() => { for (let u = 0; u < (e === 'bookTicker' ? 50 : 5); u++) ws.send(JSON.stringify({ e, u, s: 'BTCUSDT', E: Date.now(), b: '1', a: '2', p: '1.5' })); }, 50);
@@ -14,7 +16,7 @@ fake.on('connection', (ws, req) => {
 // PR #70: a fake Binance REST on port 9102 that records what reaches it.
 const restSeen = [];
 const fakeRest = http.createServer((req, res) => { restSeen.push({ url: req.url, key: req.headers['x-mbx-apikey'] || null }); res.writeHead(200, { 'content-type': 'application/json', 'x-mbx-used-weight-1m': '7' }); res.end(JSON.stringify({ symbol: 'BTCUSDT', openInterest: '81234.5', time: 1 })); }).listen(9102);
-const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101', BINANCE_REST: 'http://127.0.0.1:9102', REST_PER_S: '3', RELAY_HEALTH_MS: '200', RELAY_VCPU: '1' }, stdio: 'inherit' });
+const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101', BINANCE_REST: 'http://127.0.0.1:9102', REST_PER_S: '3', RELAY_HEALTH_MS: '200', RELAY_VCPU: '1', RELAY_UP_GIVE_UP_MS: '800', RELAY_UP_RETRY_MS: '100' }, stdio: 'inherit' });
 await new Promise((r) => setTimeout(r, 400));
 const got = [];
 const c = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
@@ -52,11 +54,22 @@ for (const m of gotP) if (Array.isArray(m)) { assert.equal(m.length, 2); assert.
 assert.ok(gotP.length <= flat.length);
 cp.close();
 await new Promise((r) => setTimeout(r, 100));
-// Binance closes: the client is closed too, so the engine reconnects.
+// PR #203: Binance closes one connection: the relay reopens it and the engine's feed stays open (no reconnect).
 let closed = null; c.onclose = (ev) => { closed = ev.code; };
+const before = paths.length, gotBefore = got.length;
 for (const ws of fake.clients) ws.close();
-await new Promise((r) => setTimeout(r, 300));
-assert.equal(closed, 1011);
+await new Promise((r) => setTimeout(r, 700));
+assert.equal(closed, null, 'the engine feed stays open while the relay reopens Binance');
+assert.equal(paths.length - before, 2, 'both Binance connections reopened');
+assert.ok(got.slice(gotBefore).some((m) => m.e === 'aggTrade'), 'data flows again on the same engine socket');
+const st2 = await (await fetch('http://127.0.0.1:8080/where')).json();
+assert.equal(st2.relay.upLost, 2); assert.equal(st2.relay.upReopened, 2);
+// ...but if Binance keeps refusing for RELAY_UP_GIVE_UP_MS (0.8 s here), the engine's feed is closed as before.
+refuse = true;
+for (const ws of fake.clients) ws.close();
+await new Promise((r) => setTimeout(r, 2500));
+assert.equal(closed, 1011, 'gives up after the limit and closes the engine feed');
+refuse = false;
 const bad = new WebSocket('ws://127.0.0.1:8080/other');
 let badClosed = false; bad.onerror = () => { badClosed = true; }; bad.onclose = () => { badClosed = true; };
 await new Promise((r) => setTimeout(r, 300));
