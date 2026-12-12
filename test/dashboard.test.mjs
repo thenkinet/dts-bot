@@ -273,8 +273,8 @@ await t('orders view: every order alive in the window (saved, unsaved, still res
   assert.equal(r.fills.length, 1);
   assert.deepEqual(orderRow({ sentAt: 1, side: 'BUY', price: 2, size: 0.0004, remaining: 0.0001, role: 'ladder' }, 9, 1), [1, 9, 1, 2, 0.0004, 0.0003, 0, 1]);
   // PR #99: a MarkoutBook fill (edge 1 bp; the reference moved 0, -1, ... bp for us) -> fill quality = edge + move
-  assert.deepEqual(markRow({ at: 1, sg: -1, price: 100_000, size: 0.0002, edge: 1, mv: [0, -1, 2, 0.5, 1, -3], rpi: true }), [1, -1, 100_000, 0.0002, 1, 3, 1, 0, 1.5, 2, -2, 1]);
-  assert.deepEqual(markRow({ at: 1, sg: 1, price: 100, size: 1, edge: null, mv: [1, 1, 1, 1, 1, 1], rpi: false }).slice(4), [null, null, null, null, null, null, null, 0], 'no centre at the fill: no quality');
+  assert.deepEqual(markRow({ at: 1, sg: -1, price: 100_000, size: 0.0002, edge: 1, mv: [0, -1, 2, 0.5, 1, -3], rpi: true, kind: 0 }), [1, -1, 100_000, 0.0002, 1, 3, 1, 0, 1.5, 2, -2, 1, 0]);
+  assert.deepEqual(markRow({ at: 1, sg: 1, price: 100, size: 1, edge: null, mv: [1, 1, 1, 1, 1, 1], rpi: false }).slice(4), [null, null, null, null, null, null, null, 0, null], 'no centre at the fill: no quality');
 });
 
 await t('tuning: PnL split (spread + inventory - fees = total) across a restart, position vs limit, fill quality, activity per hour', async () => {
@@ -532,6 +532,10 @@ await t('PR #102: fill quality line skips the first noisy fills, scale ignores a
   assert.equal(line.t.length, marks.length - 9, 'first point once 10 fills are in');
   assert.equal(curve.last.n, 20); assert.equal(curve.last.bp[5], line.q[line.q.length - 1], 'table row "Last 20" = the line now');
   assert.equal(curve.all.bp[5], line.avg);
+  // PR #204: the fill-kind split; rows saved before PR #204 (12 columns) count in All but in neither split
+  const kinds = fillQuality([[1, 1, 100, 1, 1, 1, 2, 1, 1, -3, 1, 0, 1], [2, 1, 100, 1, 1, 1, 2, 1, 1, 4, 1, 0, 0], [3, 1, 100, 1, 1, 1, 2, 1, 1, -5, 1, 0, 2], [4, 1, 100, 1, 1, 1, 2, 1, 1, 9, 1, 0]]).curve;
+  assert.equal(kinds.all.n, 4); assert.equal(kinds.trade.n, 1); assert.equal(kinds.book.n, 2); assert.equal(kinds.bookCxl.n, 1);
+  assert.equal(kinds.book.bp[5], -4); assert.equal(kinds.trade.bp[5], 4);
   assert.ok(line.range[0] > -5 && line.range[1] < 10, `scale fits the recent values, not the -25 / +30 spike (${line.range})`);
 });
 

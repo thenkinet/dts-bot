@@ -6,6 +6,7 @@ import { PaperExchange } from '../src/paper-exchange.js';
 import { PaperOms } from '../src/paper-oms.js';
 import { rowsToEvents, ReplayMarket } from '../src/replay-quotes.js';
 import { BookMerge } from '../src/replay-depth.js';
+import { MarkoutBook, fillKind } from '../src/markout.js';
 import { applyProfile, PROFILE_DELAYS } from '../src/order-budget.js';
 
 let fails = 0;
@@ -98,6 +99,30 @@ t('PR #165 replay: recorded rows and book changes carry the size at the best pri
   const merge = new BookMerge(); merge.onRow(px);
   const b = merge.onBook({ at: 1010, book: 'api', bids: [[99.95, 0.7]], asks: [[100.05, 0.9]] });
   assert.equal(b.bidSz, 0.7); assert.equal(b.askSz, 0.9);
+});
+
+t('PR #204 fill kinds: trade-backed, book move only, book move while our cancel is on its way; markouts split by kind', () => {
+  const oms = new PaperOms();
+  const a = oms.place({ side: 'BUY', price: 100, size: 1 }, 0);
+  const b = oms.place({ side: 'BUY', price: 99, size: 1 }, 0);
+  const c = oms.place({ side: 'BUY', price: 98, size: 1 }, 0);
+  oms.onBook(20, 101, 102, 1, 1);                                          // all three seen on their own side
+  const [ft] = oms.onTrade({ at: 30, px: 99.5, sz: 1, side: 'SELL' });     // a taker sold through 100 only
+  assert.equal(ft.how, 'trade'); assert.equal(ft.cancelling, undefined); assert.equal(fillKind(ft), 0);
+  oms.cancel(c, 40);                                                       // lands at 51
+  const fb = oms.onBook(45, 97, 97.5, 5, 5);                               // the book crosses 99 and 98, no trade
+  assert.equal(fb.length, 2);
+  const byId = Object.fromEntries(fb.map((f) => [f.id, f]));
+  assert.equal(fillKind(byId[b]), 1, 'book move, no cancel sent');
+  assert.equal(byId[c].cancelling, true); assert.equal(fillKind(byId[c]), 2, 'book move while our cancel was on its way');
+  assert.equal(fillKind({ how: 'take' }), null, 'our own taker fills are in neither split');
+  const mk = new MarkoutBook({ horizons: [1] });
+  mk.onRef(0, 100);
+  mk.add(ft, 100.2, 100); mk.add(byId[b], 99.2, 100); mk.add(byId[c], 98.2, 100);
+  mk.onRef(2000, 99);                                                      // past every 1 s horizon: all measured
+  const r = mk.result();
+  assert.equal(r.trade.fills, 1); assert.equal(r.book.fills, 2); assert.equal(r.bookCxl.fills, 1); assert.equal(r.all.fills, 3);
+  assert.equal(r.trade.n[1], 1); assert.equal(r.book.n[1], 2); assert.equal(r.bookCxl.n[1], 1);
 });
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
