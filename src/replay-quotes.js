@@ -425,6 +425,11 @@ export function qualityTable(runs) {
     out.push(`${a.label}: 5 min after a fill the price had moved ${n(a.mk.all.mv[300])} bp for us on average (below 0 = against us: picked off); ${n(a.mk.all.good[HEADLINE_S], 0)}% of fills still in our favour after ${lab(HEADLINE_S)}.`);
   }
   if (b?.mk?.rpi.fills) out.push(`Pro + RPI, Pro orders: ${curve(b.mk.pro)}`, `Pro + RPI, RPI orders: ${curve(b.mk.rpi)}`);
+  // PR #204 (monte review): what made the fills. Book-move fills are the weakest evidence of a real fill.
+  if (a?.mk?.book) {
+    out.push(`${a.label}, trade-backed fills (${a.mk.trade.fills}): ${curve(a.mk.trade)}`,
+      `${a.label}, book move only (${a.mk.book.fills}, of which ${a.mk.bookCxl.fills} while our cancel was on its way): ${curve(a.mk.book)}`);
+  }
   out.push('fill = spread captured vs our centre at the fill · 1s..5m = fill price vs the fair price that long after (the markout) · spr$ = spread captured, inv$ = what holding the position won or lost (PnL = spr$ + inv$ - fees).');
   return out.join('\n');
 }

@@ -77,7 +77,8 @@ export const ORDER_HOW = { '-1': 'resting', 0: 'cancelled', 1: 'filled', 2: 'fas
 // PR #99: the markout curve (markout.js). m1 ... m300 = fill price vs the fair price that many seconds later (fair = our
 // centre at the fill moved with the Binance perp), edge = the spread captured at the fill, rpi 1 = an RPI order's fill.
 // Rows saved before PR #99 have only the first six (m1, m10 then measured on our centre price).
-export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10', 'edge', 'm5', 'm30', 'm60', 'm300', 'rpi'];
+export const MARK_COLS = ['t', 'side', 'price', 'size', 'm1', 'm10', 'edge', 'm5', 'm30', 'm60', 'm300', 'rpi', 'kind'];
+const MARK_COLS_OLD = 12;   // rows saved before PR #204 have no 'kind' (what made the fill): still counted, just not split
 export const LIVE_HORIZONS_S = [1, 5, 10, 30, 60, 300];
 export const CURVE_S = [0, 1, 5, 10, 30, 60, 300];   // the dashboard's markout curve (0 = the edge, at the fill)
 const CURVE_COL = { 0: 6, 1: 4, 5: 7, 10: 5, 30: 8, 60: 9, 300: 10 };
@@ -171,7 +172,7 @@ export const orderRow = (o, end, how) => [o.sentAt, end, o.side === 'BUY' ? 1 : 
 // PR #99: rec = a MarkoutBook fill (markout.js) once measured; horizons = the book's (LIVE_HORIZONS_S).
 export function markRow(rec, horizons = LIVE_HORIZONS_S) {
   const q = (h) => { const k = horizons.indexOf(h); return k < 0 || rec.mv[k] == null || rec.edge == null ? null : r2(rec.edge + rec.mv[k]); };
-  return [rec.at, rec.sg, rec.price, rec.size, q(1), q(10), r2(rec.edge), q(5), q(30), q(60), q(300), rec.rpi ? 1 : 0];
+  return [rec.at, rec.sg, rec.price, rec.size, q(1), q(10), r2(rec.edge), q(5), q(30), q(60), q(300), rec.rpi ? 1 : 0, rec.kind ?? null];
 }
 
 // The minute's summary row (MIN_COLS) and its fills, from its 100 ms rows and its quote rows.
@@ -623,7 +624,7 @@ export const MARK_LAG_MS = 6 * 60_000;
 export const QUALITY_AVG_N = 20;
 export const QUALITY_MIN_N = 10;   // PR #102: the line starts once 10 fills are in its average (the first few made spikes)
 export function fillQuality(marks) {
-  const rows = marks.filter((m) => m.length >= MARK_COLS.length);
+  const rows = marks.filter((m) => m.length >= MARK_COLS_OLD);
   const with60 = rows.filter((m) => m[9] != null);
   const minN = Math.min(QUALITY_MIN_N, with60.length);
   const line = { t: [], q: [], n: QUALITY_AVG_N, horizon: 60, avg: null, nAll: with60.length, range: null };
@@ -651,7 +652,9 @@ export function fillQuality(marks) {
   };
   const by = (keep) => group(rows.filter(keep));
   // PR #102: "last": the same fills as the line's last point, so the table and the line can be read side by side.
-  return { line, curve: { s: CURVE_S, all: by(() => true), last: group(with60.slice(-QUALITY_AVG_N)), BUY: by((m) => m[1] > 0), SELL: by((m) => m[1] < 0), pro: by((m) => !m[11]), rpi: by((m) => m[11] === 1) } };
+  return { line, curve: { s: CURVE_S, all: by(() => true), last: group(with60.slice(-QUALITY_AVG_N)), BUY: by((m) => m[1] > 0), SELL: by((m) => m[1] < 0), pro: by((m) => !m[11]), rpi: by((m) => m[11] === 1),
+    // PR #204: trade-backed fills vs fills only a book move explains (and those while our cancel was on its way)
+    trade: by((m) => m[12] === 0), book: by((m) => m[12] === 1 || m[12] === 2), bookCxl: by((m) => m[12] === 2) } };
 }
 
 // PR #81: what is at risk against the performance, over the same window.

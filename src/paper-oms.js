@@ -121,22 +121,24 @@ export class PaperOms {
   onBook(t, bid, ask, bidSz = null, askSz = null) {
     if (!(bid > 0) || !(ask > 0) || ask < bid) return [];
     this.sweep(t);
-    const out = this.exchange.matchBook(this.orders.values(), t, bid, ask, bidSz, askSz).map(({ o, q }) => {
+    const out = this.exchange.matchBook(this.orders.values(), t, bid, ask, bidSz, askSz).map(({ o, q, cancelling }) => {
       this.counts.crossFills = (this.counts.crossFills || 0) + 1;
-      return this.fill(o, q, t, 'book');
+      return this.fill(o, q, t, 'book', cancelling);
     });
     for (const f of out) { try { this.onFill?.(f); } catch { /* the strategy's reaction never breaks the book */ } }
     return out;
   }
 
-  fill(o, q, t, how) {
+  // how: 'trade' (a recorded trade went through our price), 'book' (the API book crossed our price, no trade needed),
+  // 'take' (our own taker order). cancelling (PR #204): a book fill while our cancel was on its way.
+  fill(o, q, t, how, cancelling = false) {
     o.remaining -= q;
     const fee = (q * o.price * (o.taker ? this.takerFeeBps : o.role === 'rpi' ? this.rpiFeeBps : this.makerFeeBps)) / 10_000;
     const sgn = o.side === 'BUY' ? 1 : -1;
     this.position = round8(this.position + sgn * q);
     this.cash -= sgn * q * o.price + fee;
     this.fees += fee;
-    const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee, how, ...(o.taker ? { liquidity: 'TAKER' } : {}) };
+    const f = { at: t, id: o.id, side: o.side, price: o.price, size: q, role: o.role, meta: o.meta, fee, how, ...(cancelling ? { cancelling: true } : {}), ...(o.taker ? { liquidity: 'TAKER' } : {}) };
     this.fills.push(f); if (this.fills.length > 200) this.fills.shift();
     this.rec('filled', o, f);
     this.counts.fills++; this.counts.volume += q * o.price;
