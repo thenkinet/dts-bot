@@ -86,7 +86,10 @@ export class PaperExchange {
       if (!(q > 1e-12)) continue;
       left[o.side] = Math.round((left[o.side] - q) * 1e8) / 1e8;   // whole satoshis: no 0.00009999 leftovers
       o.clear = false;   // this crossing is used up for this order
-      out.push({ o, q });
+      // PR #204 (monte review): flag a book-move fill that came while our cancel was already on its way. On the real
+      // exchange the maker moving onto our price is often refused instead (post-only), so these fills are the least
+      // trustworthy. Scored apart in the markouts; the fill rule itself is unchanged.
+      out.push({ o, q, cancelling: o.cancelAt != null });
     }
     return out;
   }
