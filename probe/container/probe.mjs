@@ -102,9 +102,12 @@ const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
 const VCPU = Number(process.env.RELAY_VCPU) > 0 ? Number(process.env.RELAY_VCPU) : 0.25;   // PR #161
 const HEALTH_MS = Number(process.env.RELAY_HEALTH_MS || 30_000);
 const MAX_BUFFER = 4096;
-const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, upLost: 0, upReopened: 0, since: Date.now() };
+const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, upLost: 0, upReopened: 0, unique: 0, dupes: 0, since: Date.now() };
 const UP_RETRY_MS = Number(process.env.RELAY_UP_RETRY_MS || 250);       // PR #203: first reopen of a lost Binance connection
 const UP_GIVE_UP_MS = Number(process.env.RELAY_UP_GIVE_UP_MS || 20_000); // ...and how long to keep trying before closing the engine's feed
+// PR #206: connections per Binance stream, raced (first copy wins). 1 = the old single connection (rollback).
+const UP_COPIES = Math.min(Math.max(Math.floor(Number(process.env.RELAY_COPIES) || 3), 1), 5);
+const UP_ID = { bookTicker: /"u":(\d+)/, aggTrade: /"a":(\d+)/ };
 // PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
 // one core (a "lite" container gets 1/16 of a core, about 6%); loopLagMs = the worst delay of a 100 ms
 // timer (a busy or throttled CPU shows here); ratePerS = Binance messages read a second; ageMs = our
@@ -144,7 +147,7 @@ wss.on('connection', (client, req) => {
   // PR #161: every 30 s a short health note to the engine (its black box watches the relay). VCPU = this
   // container's CPU share (set by the small relay; the big "basic" slots have 1/4), so busy = cpuPct / share.
   const healthTimer = setInterval(() => {
-    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients, where: whereKnown, binanceRttMs: relay.binance.rttMs, upLost: relay.upLost, upReopened: relay.upReopened }));
+    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients, where: whereKnown, binanceRttMs: relay.binance.rttMs, upLost: relay.upLost, upReopened: relay.upReopened, copies: UP_COPIES, dupes: relay.dupes }));
   }, HEALTH_MS);
   let latest = null, lastSent = 0, timer = null;
   const room = () => {
@@ -175,19 +178,33 @@ wss.on('connection', (client, req) => {
   };
   // PR #203 (reliability): when one Binance connection closes (Binance ends every connection after 24 h, or a
   // server drops it), the relay reopens THAT connection (after 0.25 s, then longer if it keeps failing) and the
-  // engine's feed stays open. Before, either close dropped the whole feed and the engine had to reconnect (1-2 s
-  // holes in the archive). Only if a stream stays down UP_GIVE_UP_MS is the engine's feed closed, as before.
+  // engine's feed stays open.
+  // PR #206 (Thierry 13 Dec, race test 13 Dec 09:14 UTC): each stream is read on UP_COPIES connections at once and
+  // only the FIRST copy of each update goes on (Binance's own number: u on best bid/ask, a on trades; a number not
+  // above the last one passed is a late copy and is dropped). A single connection sometimes freezes for up to ~1 s
+  // while the others keep going; with 3 copies the worst delay in the test was 15 ms. The engine still gets one feed.
+  // The engine's feed is closed only if NO copy of a stream has delivered anything for UP_GIVE_UP_MS.
   const ups = {};
+  const lastId = {}, lastData = {};
   let gone = false;
-  const open = (stream, host, tries = 0, downSince = null) => {
+  const open = (stream, host, copy, tries = 0, downSince = null) => {
     const up = new WebSocket(`${host}${sym}@${stream}`);
-    ups[stream] = up;
+    ups[`${stream}#${copy}`] = up;
     let lostOnce = false;
+    const idRe = UP_ID[stream];
     up.onmessage = (ev) => {
       // Back to normal only once data flows again (a server that accepts and closes at once does not count).
       if (downSince != null) { relay.upReopened++; downSince = null; tries = 0; }
       const text = String(ev.data);
-      if (++relay.messages % 50 === 0 && stream === 'bookTicker') ageOf(text);
+      ++relay.messages;
+      const m = idRe.exec(text);
+      if (m) {
+        const id = Number(m[1]);
+        if (lastId[stream] != null && id <= lastId[stream]) { relay.dupes++; return; }
+        lastId[stream] = id;
+      }
+      lastData[stream] = Date.now();
+      if (++relay.unique % 50 === 0 && stream === 'bookTicker') ageOf(text);
       (stream === 'bookTicker' ? onBest : onTrade)(text);
     };
     const lost = (why) => {
@@ -195,13 +212,14 @@ wss.on('connection', (client, req) => {
       lostOnce = true; relay.upLost++;
       try { up.close(); } catch { /* closed */ }
       const since = downSince ?? Date.now();
-      if (Date.now() - since >= UP_GIVE_UP_MS) { try { client.close(1011, `binance ${stream} ${why}`); } catch { /* gone */ } return; }
-      setTimeout(() => { if (!gone) open(stream, host, tries + 1, since); }, Math.min(UP_RETRY_MS * 2 ** tries, 4000));
+      const now = Date.now();
+      if (now - since >= UP_GIVE_UP_MS && now - (lastData[stream] ?? 0) >= UP_GIVE_UP_MS) { try { client.close(1011, `binance ${stream} ${why}`); } catch { /* gone */ } return; }
+      setTimeout(() => { if (!gone) open(stream, host, copy, tries + 1, since); }, Math.min(UP_RETRY_MS * 2 ** tries, 4000));
     };
     up.onclose = () => lost('closed');
     up.onerror = () => lost('error');
   };
-  for (const [stream, host] of Object.entries(PERP_HOSTS)) open(stream, host);
+  for (const [stream, host] of Object.entries(PERP_HOSTS)) for (let c = 0; c < UP_COPIES; c++) open(stream, host, c);
   client.on('close', () => {
     gone = true;
     relay.clients--; if (timer) clearTimeout(timer); clearInterval(healthTimer);
