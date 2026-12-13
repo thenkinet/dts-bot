@@ -127,6 +127,16 @@ export class SmallBox extends DurableObject {
       if (st?.savedKey && this.env?.ARCHIVE && !/running/.test(body)) { const o = await this.env.ARCHIVE.get(`${RACE_PREFIX}latest.txt`); if (o) body = await o.text(); }
       return new Response(`${note}${body}`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
+    // PR #210: a signals-room "tap" (?tap=1) only listens to what the engine's relay already reads. It never starts the
+    // container, never keeps it awake (no touch) and never starts the race test. No container running = 503, and the
+    // room simply tries again later.
+    const isTap = new URL(request.url).searchParams.get('tap') === '1';
+    if (isTap) {
+      if (!this.ctx.container?.running) return new Response('relay not running (a tap never starts it)', { status: 503 });
+      if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+      try { return await this.ctx.container.getTcpPort(PORT).fetch(request.url.replace('https:', 'http:'), request); }
+      catch (e) { return new Response(`relay starting: ${String(e.message || e).slice(0, 80)}`, { status: 503 }); }   // Gemini review: still booting   // passed straight through (one billed copy, at the signals room)
+    }
     this.touch();
     let port;
     try { port = await this.ready(); } catch (e) { return new Response(String(e.message || e), { status: 503 }); }

@@ -78,6 +78,40 @@ await new Promise((r) => setTimeout(r, 100));
   cf.close();
   await new Promise((r) => setTimeout(r, 100));
 }
+// PR #210: a signals-room tap opens no Binance connection, is not counted as a client, and receives the engine
+// connection's data in bundles: every trade once, only the newest best bid/ask of each bundle.
+{
+  const tp = []; const pathsBefore = paths.length;
+  const tap = new WebSocket('ws://127.0.0.1:8080/perp?slot=small-0&symbol=btcusdt&tap=1&batch=100');
+  tap.onmessage = (ev) => tp.push(JSON.parse(ev.data));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(paths.length, pathsBefore, 'a tap opens no Binance connection');
+  assert.equal(tp[0].e, 'relayHello'); assert.equal(tp[0].tap, true);
+  assert.equal((await (await fetch('http://127.0.0.1:8080/clients')).json()).clients, 1, 'a tap is not a client (never keeps the box awake)');
+  // A second engine-style client brings a fresh burst through the race; the tap gets a copy.
+  const c2 = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
+  await new Promise((r) => setTimeout(r, 500));
+  const bundles = tp.filter(Array.isArray);
+  assert.ok(bundles.length >= 1, 'bundles arrive');
+  const flatT = bundles.flat();
+  assert.equal(flatT.filter((m) => m.e === 'aggTrade').length, 5, 'every trade once (late race copies dropped)');
+  for (const bnd of bundles) assert.ok(bnd.filter((m) => m.e === 'bookTicker').length <= 1, 'at most one best bid/ask per bundle');
+  assert.equal(flatT.filter((m) => m.e === 'bookTicker').at(-1).u % 1000, 49, 'the newest best bid/ask arrives');
+  const w = await (await fetch('http://127.0.0.1:8080/where')).json();
+  assert.equal(w.relay.taps, 1); assert.ok(w.relay.tapSent >= 1);
+  // Gemini review: at most 4 taps at once; a fifth is closed at once (code 1013).
+  const extra = [1, 2, 3].map(() => new WebSocket('ws://127.0.0.1:8080/perp?slot=small-0&symbol=btcusdt&tap=1'));
+  await new Promise((r) => setTimeout(r, 200));
+  let fifth = null; const t5 = new WebSocket('ws://127.0.0.1:8080/perp?slot=small-0&symbol=btcusdt&tap=1');
+  t5.onclose = (ev) => { fifth = ev.code; };
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(fifth, 1013, 'a fifth tap is refused');
+  assert.equal((await (await fetch('http://127.0.0.1:8080/where')).json()).relay.taps, 4);
+  for (const x of extra) x.close();
+  c2.close(); tap.close();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await (await fetch('http://127.0.0.1:8080/where')).json()).relay.taps, 0);
+}
 // PR #203: Binance closes one connection: the relay reopens it and the engine's feed stays open (no reconnect).
 let closed = null; c.onclose = (ev) => { closed = ev.code; };
 const before = paths.length, gotBefore = got.length;

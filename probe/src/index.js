@@ -176,6 +176,8 @@ export default {
       let slot = url.searchParams.get('slot');
       if (slot !== 'auto' && !known(env, slot)) return new Response('unknown slot', { status: 400 });
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+      // PR #210: a signals-room tap only on the small relay (the engine's), never on a big slot or "auto".
+      if (url.searchParams.get('tap') === '1' && !(env.SMALL && SMALL_SLOTS.includes(slot))) return new Response('tap: small slots only', { status: 400 });
       if (slot === 'auto') {
         const p = await pickSlot(env, { hint: url.searchParams.get('last') });
         if (!p) return new Response('no relay slot answered', { status: 503 });

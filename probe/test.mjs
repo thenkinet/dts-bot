@@ -175,6 +175,26 @@ forgetPick();
     try { await ob.fetch(new Request('https://dts-probe/perp', { headers: { Upgrade: 'websocket' } })); } catch { /* Response 101 may be refused by Node */ }
     assert.equal(ob.sockets, 1, 'old copy path counts the socket'); assert.ok(accepted >= 2);
   }
+  // PR #210: a signals-room tap never starts the container (503), never touches it, never starts the race; when the
+  // container runs, the tap socket is passed straight through.
+  {
+    let starts = 0; const ws = { tap: 'socket' };
+    const ct = { running: false, images: { base: 'x' }, start() { starts++; this.running = true; },
+      getTcpPort: () => ({ fetch: async (u) => (String(u).includes('tap=1') ? { webSocket: ws, status: 101 } : new Response('ok')) }) };
+    const tb = new SmallBox({ container: ct, storage: { setAlarm: async () => {}, get: async () => null, put: async () => {} } }, {});
+    const tapReq = () => new Request('https://dts-probe/perp?slot=small-0&tap=1&batch=250', { headers: { Upgrade: 'websocket' } });
+    assert.equal((await tb.fetch(tapReq())).status, 503, 'a tap never wakes a stopped relay');
+    assert.equal(starts, 0);
+    ct.running = true; tb.lastUse = 0;
+    const r = await tb.fetch(tapReq());
+    assert.equal(r.webSocket, ws, 'tap passed straight through');
+    assert.equal(tb.lastUse, 0, 'a tap does not keep the box awake');
+    // Gemini review: running but not listening yet (booting) = a polite 503, not an error
+    const boot = new SmallBox({ container: { running: true, images: { base: 'x' }, start() {}, getTcpPort: () => ({ fetch: async () => { throw new Error('not listening'); } }) }, storage: { setAlarm: async () => {} } }, {});
+    assert.equal((await boot.fetch(tapReq())).status, 503);
+    // the front Worker: taps only on small slots
+    assert.equal((await worker.fetch(up('https://dts-probe/perp?slot=relay-1&tap=1'), { BOX: { getByName: () => ({ fetch: async () => new Response('x') }) }, SMALL: {} })).status, 400);
+  }
   const boom = new SmallBox({ container: { running: false, images: { base: 'x' }, start() { this.running = true; }, getTcpPort: () => ({ fetch: async () => { throw new Error('not yet'); } }) }, storage: { setAlarm: async () => {} } }, {});
   const t0 = Date.now(); let fake = t0;
   await assert.rejects(boom.ready(() => (fake += 31_000)), /did not start in 30 s/);

@@ -127,6 +127,41 @@ relay.binance = { rttMs: null, at: null };
 const measureRtt = async () => { if (relay.clients > 0) { const c = await clock().catch(() => null); if (c) relay.binance = { rttMs: c.rttMs, at: Date.now() }; } };
 setInterval(measureRtt, RTT_EVERY_MS).unref();
 const ageOf = (text) => { const m = /"E":(\d+)/.exec(text); if (m) relay.health.ageMs = Date.now() - Number(m[1]); };
+// PR #210 (signals room, design architecture/dts-signals-inside-our-system.pdf): a "tap" client (?tap=1) opens NO Binance
+// connection of its own. It receives a copy of what the engine's connection already reads (after the race picked the
+// first copy), bundled every `batch` ms (default 250, 50-1000): all trades, and only the newest best bid/ask of the
+// bundle. Why: a second full client would open 6 more Binance connections on the box that serves the engine (PR #189:
+// a second socket pushed this box to 70% CPU). The engine's path only gains one loop over an empty or tiny set.
+// A tap never keeps the container alive (not counted in /clients) and never starts it (small-box.js).
+// Signals don't need each message at once (they work in seconds), and Cloudflare bills each message received.
+const taps = new Set();
+const tapLastId = {};
+relay.taps = 0; relay.tapSent = 0; relay.tapDropped = 0;
+const TAP_MAX_BUFFER = 256 * 1024;
+const TAP_MAX_TRADES = 2000;
+const MAX_TAPS = 4;   // Gemini review (PR #210): a reconnect bug can never pile taps up on the engine's box
+const feedTaps = (stream, id, text) => {
+  if (!taps.size) return;
+  if (id != null) { if (tapLastId[stream] != null && id <= tapLastId[stream]) return; tapLastId[stream] = id; }   // two engines (standby) = one copy
+  for (const t of taps) { if (stream === 'bookTicker') t.best = text; else if (t.trades.length < TAP_MAX_TRADES) t.trades.push(text); else relay.tapDropped++; }
+};
+function openTap(client, batch, slot) {
+  const t = { best: null, trades: [] };
+  taps.add(t); relay.taps++;
+  const flush = () => {
+    if (client.readyState !== 1 || (t.best == null && !t.trades.length)) return;
+    const parts = t.best == null ? t.trades : [t.best, ...t.trades];
+    t.best = null; t.trades = [];
+    if (client.bufferedAmount > TAP_MAX_BUFFER) { relay.tapDropped += parts.length; return; }   // a slow reader loses a bundle, never slows the engine
+    client.send(`[${parts.join(',')}]`); relay.tapSent++;
+  };
+  const timer = setInterval(flush, batch);
+  const healthTimer = setInterval(() => {
+    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHealth', slot, vcpu: VCPU, ...relay.health, clients: relay.clients, where: whereKnown, binanceRttMs: relay.binance.rttMs, upLost: relay.upLost, upReopened: relay.upReopened, copies: UP_COPIES, dupes: relay.dupes, tap: true, tapDropped: relay.tapDropped }));
+  }, HEALTH_MS);
+  client.on('close', () => { taps.delete(t); relay.taps--; clearInterval(timer); clearInterval(healthTimer); });
+  client.on('error', () => { relay.clientErrors++; try { client.terminate(); } catch { /* gone */ } });
+}
 const wss = new WebSocketServer({ noServer: true });
 let race = null;   // PR #203: the race test, if one ran since this container started
 wss.on('connection', (client, req) => {
@@ -137,6 +172,13 @@ wss.on('connection', (client, req) => {
   // the same message, as a JSON list [best, trade]: one message instead of two (Cloudflare bills messages),
   // and the best bid/ask leaves earlier than it would have, never later. Nothing ever waits for a partner.
   const pack = q.get('pack') === '1';
+  if (q.get('tap') === '1') {
+    const slotT = (q.get('slot') || '').replace(/[^a-z0-9-]/g, '').slice(0, 20);
+    if (client.readyState === 1) client.send(JSON.stringify({ e: 'relayHello', slot: slotT, where: whereKnown || '?', tap: true }));
+    if (taps.size >= MAX_TAPS) { relay.tapRefused = (relay.tapRefused || 0) + 1; try { client.close(1013, 'too many taps'); } catch { /* gone */ } return; }
+    openTap(client, Math.min(Math.max(Number(q.get('batch')) || 250, 50), 1000), slotT);
+    return;
+  }
   relay.clients++;
   // PR #58: first message to the engine says which slot and city it is talking to.
   const slot = (q.get('slot') || '').replace(/[^a-z0-9-]/g, '').slice(0, 20);
@@ -206,6 +248,7 @@ wss.on('connection', (client, req) => {
       lastData[stream] = Date.now();
       if (++relay.unique % 50 === 0 && stream === 'bookTicker') ageOf(text);
       (stream === 'bookTicker' ? onBest : onTrade)(text);
+      feedTaps(stream, m ? Number(m[1]) : null, text);   // PR #210: the engine first, then the signals room's copy
     };
     const lost = (why) => {
       if (lostOnce || gone) return;
