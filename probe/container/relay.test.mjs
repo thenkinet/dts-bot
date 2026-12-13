@@ -5,13 +5,22 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 const fake = new WebSocketServer({ port: 9101 });
 const paths = [];
+const wave = {}, lastConn = {};
+let frozen = 0; const conns = {}, froze = {};   // PR #206: this many connections of the next wave stay silent
 let refuse = false;   // PR #203: a Binance that accepts and closes at once
 fake.on('connection', (ws, req) => {
   paths.push(req.url);
   if (refuse) { ws.close(); return; }
   const e = req.url.includes('bookTicker') ? 'bookTicker' : 'aggTrade';
+  // PR #206: the relay opens 3 copies of each stream; copies opened together get the SAME update numbers (as on
+  // Binance's servers), and a later wave of connections continues with higher numbers (Binance's never go back).
+  const t = Date.now();
+  if (t - (lastConn[e] ?? 0) > 200) wave[e] = (wave[e] ?? -1) + 1;
+  lastConn[e] = t;
+  const base = wave[e] * 1000;
+  if (frozen > 0 && (conns[e] = (conns[e] ?? 0) + 1) && t - (lastConn[e] ?? 0) <= 200 && froze[e] !== wave[e]) { froze[e] = wave[e]; return; }
   // A burst like Binance's: 50 best bid/ask updates at once, or 5 trades.
-  setTimeout(() => { for (let u = 0; u < (e === 'bookTicker' ? 50 : 5); u++) ws.send(JSON.stringify({ e, u, s: 'BTCUSDT', E: Date.now(), b: '1', a: '2', p: '1.5' })); }, 50);
+  setTimeout(() => { for (let n = 0; n < (e === 'bookTicker' ? 50 : 5); n++) ws.send(JSON.stringify(e === 'bookTicker' ? { e, u: base + n, s: 'BTCUSDT', E: Date.now(), b: '1', a: '2' } : { e, a: base + n, s: 'BTCUSDT', E: Date.now(), p: '1.5', q: '1' })); }, 50);
 });
 // PR #70: a fake Binance REST on port 9102 that records what reaches it.
 const restSeen = [];
@@ -22,7 +31,8 @@ const got = [];
 const c = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
 c.onmessage = (ev) => got.push(JSON.parse(ev.data));
 await new Promise((r) => setTimeout(r, 500));
-assert.deepEqual(paths.sort(), ['/market/ws/btcusdt@aggTrade', '/public/ws/btcusdt@bookTicker']);
+// PR #206: 3 raced connections per stream.
+assert.deepEqual(paths.sort(), ['/market/ws/btcusdt@aggTrade', '/market/ws/btcusdt@aggTrade', '/market/ws/btcusdt@aggTrade', '/public/ws/btcusdt@bookTicker', '/public/ws/btcusdt@bookTicker', '/public/ws/btcusdt@bookTicker']);
 // PR #54: all 5 trades arrive; of the 50 best bid/ask only a few, and the last one is the newest.
 const best = got.filter((m) => m.e === 'bookTicker'), trades = got.filter((m) => m.e === 'aggTrade');
 // PR #58: a hello first, naming the slot and the place.
@@ -37,7 +47,9 @@ assert.ok('where' in health[0] && 'binanceRttMs' in health[0]);
 assert.ok(best.length >= 1 && best.length <= 3, `best bid/ask merged, got ${best.length}`);
 assert.equal(best.at(-1).u, 49, 'the newest best bid/ask is delivered');
 const stats = await (await fetch('http://127.0.0.1:8080/where')).json().catch(() => null);
-assert.equal(stats?.relay?.messages, 55);
+assert.equal(stats?.relay?.messages, 165, 'every copy is read');
+assert.equal(stats.relay.unique, 55, 'but each update goes on once');
+assert.equal(stats.relay.dupes, 110, 'the 2 later copies are dropped');
 assert.ok(stats.relay.merged >= 47);
 // PR #181: the small box's idle check asks how many relay sockets are open.
 assert.equal((await (await fetch('http://127.0.0.1:8080/clients')).json()).clients, 1);
@@ -49,21 +61,33 @@ cp.onmessage = (ev) => gotP.push(JSON.parse(ev.data));
 await new Promise((r) => setTimeout(r, 500));
 const flat = gotP.flatMap((m) => (Array.isArray(m) ? m : [m]));
 assert.equal(flat.filter((m) => m.e === 'aggTrade').length, 5);
-assert.equal(flat.filter((m) => m.e === 'bookTicker').at(-1).u, 49, 'the newest best bid/ask is delivered');
+assert.equal(flat.filter((m) => m.e === 'bookTicker').at(-1).u % 1000, 49, 'the newest best bid/ask is delivered');
 for (const m of gotP) if (Array.isArray(m)) { assert.equal(m.length, 2); assert.equal(m[0].e, 'bookTicker'); assert.equal(m[1].e, 'aggTrade'); }
 assert.ok(gotP.length <= flat.length);
 cp.close();
 await new Promise((r) => setTimeout(r, 100));
+// PR #206: one copy freezes (sends nothing), the other two still deliver every update once, at once.
+{
+  const fz = []; frozen = 1;
+  const cf = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
+  cf.onmessage = (ev) => fz.push(JSON.parse(ev.data));
+  await new Promise((r) => setTimeout(r, 500));
+  frozen = 0;
+  assert.equal(fz.filter((m) => m.e === 'aggTrade').length, 5, 'all trades arrive although one connection is frozen');
+  assert.equal(fz.filter((m) => m.e === 'bookTicker').at(-1).u % 1000, 49);
+  cf.close();
+  await new Promise((r) => setTimeout(r, 100));
+}
 // PR #203: Binance closes one connection: the relay reopens it and the engine's feed stays open (no reconnect).
 let closed = null; c.onclose = (ev) => { closed = ev.code; };
 const before = paths.length, gotBefore = got.length;
 for (const ws of fake.clients) ws.close();
 await new Promise((r) => setTimeout(r, 700));
 assert.equal(closed, null, 'the engine feed stays open while the relay reopens Binance');
-assert.equal(paths.length - before, 2, 'both Binance connections reopened');
+assert.equal(paths.length - before, 6, 'all 6 Binance connections reopened');
 assert.ok(got.slice(gotBefore).some((m) => m.e === 'aggTrade'), 'data flows again on the same engine socket');
 const st2 = await (await fetch('http://127.0.0.1:8080/where')).json();
-assert.equal(st2.relay.upLost, 2); assert.equal(st2.relay.upReopened, 2);
+assert.equal(st2.relay.upLost, 6); assert.equal(st2.relay.upReopened, 6);
 // ...but if Binance keeps refusing for RELAY_UP_GIVE_UP_MS (0.8 s here), the engine's feed is closed as before.
 refuse = true;
 for (const ws of fake.clients) ws.close();
