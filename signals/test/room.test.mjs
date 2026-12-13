@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { FeedStats, describeRoom, messagesUsdMonth, FEEDS, AWAKE_USD_MONTH } from '../src/feed-stats.js';
 import { classify, nextMinute, SignalsRoom, STATUS_PREFIX } from '../src/room.js';
-import worker, { room } from '../src/index.js';
+import worker, { room, pickRoom, STATE_KEY as SLOT_KEY } from '../src/index.js';
 
 // 1. Counting: events, trades, ages (arrival - exchange time), messages per minute from socket counters.
 {
@@ -101,5 +101,42 @@ assert.equal(nextMinute(Date.parse('2026-12-13T15:00:30Z')), Date.parse('2026-12
   assert.match(engine.url, /&pack=1$/); assert.equal(engine.silentMs, 10_000, "the engine's socket is unchanged");
   const st = new FeedStats(); st.relay = seen[0];
   assert.match(describeRoom({ row: st.close(0, {}), relay: st.relay }), /12 tap items dropped/);
+}
+// 10. PR #211: the room is placed in Tokyo once (first candidate that lands in NRT), the Osaka room is retired.
+{
+  const files = {}; const asked = []; const retired = [];
+  const ARCHIVE = { get: async (k) => (files[k] ? { json: async () => JSON.parse(files[k]) } : null), put: async (k, v) => { files[k] = v; } };
+  const where = { 'room~1': 'colo=KIX', 'room~2': 'colo=NRT', 'room~3': 'colo=NRT' };
+  const ROOM_DO = { getByName: (n, o) => { assert.deepEqual(o, { locationHint: 'apac-ne' }); return {
+    whereIs: async () => { asked.push(n); return { where: where[n] }; },
+    retire: async () => { retired.push(n); return { retired: true }; },
+    kick: async () => `kicked ${n}` }; } };
+  const env = { ARCHIVE, ROOM_DO };
+  const st = await pickRoom(env, 1);
+  assert.equal(st.name, 'room~2'); assert.equal(st.tokyo, true);
+  assert.deepEqual(asked, ['room~1', 'room~2'], 'stops at the first Tokyo landing');
+  assert.deepEqual(retired, ['room'], 'the Osaka room is closed');
+  assert.ok(JSON.parse(files[SLOT_KEY]).retiredFirst);
+  await pickRoom(env, 2);
+  assert.deepEqual(asked, ['room~1', 'room~2'], 'chosen once: no new search');
+  assert.deepEqual(retired, ['room'], 'retired once');
+  const waits = [];
+  await worker.scheduled({}, env, { waitUntil: (p) => waits.push(p) });
+  assert.equal(await waits[0], 'kicked room~2', 'the cron runs the Tokyo room');
+  // none in Tokyo: the first that answered is kept, and the state says so
+  const f2 = {}; const env2 = { ARCHIVE: { get: async (k) => (f2[k] ? { json: async () => JSON.parse(f2[k]) } : null), put: async (k, v) => { f2[k] = v; } },
+    ROOM_DO: { getByName: (n) => ({ whereIs: async () => ({ where: 'colo=KIX' }), retire: async () => ({ retired: true }) }) } };
+  const s2 = await pickRoom(env2, 3);
+  assert.equal(s2.name, 'room~1'); assert.equal(s2.tokyo, false); assert.equal(s2.seen.length, 6);
+}
+// 11. PR #211: a room can say where it is without starting, and be retired.
+{
+  let deletedAll = 0, delAlarm = 0;
+  const r = new SignalsRoom({ storage: { deleteAlarm: async () => { delAlarm++; }, deleteAll: async () => { deletedAll++; } } }, { ROOM: 'on' });
+  r.where = 'colo=NRT';
+  assert.deepEqual(await r.whereIs(), { where: 'colo=NRT' }); assert.equal(r.socks, null, 'asking where starts nothing');
+  r.socks = {};
+  assert.deepEqual(await r.retire(), { retired: true });
+  assert.equal(r.socks, null); assert.equal(delAlarm, 1); assert.equal(deletedAll, 1);
 }
 console.log('signals room tests passed');
