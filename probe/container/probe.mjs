@@ -102,7 +102,7 @@ const GAP_MS = Number(process.env.RELAY_GAP_MS || 10);
 const VCPU = Number(process.env.RELAY_VCPU) > 0 ? Number(process.env.RELAY_VCPU) : 0.25;   // PR #161
 const HEALTH_MS = Number(process.env.RELAY_HEALTH_MS || 30_000);
 const MAX_BUFFER = 4096;
-const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, upLost: 0, upReopened: 0, unique: 0, dupes: 0, since: Date.now() };
+const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped: 0, maxBuffered: 0, gapMs: GAP_MS, upLost: 0, upReopened: 0, unique: 0, dupes: 0, clientErrors: 0, since: Date.now() };
 const UP_RETRY_MS = Number(process.env.RELAY_UP_RETRY_MS || 250);       // PR #203: first reopen of a lost Binance connection
 const UP_GIVE_UP_MS = Number(process.env.RELAY_UP_GIVE_UP_MS || 20_000); // ...and how long to keep trying before closing the engine's feed
 // PR #206: connections per Binance stream, raced (first copy wins). 1 = the old single connection (rollback).
@@ -225,6 +225,9 @@ wss.on('connection', (client, req) => {
     relay.clients--; if (timer) clearTimeout(timer); clearInterval(healthTimer);
     for (const up of Object.values(ups)) { try { up.close(); } catch { /* closed */ } }
   });
+  // PR #209 (audit): with no 'error' listener, one bad client socket throws an uncaught exception in 'ws' and
+  // kills the whole container (and the perp feed with it). Close that one client; 'close' above cleans up.
+  client.on('error', () => { relay.clientErrors++; try { client.terminate(); } catch { /* gone */ } });
 });
 
 // PR #70: Binance REST through the container (Binance refuses Worker fetches with 403, see the top).

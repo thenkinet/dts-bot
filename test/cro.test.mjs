@@ -334,6 +334,83 @@ await t('PR #175: the guardian acts once per silence, after 60 s, only when the 
   } finally { Date.now = real; }
 });
 
+await t('PR #209: a guardian try that fails is tried again at the next alarm, at most 3 times per silence', async () => {
+  const mk = (failFirst) => {
+    const m = new Map(); let alarm = null; const flags = [];
+    const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+    let halted = false;
+    const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { flags.push(String(u)); if (/halt/.test(String(u))) halted = true; return Response.json({ halted: halted ? { by: 'guardian' } : null }); } }) };
+    const cro = new Cro({ storage }, { CONTROL, PARADEX_ACCOUNT: '0xabc', MARKET: 'BTC-USD-PERP' });
+    const said = []; cro.say = async (x) => { said.push(x); };
+    const cancelled = []; let reads = 0;
+    cro.px = () => ({
+      openOrders: async () => { reads++; if (reads <= failFirst) throw new Error('Paradex 503'); return { results: cancelled.length ? [] : [{ id: 'q1', market: 'BTC-USD-PERP', type: 'LIMIT', status: 'OPEN' }] }; },
+      cancelOrder: async (id) => { cancelled.push(id); },
+      market: async () => ({ price_tick_size: '0.1', order_size_increment: '0.0001' }), positions: async () => ({ results: [] }) });
+    return { cro, said, cancelled, m };
+  };
+  const real = Date.now;
+  try {
+    const a = mk(1);   // the first try fails on Paradex, after setting the pause flag
+    Date.now = () => T0; await a.cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    Date.now = () => T0 + 61_000; await a.cro.alarm();
+    assert.equal(a.cancelled.length, 0, 'first try failed');
+    Date.now = () => T0 + 81_000; await a.cro.alarm();
+    assert.deepEqual(a.cancelled, ['q1'], 'the second try (20 s later) takes the quote off, even though the bot is now paused');
+    Date.now = () => T0 + 101_000; await a.cro.alarm();
+    assert.deepEqual(a.cancelled, ['q1'], 'then done for this silence');
+    const b = mk(99);  // Paradex down the whole time
+    Date.now = () => T0; await b.cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    for (let i = 0; i < 6; i++) { Date.now = () => T0 + 61_000 + i * 20_000; await b.cro.alarm(); }
+    assert.equal(b.m.get('guardTries'), 3, 'at most 3 tries');
+    assert.ok(b.m.get('guardedAt'), 'then it stops for this silence');
+    assert.equal(b.said.filter((x) => /3 tries to take our quotes off Paradex failed/.test(x.text) && x.level === 'critical').length, 1, 'and says so once, CRITICAL');
+    Date.now = () => T0 + 300_000; await b.cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0 + 300_000);
+    assert.equal(b.m.get('guardTries'), undefined, 'a report gives the next silence its tries back');
+  } finally { Date.now = real; }
+});
+
+await t('PR #209 (Gemini review): a try that leaves quotes open is retried WITHOUT an alert; one CRITICAL alert per silence', async () => {
+  const m = new Map(); let alarm = null; let halted = false;
+  const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+  const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { if (/halt/.test(String(u))) halted = true; return Response.json({ halted: halted ? { by: 'guardian' } : null }); } }) };
+  const cro = new Cro({ storage }, { CONTROL, PARADEX_ACCOUNT: '0xabc', MARKET: 'BTC-USD-PERP' });
+  const said = []; cro.say = async (x) => { said.push(x); };
+  let cancels = 0; let open = true;
+  cro.px = () => ({ openOrders: async () => ({ results: open ? [{ id: 'q1', market: 'BTC-USD-PERP', type: 'LIMIT', status: 'OPEN' }] : [] }),
+    cancelOrder: async () => { cancels++; if (cancels === 1) throw new Error('Paradex 500'); open = false; },
+    market: async () => ({ price_tick_size: '0.1', order_size_increment: '0.0001' }), positions: async () => ({ results: [] }) });
+  const real = Date.now;
+  try {
+    Date.now = () => T0; await cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    Date.now = () => T0 + 61_000; await cro.alarm();
+    assert.equal(said.filter((x) => /GUARDIAN/.test(x.text)).length, 0, 'try 1 left the quote open: retried quietly');
+    assert.equal(m.get('guardedAt'), undefined);
+    Date.now = () => T0 + 81_000; await cro.alarm();
+    assert.equal(open, false, 'try 2 took it off');
+    const g = said.filter((x) => /GUARDIAN/.test(x.text));
+    assert.equal(g.length, 1, 'exactly one alert'); assert.equal(g[0].level, 'critical'); assert.match(g[0].text, /still open: 0/);
+    Date.now = () => T0 + 101_000; await cro.alarm();
+    assert.equal(said.filter((x) => /GUARDIAN/.test(x.text)).length, 1, 'nothing more for this silence');
+  } finally { Date.now = real; }
+});
+
+await t('PR #209 (Gemini review): if the engine reports while a guardian try waits on Paradex, the next silence still gets its guardian', async () => {
+  const m = new Map(); let alarm = null;
+  const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };
+  const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async () => Response.json({ halted: null }) }) };
+  const cro = new Cro({ storage }, { CONTROL, PARADEX_ACCOUNT: '0xabc', MARKET: 'BTC-USD-PERP' });
+  cro.say = async () => {};
+  const real = Date.now;
+  try {
+    Date.now = () => T0; await cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0);
+    // guard() is slow; while it waits the engine comes back and reports.
+    cro.guard = async () => { await cro.report([{ scope: 'account', equity: 1000, plan: 'propr-1step', capUsd: 10 }], T0 + 62_000); return { halted: true, left: 0 }; };
+    Date.now = () => T0 + 61_000; await cro.alarm();
+    assert.equal(m.get('guardedAt'), undefined, 'no stale "already acted" mark left behind');
+  } finally { Date.now = real; }
+});
+
 await t('PR #183: once per silence (after 60 s) the CRO takes one CPU profile of the silent engine, in the background', async () => {
   const m = new Map(); let alarm = null; const jobs = [];
   const storage = { get: async (k) => m.get(k), put: async (o, v) => { if (typeof o === 'string') m.set(o, v); else for (const [k, x] of Object.entries(o)) m.set(k, x); }, delete: async (k) => m.delete(k), getAlarm: async () => alarm, setAlarm: async (x) => { alarm = x; } };

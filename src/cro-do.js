@@ -24,6 +24,7 @@ const EVENTS_KEEP = 200;
 // per FAILOVER_GAP_MS (no ping-pong if both are down).
 export const FAILOVER_MS = 180_000;
 export const FAILOVER_GAP_MS = 30 * 60_000;
+const GUARD_TRIES = 3;               // PR #209: tries per silence, one per alarm
 const ALARM_MS = GUARD_CHECK_MS;   // PR #175: every 20 s (was 60 s), so the guardian acts ~60-80 s after the engine's last report
 
 export const croName = (env) => `cro${env.ENGINE_REGION ? `@${env.ENGINE_REGION}` : ''}${slot(env.CONTROL_SLOT)}`;
@@ -81,6 +82,7 @@ export class Cro extends DurableObject {
     for (const c of out.changes) events.push(c);
     const silent = await st.get('silentSince');
     if (await st.get('guardedAt')) await st.delete('guardedAt');   // PR #175: the guardian may act again next time
+    if (await st.get('guardTries')) await st.delete('guardTries');   // PR #209: and gets its tries back
     if (await st.get('profiledAt')) await st.delete('profiledAt');   // PR #183: the next silence gets its own CPU profile
     await st.put({ books: desk.books, events: events.slice(-EVENTS_KEEP), lastReportAt: t });
     if (silent) { await st.delete('silentSince'); await this.say({ level: 'info', text: backText(silent, t) }); }
@@ -105,9 +107,23 @@ export class Cro extends DurableObject {
     const last = await st.get('lastReportAt');
     // PR #175: the guardian, once per silence: after GUARD_SILENT_MS without a report, if the bot is not paused,
     // pause it and take our LIMIT orders off Paradex (stop losses untouched). See guardian.js.
+    // PR #209 (audit): a try that fails (Paradex error, or quotes still open, or the pause not confirmed) is tried
+    // again at the next alarm (20 s later), up to GUARD_TRIES times per silence. It used to give up after one try.
     if (last && now - last > GUARD_SILENT_MS && !(await st.get('guardedAt'))) {
-      await st.put('guardedAt', now);
-      try { await this.guard(now - last); } catch (e) { console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', error: String(e?.message || e).slice(0, 200) })); }
+      const tries = ((await st.get('guardTries')) || 0) + 1;
+      await st.put('guardTries', tries);
+      const final = tries >= GUARD_TRIES;
+      let done = false, threw = false;
+      try {
+        const r = await this.guard(now - last, { retry: tries > 1, final });
+        done = Boolean(r?.skipped || (r?.halted && r?.left === 0));
+      } catch (e) { threw = true; console.log(JSON.stringify({ event: 'cro.guardian_failed', level: 'error', tries, error: String(e?.message || e).slice(0, 200) })); }
+      // Gemini review of PR #209: if the engine reported while guard() waited on Paradex, that silence is over and
+      // report() already cleared the marks; writing guardedAt now would make the guardian skip the NEXT silence.
+      if ((await st.get('lastReportAt')) === last) {
+        if (done || final) await st.put('guardedAt', now);
+        if (final && threw) await this.say({ level: 'critical', text: `GUARDIAN: the engine is silent and ${GUARD_TRIES} tries to take our quotes off Paradex failed. Use /killall in the app, or act on Paradex directly.` }).catch(() => {});
+      }
     }
     // PR #183: once per silence, a 20 s CPU profile of the silent engine, kept in R2 (cpu-capture.js). In the
     // background (it takes ~20 s); off unless CF_PROFILE_TOKEN is set; never trades, never alerts.
@@ -133,18 +149,21 @@ export class Cro extends DurableObject {
   }
 
   // PR #175: the guardian's action. Skipped when the bot is already paused (no live quotes) or has no Paradex account.
-  async guard(silentMs) {
+  async guard(silentMs, { retry = false, final = true } = {}) {
     const env = this.env;
     const flag = await controlCall(env, '').catch(() => null);
     const bb = blackbox(env);
-    if (flag?.halted || !env.PARADEX_ACCOUNT) {
+    // On a retry the pause flag is usually our own (the first try set it), so it is no reason to stop.
+    if ((flag?.halted && !retry) || !env.PARADEX_ACCOUNT) {
       if (bb) await bb.incidents([[Date.now(), 'info', 'guardian_idle', 'cro', { silentMs, why: flag?.halted ? 'bot paused' : 'no Paradex account' }]]).catch(() => {});
       return { skipped: true };
     }
     const r = await guardianCancel({ px: (this.px || paradex)(env, { kill: true }), market: env.MARKET, halt: () => controlCall(env, '/halt?by=guardian'),
       bps: Number(env.DISASTER_STOP_BPS || 0) || undefined });
     if (bb) await bb.incidents([[Date.now(), 'critical', 'guardian', 'cro', { silentMs, ...r }]]).catch(() => {});
-    await this.say({ level: 'critical', text: guardianText(r, silentMs) });
+    // PR #209 (Gemini review): one CRITICAL alert per silence. A try that did not finish (quotes still open, or the
+    // pause not confirmed) is retried in 20 s without an alert; the last try always alerts.
+    if (final || (r.halted && r.left === 0)) await this.say({ level: 'critical', text: guardianText(r, silentMs) });
     return r;
   }
 

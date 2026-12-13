@@ -11,7 +11,6 @@ import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLin
 import { BusyGauge } from './busy.js';
 import { BlackBox, BB_BEAT_MS, BB_STALL_MS, BB_FREEZE_MS, BB_SLOW_MS, safePath } from './blackbox.js';
 import { DeskLink } from './desk-link.js';
-import { DepthSizer } from './depth-size.js';
 import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX, PERP_BBO_KEEP_MS, VENUE_PREFIXES, h1Key } from './recorder.js';
 import { placeLabel } from './reports/feed.js';
 import { Maker, marketFromFeed, attachMaker } from './maker.js';
@@ -221,10 +220,8 @@ export class Engine extends DurableObject {
     }).start();
     // PR #122: our real account's exchange-style records (orders and fills from Paradex's private channels).
     if (loggedIn) this._h1.ledger('paradex');
-    // PR #119: the 1-hour depth size test (depth-size.js), read-only: counts Paradex book changes and their
-    // size in memory, saves nothing; stops by itself after 3 h. Shown by /depthsize.
-    this._depth ||= new DepthSizer();
-    this._h1.feed.depthSize = this._depth;
+    // PR #209 (audit): the 1-hour depth size test (depth-size.js, PR #119) is no longer plugged in. It led to
+    // depth-rec.js (PR #124) and only cost CPU on every Paradex book change for 3 h after each restart.
     this.startCro();     // the CRO's local gate (cro.js), before any book or slot: each of them obeys it
     this.startBooks();   // PR #149: the paper books and the market spec (moved, unchanged)
     this.startSlots();   // PR #149: the strategy slots and the shared indicators (moved, unchanged)

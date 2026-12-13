@@ -13,6 +13,10 @@
 const WAIT_MS = 2000;          // a trade the book hasn't caught up with after 2 s is counted as "not caught up"
 const KEEP_MS = 3_600_000;     // stats over the last hour (at most the newest 100k timed trades)
 const MAX_SAMPLES = 100_000, MAX_PENDING = 500, MAX_BOOKS = 4000;
+// PR #209 (audit): dropping the oldest entries shifts the whole list (up to 100k items). Doing it on every trade
+// was O(n) work inside the Binance message handler; now the feed path trims at most once every TRIM_EVERY_MS,
+// and stats() still trims exactly, so the numbers shown are unchanged.
+const TRIM_EVERY_MS = 10_000;
 
 const q = (s, f) => s[Math.min(s.length - 1, Math.floor(s.length * f))];
 
@@ -23,6 +27,7 @@ export class TradeBookRace {
     this.samples = [];     // { t, lead } lead > 0: trade first by lead ms; lead < 0: book first
     this.tie = [];         // arrival times of trades at exactly the best price
     this.lost = [];        // arrival times of trades the book didn't catch up with within 2 s
+    this.trimmedAt = -Infinity;
   }
 
   onBook(at, bid, ask) {
@@ -42,7 +47,7 @@ export class TradeBookRace {
     const b = this.books[this.books.length - 1];
     if (!b || !(p > 0)) return;
     const sell = side === 'SELL', best = sell ? b.bid : b.ask;
-    if (best === p) { this.tie.push(at); this.trim(at); return; }
+    if (best === p) { this.tie.push(at); this.maybeTrim(at); return; }
     const tradeFirst = sell ? best > p : best < p;
     if (tradeFirst) {
       if (this.pending.length < MAX_PENDING) this.pending.push({ at, side, p });
@@ -58,10 +63,15 @@ export class TradeBookRace {
   add(t, lead) {
     this.samples.push({ t, lead });
     if (this.samples.length > MAX_SAMPLES * 1.1) this.samples.splice(0, this.samples.length - MAX_SAMPLES);   // busy hour: newest 100k
-    this.trim(t);
+    this.maybeTrim(t);
+  }
+
+  maybeTrim(now) {
+    if (now - this.trimmedAt >= TRIM_EVERY_MS) this.trim(now);
   }
 
   trim(now) {
+    this.trimmedAt = now;
     for (const a of [this.tie, this.lost]) { let i = 0; while (i < a.length && a[i] < now - KEEP_MS) i++; if (i) a.splice(0, i); }
     let i = 0; while (i < this.samples.length && this.samples[i].t < now - KEEP_MS) i++;
     if (i) this.samples.splice(0, i);

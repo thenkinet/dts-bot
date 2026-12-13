@@ -550,5 +550,12 @@ await t('PR #128: dashboard views read in the desk give the same answer as the e
   for (const p of Object.values(e._pushes)) for (const c of [...p.clients]) p.drop(c);
   e._h1.stop(); off._h1?.stop();
 });
+await t('PR #209: the finished depth size test is no longer plugged into the live feed', async () => {
+  const e = new Engine({ storage: fakeStorage(), id: { toString: () => 'x' } }, env({ H1_FEED: 'on' }));
+  const h = e.ensureFeed();
+  assert.equal(h.feed.depthSize ?? null, null, 'no DepthSizer on the feed');
+  assert.equal(e._depth ?? null, null);
+  h.stop();
+});
 console.log(fails ? `\n${fails} engine feed check(s) FAILED` : '\nAll engine feed checks passed');
 process.exit(fails ? 1 : 0);

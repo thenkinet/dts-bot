@@ -236,8 +236,10 @@ export async function routeArchiveAccount(eng, url, request) {
 
 export async function routeDepthsize(eng, url, request) {
   // PR #119, read-only: the depth size test (counts in memory only).
+  // PR #209: switched off (it ran on the trading path); the module stays for a future re-run.
+  if (!eng._depth) return new Response('Depth size test: finished and switched off (PR #209). Its result is what depth-rec.js records (PR #124).', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   eng.ensureFeed();
-  const m = eng._depth ? await eng._depth.measure() : null;
+  const m = await eng._depth.measure();
   if (url.searchParams.get('json')) return Response.json(m);
   return new Response(describeDepthSize(m), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
 }
