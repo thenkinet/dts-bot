@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gemini": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["tools/gemini-mcp/server.mjs"],
+      "env": { "NODE_USE_ENV_PROXY": "1" }
+    }
+  }
+}
