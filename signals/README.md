@@ -6,6 +6,7 @@ Signals are computed here from our own data, beside the engine, never inside it.
 | Step | What |
 |---|---|
 | PR #210 (step 1) | Listening only: Binance perp (relay tap, 250 ms bundles), Binance spot, Hyperliquid, Paradex. Measures messages, delays, CPU and cost. Sends nothing. |
+| PR #211 | Placed in Tokyo (NRT) like the engine: the first of `room~1..6` that lands there, chosen once (`lookups/signals/slot.json`); the first room (Osaka) is retired. |
 | step 2 | First signal in shadow: volume bars + directional VPIN (maths from the DTS Signals project, in `signals/lib/`) |
 | step 3 | The engine reads contract v2 from here, paper slots only |
 

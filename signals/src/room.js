@@ -143,6 +143,21 @@ export class SignalsRoom extends DurableObject {
     }
   }
 
+  // PR #211: where this object runs (Cloudflare's trace: colo=NRT = Tokyo), WITHOUT starting anything. Used by the Worker's
+  // one-time location search: candidates that land elsewhere are only asked this and then sleep (free).
+  async whereIs() {
+    if (!this.where) await this.locate();
+    return { where: this.where };
+  }
+
+  // PR #211: the old room after the move: closes its feeds, no more alarms, forgets its storage. Safe to call twice.
+  async retire() {
+    this.stop();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll?.();
+    return { retired: true };
+  }
+
   // A tiny status for the Worker (no public address; for tests and future app use).
   async status() {
     return { room: this.on() ? 'on' : 'off', version: VERSION, since: this.since, where: this.where, sockets: this.sockets(), hour: this.stats.hour() };
