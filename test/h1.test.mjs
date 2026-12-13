@@ -544,5 +544,19 @@ await t('trade vs best price race is fed by the Binance streams and shown in /fe
   assert.match(text, /Spot: trade first 0%/);
 });
 
+await t('PR #209: the race trims old samples at most once every 10 s on the feed path, and stats stay exact', () => {
+  const r = new TradeBookRace();
+  let shifted = 0;
+  const realSplice = Array.prototype.splice;
+  r.samples.splice = function (...a) { shifted++; return realSplice.apply(this, a); };
+  let t0 = 0;
+  for (; t0 < 3_700_000; t0 += 100) r.add(t0, 5);      // a steady 10 samples a second for over an hour
+  shifted = 0;
+  for (let i = 0; i < 1000; i++, t0 += 100) r.add(t0, 5);   // 100 s more: the oldest keep falling out of the hour
+  assert.ok(shifted <= 11, `at most one trim per 10 s (was one per sample, ~1000), got ${shifted}`);
+  const st = r.stats(t0);
+  assert.equal(st.n, 36_000, 'stats() trims exactly: only the last hour counts');
+});
+
 if (fails) { console.log(`\n${fails} h1 test(s) FAILED`); process.exit(1); }
 console.log('\nall h1 tests passed');

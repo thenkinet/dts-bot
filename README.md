@@ -1,10 +1,10 @@
 # DTS bot
 
-Your TradingView alerts, executed on Paradex by a bot that runs in **your own Cloudflare account**, with **your own keys**. You follow it, and stop it, from Telegram.
+Your TradingView alerts, executed on Paradex by a bot that runs in **your own Cloudflare account**, with **your own keys**. You follow it, and stop it, from its own app (`/m`, a home-screen web app with Face ID); Telegram is only a silent emergency backup.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/thenkinet/dts-bot)
 
-> **Status: early, on the real Paradex at minimum size.** Paradex's testnet could not fund new accounts in November 2026, so this repository's settings point at the real network with tiny limits (orders of about $12, position at most about $25, $10 daily loss). It only trades when a signal arrives. Use an account holding only what you accept to lose, and run the drills in `docs/TECHNICAL.md`, section 7, before connecting signals.
+> **Status: early, on the real Paradex at minimum size.** Paradex's testnet could not fund new accounts in November 2026, so this repository's settings point at the real network with tiny limits (position at most 0.002 BTC, $10 daily loss, both in `wrangler.toml`). It only trades when a signal arrives. Use an account holding only what you accept to lose, and run the drills in `docs/TECHNICAL.md`, section 7, before connecting signals.
 
 ## What the button does
 
@@ -24,8 +24,10 @@ Your TradingView alerts, executed on Paradex by a bot that runs in **your own Cl
 ## After the button
 
 1. Open `https://dts-bot.<your-subdomain>.workers.dev/setup`, paste your admin token: Telegram is linked.
-2. Send `/start` to your bot. It replies with two numbers; Claude adds them to `wrangler.toml` by pull request, and you merge it.
-3. `/status`, `/check`, `/killall`, `/flatten` and `/resume` then work, from your account only.
+2. Send `/start` to your bot. It replies with two numbers: add them in Cloudflare as the **secrets** `TELEGRAM_CHAT_ID` and
+   `TELEGRAM_USER_IDS` (never in `wrangler.toml` or any file of this public repository).
+3. Set up the app at `https://dts-bot.<your-subdomain>.workers.dev/m` in Safari (passkey / Face ID). `/status`, `/check`,
+   `/killall`, `/flatten` and `/resume` then work from the app, for you only.
 
 ## Safety rules built in
 
@@ -35,8 +37,8 @@ Your TradingView alerts, executed on Paradex by a bot that runs in **your own Cl
 - `/killall` halts and cancels every order; `/flatten` closes positions with capped reduce-only orders, never market orders.
 - `/health` shows which secrets are set, by name only, never their values.
 - `PARADEX_KILL_PRIVATE_KEY` (a second trade-only subkey for the kill switch) is required before real money.
-
-Not built yet: a reduce-only disaster stop resting at Paradex for every position. Required before real money.
+- Every open position carries one reduce-only disaster stop resting at Paradex (`DISASTER_STOP_BPS`); `/killall` cancels
+  one by one and keeps it.
 
 ## Tests
 

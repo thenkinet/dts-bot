@@ -28,6 +28,20 @@ await t('/health lists secret names, never values; "later" counts as missing', a
   assert.deepEqual(SECRET_NAMES.length, 5);
 });
 
+await t('PR #209: /probe, /binance and /egress need the admin token and start nothing without it', async () => {
+  calls.length = 0;
+  let engineCalls = 0;
+  const env = { ...base, ENGINE: { idFromName: () => 'id', get: () => ({ fetch: async () => { engineCalls++; return Response.json({}); } }) } };
+  for (const path of ['/probe', '/binance', '/egress']) {
+    for (const headers of [{}, { 'x-admin-token': 'wrong' }, { 'x-admin-token': '' }]) {
+      const r = await worker.fetch(req(path, { headers }), env);
+      assert.equal(r.status, 403, `${path} ${JSON.stringify(headers)}`);
+    }
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(engineCalls, 0);
+});
+
 await t('/setup with a wrong admin token does not touch Telegram', async () => {
   calls.length = 0;
   const r = await worker.fetch(req('/setup', { method: 'POST', body: new URLSearchParams({ token: 'wrong' }) }), base);

@@ -1,8 +1,8 @@
 // DTS bot Worker. Routes:
 //   GET  /health     liveness, plus which secrets are set (names only, never values)
-//   GET  /probe      can Cloudflare reach Paradex and Binance, near the caller and from the engine? No key needed
-//   GET  /binance    can Cloudflare receive Binance's live streams (WebSocket), from the engine and near the caller? Read-only, no key
-//   GET  /egress     from the engine: which country we are seen from (normal path and Gateway path), does Binance perp answer, other perps. Read-only, no key
+//   GET  /probe      can Cloudflare reach Paradex and Binance, near the caller and from the engine? (header x-admin-token, PR #209)
+//   GET  /binance    can Cloudflare receive Binance's live streams (WebSocket), from the engine and near the caller? Read-only (header x-admin-token, PR #209)
+//   GET  /egress     from the engine: which country we are seen from (normal path and Gateway path), does Binance perp answer, other perps. Read-only (header x-admin-token, PR #209)
 //   GET  /setup      one-time page: links Telegram to this bot (asks for the admin token)
 //   GET  /check      the Paradex check: tiny orders far from the price, cancelled (header x-admin-token required)
 //   (POST /alert, /tick and /signal answer 503 unless WEBHOOKS = "on")
@@ -110,6 +110,12 @@ export default {
       return out.ok
         ? page('Telegram linked', `<p class="ok">Done. Now open your bot in Telegram and send <b>/start</b>.</p>`)
         : page('Not linked', `<p class="bad">Telegram refused: ${esc(out.description || r.status)}. Check the bot token in Cloudflare.</p>`);
+    }
+
+    // PR #209 (audit): these three make the ENGINE open sockets and fetches, so a stranger with the URL must not
+    // be able to call them. The app and Telegram commands (/binance, /egress) call the same code directly, not here.
+    if (['/probe', '/binance', '/egress'].includes(url.pathname) && !safeEqual(request.headers.get('x-admin-token'), env.ADMIN_TOKEN)) {
+      return new Response('forbidden', { status: 403 });
     }
 
     if (url.pathname === '/probe') {

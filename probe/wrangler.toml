@@ -3,7 +3,12 @@
 name = "dts-probe"
 main = "src/index.js"
 compatibility_date = "2026-10-01"
-workers_dev = true
+# PR #209 (audit): NO public address. dts-bot reaches this Worker only through its PERP_RELAY service binding
+# (/perp, /rest, /hop, /reroll), which keeps working. Before this, anyone with the URL could open relay sockets,
+# wake the paid containers, re-roll a slot or start a race test. The text pages (/, /slots, /race) are no longer
+# reachable from a browser.
+workers_dev = false
+preview_urls = false
 
 # Route 2: a Cloudflare Container (smallest size, one instance at most) that calls out itself.
 [[containers]]

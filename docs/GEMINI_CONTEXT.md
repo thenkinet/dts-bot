@@ -84,18 +84,19 @@ URLs carrying tokens, webhook URLs and high-entropy strings.
 
 ## 6. Audit findings (13 Dec 2026), with Claude's check
 
-"Verified" = Claude read the code and confirmed it. "Unverified" = plausible, not yet checked. None is fixed yet.
+"Verified" = Claude read the code and confirmed it. "Unverified" = plausible, not yet checked. Items 1 to 7 of
+"Fix soon" were fixed in PR #209 (with tests); everything else is still open.
 
-### Fix soon (affects the running system)
+### Fix soon (affects the running system): 1 to 7 FIXED in PR #209
 
 | # | Where | Issue | Claude |
 |---|---|---|---|
 | 1 | `src/worker.js` `/probe`, `/binance`, `/egress` | No admin token: anyone with the URL can make the Engine DO open sockets and fetches | Verified, agree |
-| 2 | `probe/wrangler.toml` (`workers_dev = true`), `probe/src/index.js` | `dts-probe` is public with no auth: anyone can open relay sockets, wake paid containers, `/reroll`, `/race` | Verified, agree (the bot reaches it through the `PERP_RELAY` service binding) |
+| 2 | `probe/wrangler.toml` (`workers_dev = true`), `probe/src/index.js` | `dts-probe` is public with no auth: anyone can open relay sockets, wake paid containers, `/reroll`, `/race` | Verified, agree. PR #209: `workers_dev = false`, `preview_urls = false`; the bot still reaches it through the `PERP_RELAY` service binding |
 | 3 | `probe/container/probe.mjs` ~l.223 | Relay clients have no `'error'` listener: one bad client can crash the container and the perp feed | Verified, agree |
-| 4 | `src/race.js` `trim()` | `splice(0, i)` on an array of up to 100k samples, run on each Binance trade sample: O(n) work in a feed handler | Verified, partly (cost per call is small but it is hot-path work; a freeze suspect) |
+| 4 | `src/race.js` `trim()` | `splice(0, i)` on an array of up to 100k samples, run on each Binance trade sample: O(n) work in a feed handler | Verified, partly (cost per call is small but it is hot-path work; a freeze suspect). PR #209: trims at most every 10 s |
 | 5 | `src/engine.js` l.226 | The finished depth-size test (`DepthSizer`) still runs on every book update for 3 h after each restart | Verified, agree |
-| 6 | `src/cro-do.js` l.108 | `guardedAt` is saved before `guard()` runs, so one transient Paradex error means no second try for the whole silence | Verified, agree (keep LIMIT-only cancels) |
+| 6 | `src/cro-do.js` l.108 | `guardedAt` is saved before `guard()` runs, so one transient Paradex error means no second try for the whole silence | Verified, agree (keep LIMIT-only cancels). PR #209: up to 3 tries per silence, then a CRITICAL alert |
 | 7 | `README.md` l.27 | Tells the owner to put Telegram ids in `wrangler.toml` by PR, against rule 4; README also out of date | Verified, agree |
 | 8 | `src/app/store.js`, `src/app/routes.js` | Expired login challenges never swept; `login/start` is unauthenticated, so storage can grow | Unverified |
 

@@ -114,6 +114,22 @@ const burst = await Promise.all([1, 2, 3, 4].map(() => fetch('http://127.0.0.1:8
 assert.deepEqual(burst.sort(), [200, 200, 200, 429], 'at most REST_PER_S a second');
 const st = await (await fetch('http://127.0.0.1:8080/where')).json();
 assert.equal(st.rest.calls, 4); assert.equal(st.rest.refused, 3); assert.equal(st.rest.limited, 1); assert.equal(st.rest.lastWeight, '7');
+// PR #209: a client that breaks the WebSocket protocol (here: an unmasked frame, which 'ws' rejects with an
+// 'error' event) must not crash the container. Before the fix this threw and killed the process.
+{
+  const net = await import('node:net');
+  const sock = net.connect(8080, '127.0.0.1');
+  await new Promise((r) => sock.once('connect', r));
+  sock.write('GET /perp?slot=relay-3&symbol=btcusdt HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+    + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+  await new Promise((r) => setTimeout(r, 200));
+  sock.write(Buffer.from([0x81, 0x02, 0x68, 0x69]));   // a text frame "hi" WITHOUT the mask a client must set
+  await new Promise((r) => setTimeout(r, 300));
+  sock.destroy();
+  assert.equal(child.exitCode, null, 'the relay is still running after a bad client');
+  const w = await (await fetch('http://127.0.0.1:8080/where')).json();
+  assert.ok(w.relay.clientErrors >= 1, `the bad client was counted (${w.relay.clientErrors})`);
+}
 // PR #158: Cloudflare's stop is a SIGTERM; the relay must really exit on it (it used to ignore it as PID 1).
 const exited = new Promise((res) => child.once('exit', (code, sig) => res({ code, sig })));
 child.kill('SIGTERM');
