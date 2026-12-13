@@ -1,0 +1,14 @@
+# dts-signals
+
+The signals room of the DTS bot (design: `architecture/dts-signals-inside-our-system.pdf` in the project files).
+Signals are computed here from our own data, beside the engine, never inside it. It never trades and holds no Paradex key.
+
+| Step | What |
+|---|---|
+| PR #210 (step 1) | Listening only: Binance perp (relay tap, 250 ms bundles), Binance spot, Hyperliquid, Paradex. Measures messages, delays, CPU and cost. Sends nothing. |
+| step 2 | First signal in shadow: volume bars + directional VPIN (maths from the DTS Signals project, in `signals/lib/`) |
+| step 3 | The engine reads contract v2 from here, paper slots only |
+
+Folders: `src/` = the room shell (DTS Execution). `lib/` and `strategies/` (from step 2) = signal maths and rules (DTS Signals).
+Status: `lookups/signals/latest.txt` in the `dts-archive` bucket, every minute. Switch: `ROOM = "off"`.
+Deployed by its own Workers Builds project (root directory `signals`).

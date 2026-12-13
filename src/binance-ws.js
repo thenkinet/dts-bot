@@ -47,9 +47,11 @@ export function binanceSockets({ symbol = 'BTCUSDT', onEvent, fetchFn, now, setT
 // Futures messages carry E (event time), so the age on arrival here includes the relay hop.
 // onEvent({ kind: 'perpBbo'|'perpTrade'|'perpRelay', symbol, bid, ask, price, size, side, exchTs, at })
 export const PERP_RELAY_URL = 'https://dts-probe/perp';
-export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEvent, now, setTimer }) {
+// PR #210: extra = more query text (the signals room's "&tap=1&batch=250"), silentMs = how long silence means a dead
+// link. Both default to the engine's own values, so the engine's socket is unchanged.
+export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEvent, now, setTimer, extra = '', silentMs = 10_000 }) {
   // PR #136: pack=1 = the relay may send [best bid/ask, trade] as one message (fewer billed messages, no wait).
-  const url = `${PERP_RELAY_URL}?slot=${encodeURIComponent(slot)}&symbol=${symbol.toLowerCase()}&pack=1`;
+  const url = `${PERP_RELAY_URL}?slot=${encodeURIComponent(slot)}&symbol=${symbol.toLowerCase()}&pack=1${extra}`;
   // PR #136: on a reconnect, "auto" is told the slot the relay's hello named (last=), so dts-probe asks that
   // container first instead of starting all 5 (each start is billed).
   let last = null;
@@ -58,7 +60,7 @@ export function binancePerpSocket({ relayFetch, slot, symbol = 'BTCUSDT', onEven
   return new Socket({
     // silentMs (PR #59): the relay sends ~200 messages a second, so 10 s of silence means the container
     // or its Binance link is stuck: drop and reconnect (a restarted container is picked again by "auto").
-    name: `binance perp (relay ${slot})`, url, fetchFn: fetchLast, now, setTimer, silentMs: 10_000,
+    name: `binance perp (relay ${slot})`, url, fetchFn: fetchLast, now, setTimer, silentMs,
     onText(text, at) {
       let m; try { m = JSON.parse(text); } catch { return; }
       for (const one of Array.isArray(m) ? m : [m]) perpMessage(one, at, seen);   // PR #136: a packed list, in order
@@ -77,7 +79,7 @@ function perpMessage(m, at, onEvent) {
     // PR #161: every 30 s, how busy the relay container is (watched by relay-watch.js, kept by the black box).
     const n = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     onEvent({ kind: 'perpRelayHealth', symbol: '', slot: String(m.slot || '?'), vcpu: n(m.vcpu), cpuPct: n(m.cpuPct), loopLagMs: n(m.loopLagMs), ratePerS: n(m.ratePerS), ageMs: n(m.ageMs),
-      where: m.where ? String(m.where) : null, binanceRttMs: n(m.binanceRttMs), at });   // PR #176: city + round trip to Binance
+      where: m.where ? String(m.where) : null, binanceRttMs: n(m.binanceRttMs), ...(m.tap ? { tapDropped: n(m.tapDropped) } : {}), at });   // PR #210: a signals-room tap also says how much it dropped   // PR #176: city + round trip to Binance
   } else if (m.e === 'bookTicker' && Number(m.b) > 0 && Number(m.a) > 0) {
     onEvent({ kind: 'perpBbo', symbol: sym, bid: Number(m.b), ask: Number(m.a), bidSize: Number(m.B), askSize: Number(m.A), exchTs: ts, at });
   } else if (m.e === 'aggTrade' && Number(m.p) > 0) {

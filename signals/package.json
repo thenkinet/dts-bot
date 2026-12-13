@@ -1,0 +1,14 @@
+{
+  "name": "dts-signals",
+  "private": true,
+  "type": "module",
+  "description": "The DTS signals room: signals computed from our own data, beside the engine. Never trades.",
+  "scripts": {
+    "test": "cd .. && node --import ./test/stubs/register.mjs signals/test/room.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "license": "Apache-2.0"
+}

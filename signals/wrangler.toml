@@ -1,0 +1,43 @@
+# dts-signals: the "signals room" Worker (PR #210, design architecture/dts-signals-inside-our-system.pdf, Thierry 13 Dec 2026).
+# Signals are computed from our OWN data here, beside the engine, never inside it (nothing may slow the trading path).
+# STEP 1 = listening only: it opens its own read-only feeds and measures them (messages, delays, CPU, cost). It sends
+# nothing to the engine yet. It holds NO Paradex key and no order code: it can never place, change or cancel an order.
+# Deployed by its own Workers Builds project (root directory "signals"), like desk/ and probe/, so a failed deploy here
+# never blocks the bot. No public address.
+name = "dts-signals"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+
+# The room: one Durable Object, kept near Tokyo (the engine and the feeds are there).
+[[durable_objects.bindings]]
+name = "ROOM_DO"
+class_name = "SignalsRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalsRoom"]
+
+# The Binance perp comes through our Tokyo relay (Cloudflare itself is refused by Binance's perp). The room is a "tap":
+# it gets a copy of what the engine's relay connection already reads, in bundles, and opens no Binance connection there.
+[[services]]
+binding = "PERP_RELAY"
+service = "dts-probe"
+
+# The room's status, once a minute, as a look-up file (lookups/signals/latest.txt), like the bot's other look-ups.
+[[r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "dts-archive"
+
+# Every minute: make sure the room is running (after a deploy or a Cloudflare restart).
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+ROOM = "on"                 # "off" = the room closes its feeds and stays quiet (switch, applies within a minute)
+PERP_RELAY_SLOT = "small-0" # the engine's relay slot; the tap never wakes it
+RELAY_BATCH_MS = "250"      # Binance perp bundles: one message every 250 ms instead of ~100 a second (cost)
+
+[observability]
+enabled = true
