@@ -56,6 +56,7 @@ binding = "ARCHIVE"
 bucket_name = "dts-archive"
 
 [vars]
+RELAY_COPIES = "3"       # PR #206: Binance connections per perp stream, raced (first copy of each update wins); "1" = one connection (rollback; applies at the next container start)
 BOX_PASSTHROUGH = "on"   # PR #181 (cost): the small box passes the relay socket straight through (no second billed copy). "off" = old copy
 
 [observability]
