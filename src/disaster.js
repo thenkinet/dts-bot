@@ -61,6 +61,27 @@ export const describeStop = (s) => (s.action === 'none' ? 'Disaster stop: none n
   : s.action === 'cancelled' ? `Disaster stop: ${s.cancelled} cancelled (no position).`
   : `Disaster stop ${s.action}: ${s.side} ${s.size} if the mark price ${s.side === 'SELL' ? 'falls to' : 'rises to'} ${s.trigger}.`);
 
+// PR #212 (Thierry, 14 Dec 2026): one failed check is not an emergency. On 14 Dec at 04:32 UTC, the first minute after
+// Paradex maintenance, "GET /positions" answered HTTP 500 once; the bot was paused and flat, yet a CRITICAL went
+// out, repeated 3 times in the app and ended on the Telegram backup. Now the minute check raises CRITICAL only
+// after STOP_FAIL_RUNS failures in a row (about 3 min); a single Paradex hiccup is only logged. Once it works
+// again after a CRITICAL, an INFO says so, and the next failure can alert again (before, an identical error
+// text was never alerted twice).
+export const STOP_FAIL_RUNS = 3;
+// w: the watch state kept between minutes ({} to start). err: the error of this minute's check, or null if it
+// worked. Returns { level, text } to alert, or null.
+export function stopCheckAlert(w, err) {
+  if (!err) {
+    const was = w.alerted;
+    w.fails = 0; w.alerted = false; w.msg = null;
+    return was ? { level: 'info', text: 'RECONCILE: disaster stop check works again (Paradex answers).' } : null;
+  }
+  w.fails = (w.fails || 0) + 1; w.msg = String(err?.message || err).slice(0, 200);
+  if (w.fails < STOP_FAIL_RUNS || w.alerted) return null;
+  w.alerted = true;
+  return { level: 'critical', text: `RECONCILE: DISASTER STOP FAILED ${w.fails} checks in a row (about ${w.fails} min): ${w.msg}` };
+}
+
 // PR #202: cancelling while KEEPING the stop losses.
 // Paradex changed "cancel all orders in one market" on 9 Dec 2026 (changelog v1.175.2): it now also cancels
 // untriggered stop and TP/SL orders and orders still in the speed bump. Calling it on a kill would wipe the
