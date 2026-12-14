@@ -127,18 +127,40 @@ export async function routeLatencytest(eng, url, request) {
   const listen = feedSees ? (fn) => h.feed.listenOrders(fn) : null;
   const px = retail ? eng.pxRetail(sub) : eng.px();
   const retailOpts = retail ? { retail: true, ioc: true, spacingMs: 500, gapMs: 3000, pollMs: 20, account: sub ? 'Retail subaccount' : 'main account' } : {};
-  eng._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, ...retailOpts,
+  // PR #214: Paradex's server time (public, no key), to put the one-way legs on Paradex's clock.
+  const base = BASES[env.PARADEX_ENV || 'prod'] || BASES.prod;
+  const serverTime = async () => { const x = await fetch(`${base}/system/time`); return x.ok ? Number((await x.json())?.server_time) : null; };
+  eng._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, serverTime, ...retailOpts,
     stop: async () => {
       const c = await controlCall(env, '');
       if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
       if (!paused && c.halted) return 'the bot was halted';
       return null;
     } })
-    .then((r) => { st.put('latencytest:last', { at: Date.now(), ...r }); return answerInApp(env, retail ? '/latencytest retail go' : '/latencytest go', describeLatencyTest(r)); })
+    .then(async (r) => {
+      const at = Date.now(), cmd = retail ? '/latencytest retail go' : '/latencytest go', text = describeLatencyTest(r);
+      st.put('latencytest:last', { at, ...r });
+      await archiveLatencyTest(env, at, cmd, text, r);
+      return answerInApp(env, cmd, text);
+    })
     .catch((e) => alert(env, 'warning', `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
     .finally(() => { eng._latencyTest = null; });
   eng.ctx.waitUntil(eng._latencyTest);
   return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+}
+
+// PR #214: the latency test's table also goes to the private R2 archive (lookups/latencytest/), so Claude reads it
+// there (never asks Thierry to copy it). The .json keeps every single timing.
+export const LATENCYTEST_KEY = 'lookups/latencytest/';
+export async function archiveLatencyTest(env, at, cmd, text, r) {
+  if (!env.ARCHIVE) return;
+  const iso = new Date(at).toISOString(), day = `${iso.slice(0, 10)}/${iso.slice(11, 19).replace(/:/g, '')}`;
+  const head = `${cmd} · ${iso.replace('T', ' ').slice(0, 19)} UTC · via app\n${'-'.repeat(60)}\n`;
+  const txt = { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }, js = { httpMetadata: { contentType: 'application/json' } };
+  await Promise.all([
+    env.ARCHIVE.put(`${LATENCYTEST_KEY}latest.txt`, head + text + '\n', txt), env.ARCHIVE.put(`${LATENCYTEST_KEY}${day}.txt`, head + text + '\n', txt),
+    env.ARCHIVE.put(`${LATENCYTEST_KEY}latest.json`, JSON.stringify({ at, cmd, ...r }), js), env.ARCHIVE.put(`${LATENCYTEST_KEY}${day}.json`, JSON.stringify({ at, cmd, ...r }), js),
+  ]).catch(() => {});
 }
 
 // PR #197: a test's answer (latency test, rules test) goes to the DTS app: a result under Commands > Results (kept
