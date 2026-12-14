@@ -106,7 +106,9 @@ const relay = { clients: 0, messages: 0, sent: 0, merged: 0, packed: 0, skipped:
 const UP_RETRY_MS = Number(process.env.RELAY_UP_RETRY_MS || 250);       // PR #203: first reopen of a lost Binance connection
 const UP_GIVE_UP_MS = Number(process.env.RELAY_UP_GIVE_UP_MS || 20_000); // ...and how long to keep trying before closing the engine's feed
 // PR #206: connections per Binance stream, raced (first copy wins). 1 = the old single connection (rollback).
-const UP_COPIES = Math.min(Math.max(Math.floor(Number(process.env.RELAY_COPIES) || 3), 1), 5);
+// PR #212 (Thierry 14 Dec): default 2. A day on 3 (13 Dec) removed the ~1 s freezes but made 1 update in 100 arrive
+// 57-114 ms late (16-23 ms before), likely the relay's extra work reading every update 3 times (unverified).
+const UP_COPIES = Math.min(Math.max(Math.floor(Number(process.env.RELAY_COPIES) || 2), 1), 5);
 const UP_ID = { bookTicker: /"u":(\d+)/, aggTrade: /"a":(\d+)/ };
 // PR #55: how busy the container is, over the last 10 s. cpuPct = CPU time used / wall time, in % of
 // one core (a "lite" container gets 1/16 of a core, about 6%); loopLagMs = the worst delay of a 100 ms
