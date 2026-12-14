@@ -25,7 +25,7 @@ fake.on('connection', (ws, req) => {
 // PR #70: a fake Binance REST on port 9102 that records what reaches it.
 const restSeen = [];
 const fakeRest = http.createServer((req, res) => { restSeen.push({ url: req.url, key: req.headers['x-mbx-apikey'] || null }); res.writeHead(200, { 'content-type': 'application/json', 'x-mbx-used-weight-1m': '7' }); res.end(JSON.stringify({ symbol: 'BTCUSDT', openInterest: '81234.5', time: 1 })); }).listen(9102);
-const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101', BINANCE_REST: 'http://127.0.0.1:9102', REST_PER_S: '3', RELAY_HEALTH_MS: '200', RELAY_VCPU: '1', RELAY_UP_GIVE_UP_MS: '800', RELAY_UP_RETRY_MS: '100' }, stdio: 'inherit' });
+const child = spawn(process.execPath, ['probe.mjs'], { cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, BINANCE_FSTREAM: 'ws://127.0.0.1:9101', BINANCE_REST: 'http://127.0.0.1:9102', REST_PER_S: '3', RELAY_HEALTH_MS: '200', RELAY_VCPU: '1', RELAY_UP_GIVE_UP_MS: '800', RELAY_UP_RETRY_MS: '100', RELAY_COPIES: '3' }, stdio: 'inherit' });
 await new Promise((r) => setTimeout(r, 400));
 const got = [];
 const c = new WebSocket('ws://127.0.0.1:8080/perp?slot=relay-3&symbol=btcusdt');
