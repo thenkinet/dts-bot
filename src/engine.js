@@ -6,7 +6,7 @@ import { specFromEnv, SPEC_REFRESH_MS, applyRpiFee } from './market-spec.js';
 import { warmPedersen } from './paradex-sign.js';
 import { executeSignal, signedPosition, DEFAULTS } from './executor.js';
 import { toInt8, fromInt8 } from './paradex-client.js';
-import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS } from './disaster.js';
+import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS, stopCheckAlert } from './disaster.js';
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport } from './market-watch.js';
 import { BusyGauge } from './busy.js';
 import { BlackBox, BB_BEAT_MS, BB_STALL_MS, BB_FREEZE_MS, BB_SLOW_MS, safePath } from './blackbox.js';
@@ -906,13 +906,18 @@ export class Engine extends DurableObject {
     // the first check after "ok" puts back any stop Paradex removed, and says so.
     const ps = this._h1?.paradexState?.status;
     if (!ps || ps === 'ok') {
+      // PR #212: CRITICAL only after 3 failed minutes in a row; one Paradex hiccup is only logged.
+      const w = (this._stopWatch ||= {});
+      let err = null;
       try {
         const s = await syncDisasterStop(this.px(), env.MARKET, { bps: stopBps(env) });
         if (s.action === 'placed' || s.action === 'cancelled') await alert(env, 'info', `RECONCILE: ${describeStop(s)}`);
       } catch (e) {
-        const msg = String(e.message || e).slice(0, 200);
-        if ((await st.get('stopAlerted')) !== msg) { await st.put('stopAlerted', msg); await alert(env, 'critical', `RECONCILE: DISASTER STOP FAILED: ${msg}`); }
+        err = e;
+        console.log(JSON.stringify({ event: 'disaster.check_failed', run: (w.fails || 0) + 1, error: String(e.message || e).slice(0, 200) }));
       }
+      const a = stopCheckAlert(w, err);
+      if (a) await alert(env, a.level, a.text);
     }
     // Every minute: one Paradex sample for /spread (book, response time), kept 24 hours. Never blocks the rest.
     try {

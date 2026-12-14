@@ -1,5 +1,5 @@
 // Disaster stop tests with a scripted exchange. Run: npm run test:disaster
-import { syncDisasterStop, stopTrigger, describeStop } from '../src/disaster.js';
+import { syncDisasterStop, stopTrigger, describeStop, stopCheckAlert } from '../src/disaster.js';
 import { orderHash, quantize8 } from '../src/paradex-sign.js';
 
 let fail = 0;
@@ -64,6 +64,19 @@ check('Telegram wording', /falls to 57950/.test(describeStop({ action: 'placed',
 const h1 = orderHash('PRIVATE_SN_PARACLEAR_MAINNET', '0x1', { timestamp: 1, market: 'BTC-USD-PERP', side: 'SELL', orderType: 'STOP_MARKET', size: '0.0002', price: undefined });
 const h2 = orderHash('PRIVATE_SN_PARACLEAR_MAINNET', '0x1', { timestamp: 1, market: 'BTC-USD-PERP', side: 'SELL', orderType: 'STOP_MARKET', size: '0.0002', price: '0' });
 check('STOP_MARKET signs price 0 whatever price is passed', h1 === h2 && quantize8('0') === '0');
+
+// PR #212: one failed minute is not CRITICAL; three in a row are, once; recovery says so.
+{ const w = {}, e = new Error('GET /positions -> HTTP 500');
+  const a1 = stopCheckAlert(w, e), a2 = stopCheckAlert(w, e), a3 = stopCheckAlert(w, e), a4 = stopCheckAlert(w, e);
+  check('1st and 2nd failed check: no alert', a1 === null && a2 === null);
+  check('3rd failed check in a row: one CRITICAL', a3?.level === 'critical' && /3 checks in a row/.test(a3.text) && /HTTP 500/.test(a3.text));
+  check('4th failed check: not repeated', a4 === null);
+  const ok = stopCheckAlert(w, null);
+  check('check works again after a CRITICAL: INFO', ok?.level === 'info');
+  check('same error later alerts again after 3 runs', stopCheckAlert(w, e) === null && stopCheckAlert(w, e) === null && stopCheckAlert(w, e)?.level === 'critical'); }
+{ const w = {};
+  stopCheckAlert(w, new Error('x'));
+  check('one hiccup then OK: nothing at all', stopCheckAlert(w, null) === null && stopCheckAlert(w, new Error('x')) === null); }
 
 console.log(fail ? `\n${fail} disaster check(s) failed` : '\nAll disaster-stop checks passed');
 process.exit(fail ? 1 : 0);
