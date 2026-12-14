@@ -19,8 +19,18 @@
 // between actions. When our orders feed cannot see the account (a separate Retail subaccount), each
 // order is read back every pollMs instead.
 import { floorToTick, ceilToStep } from './paradex-client.js';
+import { measure } from './clock-watch.js';
 
-export const LATENCY_TEST_MAX_CYCLES = 10;
+// PR #214 (Thierry 14 Dec: "a table like Polymarket's"): up to 50 Pro cycles (Pro limit 800/s, so no budget issue),
+// min/p50/p95/p99/max per leg, and the one-way legs read on Paradex's own clock:
+//   send -> Paradex place stamp    the order's created_at, minus our send time (clock gap taken out)
+//   send -> Paradex cancel stamp   the CLOSED update's last_updated_at, minus our cancel time
+//   Paradex place -> private WS     our arrival of the first orders-feed update, minus created_at
+//   Paradex cancel -> private WS    our arrival of the CLOSED update, minus its last_updated_at
+// The clock gap (Paradex minus ours) is measured NTP-style on /system/time before the first cycle and every 10
+// cycles (best of 3); its error (half the best round trip, ~3-4 ms) is shown with the table.
+export const LATENCY_TEST_MAX_CYCLES = 50;
+export const CLOCK_EVERY_CYCLES = 10;
 export const RETAIL_TEST_MAX_CYCLES = 5;   // 3 orders a cycle (post-only, cancel, IOC) stays far under 30 a minute
 // Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29):
 // about 23-27 ms before PR #56, about 4 ms after (fast Pedersen tables, constant parts hashed once).
@@ -29,23 +39,26 @@ export const SIGN_MS_OFFLINE = 4;
 const OPEN = new Set(['OPEN']);
 
 const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
+const r1 = (x) => Math.round(x * 10) / 10;
+export const legStats = (a) => ({ n: a.length, min: a.length ? Math.min(...a) : null, p50: pct(a, 0.5), p95: pct(a, 0.95), p99: pct(a, 0.99), max: a.length ? Math.max(...a) : null });
+const stampOf = (x) => { const v = Number(x); return Number.isFinite(v) && v > 1e12 ? v : null; };   // a ms stamp, or null
 
 // Waits for an update on our orders feed that matches. listen(fn) registers fn(order, at) and returns
-// a function that unregisters it. Resolves with the arrival time, or null after timeoutMs.
+// a function that unregisters it. Resolves with { at: arrival time, o: the update }, or null after timeoutMs.
 function waitFor(listen, match, { timeoutMs, setTimer }) {
   return new Promise((resolve) => {
     let done = false, off = () => {};
     const finish = (v) => { if (!done) { done = true; off(); resolve(v); } };
-    off = listen((o, at) => { if (match(o)) finish(at); });
+    off = listen((o, at) => { if (match(o)) finish({ at, o }); });
     setTimer(() => finish(null), timeoutMs);
   });
 }
 
-// Reads an order back every pollMs until match(order) or timeoutMs; resolves with the time, or null.
+// Reads an order back every pollMs until match(order) or timeoutMs; resolves with { at, o }, or null.
 async function pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) {
   const end = now() + timeoutMs;
   while (now() < end) {
-    try { const o = await px.getOrder(id); if (match(o)) return now(); } catch { /* not visible yet */ }
+    try { const o = await px.getOrder(id); if (match(o)) return { at: now(), o }; } catch { /* not visible yet */ }
     await sleep(pollMs);
   }
   return null;
@@ -59,7 +72,7 @@ async function pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) {
 // cannot fill; spacingMs: pause before each cancel and IOC (Retail: 3 orders a second at most).
 export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, stop = async () => null, now = () => Date.now(),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), setTimer = (f, ms) => setTimeout(f, ms), timeoutMs = 5000, gapMs = 1000,
-  retail = false, ioc = false, spacingMs = 0, pollMs = null, account = null }) {
+  retail = false, ioc = false, spacingMs = 0, pollMs = null, account = null, serverTime = null }) {
   const n = Math.max(1, Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.floor(Number(cycles) || 5)));
   const poll = !listen && pollMs > 0 && px.getOrder ? (id, match) => pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) : null;
   const spec = await px.market(market);
@@ -74,7 +87,15 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
   // Log in first, so the first cycle doesn't carry the login's round trips.
   if (px.ensureLogin) await px.ensureLogin();
   if (retail) px.headerLog = {};   // PR #71: keep Paradex's reply headers (any rate-limit counters?)
-  const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [], iocAck: [], iocDone: [] };
+  const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [], iocAck: [], iocDone: [],
+    placeStamp: [], cancelStamp: [], stampToSeen: [], cancelStampToGone: [] };
+  // PR #214: Paradex clock minus ours (serverTime: async () => Paradex's /system/time in ms). Null = one-way legs skipped.
+  let clock = null; const clocks = [];
+  const reclock = async () => {
+    if (!serverTime) return;
+    const m = await measure(serverTime, now).catch(() => null);
+    if (m) { clock = m; clocks.push(m); }
+  };
   const open = new Map();    // id -> clientId, orders not yet confirmed closed
   const errors = [];
   const watch = listen ? (match) => waitFor(listen, match, { timeoutMs, setTimer }) : () => Promise.resolve(null);
@@ -82,6 +103,8 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
     for (let i = 0; i < n; i++) {
       const why = await stop();
       if (why) { errors.push(`stopped before cycle ${i + 1}: ${why}`); break; }
+      if (i % CLOCK_EVERY_CYCLES === 0) await reclock();
+      const off = clock ? clock.offsetMs : null;   // venue stamp - off = the same moment on our clock
       const clientId = `dts-lat-${now()}-${i}`;
       const isMine = (o) => o?.client_id === clientId;
       const seen = watch((o) => isMine(o));
@@ -94,19 +117,31 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       const tAck = now();
       open.set(r.id, clientId);
       legs.placeAck.push(tAck - t0);
-      const [tSeen, tResting] = poll
+      const [wSeen, wResting] = poll
         ? [await poll(r.id, (o) => Boolean(o?.status)), await poll(r.id, (o) => OPEN.has(o?.status))]
         : await Promise.all([seen, resting]);
+      const tSeen = wSeen?.at ?? null, tResting = wResting?.at ?? null;
       if (tSeen != null) legs.placeSeen.push(tSeen - t0);
       if (tResting != null) legs.placeResting.push(tResting - t0);
+      const created = stampOf(r.created_at) ?? stampOf(wSeen?.o?.created_at);
+      if (off != null && created != null) {
+        legs.placeStamp.push(r1(created - off - t0));
+        if (tSeen != null && !poll) legs.stampToSeen.push(r1(tSeen - (created - off)));
+      }
 
       if (spacingMs) await sleep(spacingMs);
       const gone = watch((o) => (o?.id === r.id || isMine(o)) && o.status === 'CLOSED');
       const c0 = now();
       try { await px.cancelOrder(r.id); } catch (e) { errors.push(`cancel ${i + 1}: ${String(e.message || e).slice(0, 100)}`); }
       legs.cancelAck.push(now() - c0);
-      const tGone = poll ? await poll(r.id, (o) => o?.status === 'CLOSED') : await gone;
+      const wGone = poll ? await poll(r.id, (o) => o?.status === 'CLOSED') : await gone;
+      const tGone = wGone?.at ?? null;
       if (tGone != null) { legs.cancelGone.push(tGone - c0); open.delete(r.id); }
+      const closedAt = stampOf(wGone?.o?.last_updated_at);
+      if (off != null && closedAt != null) {
+        legs.cancelStamp.push(r1(closedAt - off - c0));
+        if (!poll) legs.cancelStampToGone.push(r1(tGone - (closedAt - off)));
+      }
 
       // Retail: one IOC BUY at the same far price. It cannot fill; Paradex closes it at once (after the bump).
       if (ioc) {
@@ -120,7 +155,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
         } catch (e) { errors.push(`IOC ${i + 1}: ${String(e.message || e).slice(0, 100)}`); break; }
         legs.iocAck.push(now() - i0);
         open.set(ri.id, iocId);
-        const tDone = poll ? await poll(ri.id, (o) => o?.status === 'CLOSED') : await done;
+        const tDone = (poll ? await poll(ri.id, (o) => o?.status === 'CLOSED') : await done)?.at ?? null;
         if (tDone != null) { legs.iocDone.push(tDone - i0); open.delete(ri.id); }
       }
       if (i < n - 1) await sleep(gapMs);
@@ -136,10 +171,12 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       } catch (e) { errors.push(`clean-up ${id}: ${String(e.message || e).slice(0, 80)}`); }
     }
   }
-  const stats = Object.fromEntries(Object.entries(legs).map(([k, a]) => [k, { n: a.length, p50: pct(a, 0.5), p99: pct(a, 0.99), max: a.length ? Math.max(...a) : null }]));
+  const stats = Object.fromEntries(Object.entries(legs).map(([k, a]) => [k, legStats(a)]));
+  const clockGap = clocks.length ? { n: clocks.length, offsetMs: pct(clocks.map((c) => c.offsetMs), 0.5), errMs: Math.max(...clocks.map((c) => c.errMs)),
+    spreadMs: r1(Math.max(...clocks.map((c) => c.offsetMs)) - Math.min(...clocks.map((c) => c.offsetMs))) } : null;
   const headers = retail && px.headerLog ? px.headerLog : null;
   if (retail) px.headerLog = null;
-  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, errors, leftOpen: [...open.keys()], headers };
+  return { cycles: legs.placeAck.length, asked: n, size, price, feed: Boolean(listen), polled: Boolean(poll), retail, ioc, account, stats, clockGap, errors, leftOpen: [...open.keys()], headers, legs };
 }
 
 // PR #71: Paradex documents no way to read Retail rate-limit usage (3/s, 30/min, 500/h, 2,000/day per Paradex support). These
@@ -171,17 +208,27 @@ export function describeHeaders(log) {
 export function describeLatencyTest(r) {
   if (r.refused) return `Latency test refused: ${r.refused}`;
   const f = (x) => (x == null ? '-' : String(Math.round(x)));
-  const row = (label, s) => `${label.padEnd(17)}${[f(s.p50), f(s.p99), f(s.max)].map((x) => x.padStart(6)).join('')}${s.n < r.cycles ? `  (${s.n}/${r.cycles})` : ''}`;
+  const W = 31;
+  const row = (label, s) => (s ? `${label.padEnd(W)}${String(s.n).padStart(4)}${[s.min, s.p50, s.p95, s.p99, s.max].map((x) => f(x).padStart(6)).join('')}` : null);
+  const st = r.stats || {};
+  const oneWay = [
+    row('send -> Paradex place stamp *', st.placeStamp),
+    row('send -> Paradex cancel stamp *', st.cancelStamp),
+    row('Paradex place -> private WS *', st.stampToSeen),
+    row('Paradex cancel -> private WS *', st.cancelStampToGone),
+  ].filter((x, i) => x && [st.placeStamp, st.cancelStamp, st.stampToSeen, st.cancelStampToGone][i].n);
   const lines = [
     `${r.retail ? 'RETAIL latency test (interactive token, 300 ms speed bump expected)' : 'Latency test'}: ${r.cycles}/${r.asked} cycles, post-only BUY ${r.size} @ ${r.price} (10% below, cannot fill)${r.account ? `, ${r.account}` : ''}`,
-    `${'ms'.padEnd(17)}${['p50', 'p99', 'max'].map((x) => x.padStart(6)).join('')}`,
-    row('place -> ack', r.stats.placeAck),
-    row('place -> seen', r.stats.placeSeen),
-    row('place -> resting', r.stats.placeResting),
-    row('cancel -> ack', r.stats.cancelAck),
-    row('cancel -> gone', r.stats.cancelGone),
-    ...(r.ioc ? [row('IOC -> ack', r.stats.iocAck), row('IOC -> closed', r.stats.iocDone)] : []),
-  ];
+    `${'ms'.padEnd(W)}${'n'.padStart(4)}${['min', 'p50', 'p95', 'p99', 'max'].map((x) => x.padStart(6)).join('')}`,
+    row('POST /orders round trip (ack)', st.placeAck),
+    row('place -> seen on private WS', st.placeSeen),
+    row('place -> resting', st.placeResting),
+    row('DELETE /orders round trip (ack)', st.cancelAck),
+    row('cancel -> gone on private WS', st.cancelGone),
+    ...(r.ioc ? [row('IOC -> ack', st.iocAck), row('IOC -> closed', st.iocDone)] : []),
+    ...oneWay,
+  ].filter(Boolean);
+  if (oneWay.length && r.clockGap) lines.push(`* one-way, on Paradex's clock: Paradex runs ${f(r.clockGap.offsetMs)} ms ahead of ours (measured ${r.clockGap.n}x, error about ±${f(r.clockGap.errMs)} ms, moved ${f(r.clockGap.spreadMs)} ms during the test).`);
   lines.push(`Not included: our order signing, ~${SIGN_MS_OFFLINE} ms per order (measured offline; Cloudflare's clock doesn't count computation).`);
   if (r.retail) {
     const rest = r.stats.placeResting?.p50;

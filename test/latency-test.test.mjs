@@ -11,8 +11,8 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // A fake clock: every call to the fake exchange moves time on; feed updates arrive at set delays.
-function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, goneMs = 25, feed = true, cancelLost = 0, minNotional = '10' } = {}) {
-  let clock = 1_000_000;
+function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, goneMs = 25, feed = true, cancelLost = 0, minNotional = '10', ahead = null, placeOneWay = 6, cancelOneWay = 5 } = {}) {
+  let clock = 1_796_000_000_000;
   const listeners = new Set();
   const orders = new Map();
   const log = [];
@@ -27,27 +27,30 @@ function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, gon
     placeOrder: async (o) => {
       log.push(['place', o]);
       const id = `o${++n}`, t0 = clock;
-      orders.set(id, { id, client_id: o.clientId, status: 'NEW' });
+      const created_at = ahead == null ? undefined : t0 + placeOneWay + ahead;   // Paradex's clock runs `ahead` ms ahead of ours
+      orders.set(id, { id, client_id: o.clientId, status: 'NEW', created_at });
       if (feed) {
-        later(seenMs, () => emit({ id, client_id: o.clientId, status: 'NEW' }, t0 + seenMs));
-        later(restMs, () => { orders.get(id).status = 'OPEN'; emit({ id, client_id: o.clientId, status: 'OPEN' }, t0 + restMs); });
+        later(seenMs, () => emit({ id, client_id: o.clientId, status: 'NEW', created_at }, t0 + seenMs));
+        later(restMs, () => { orders.get(id).status = 'OPEN'; emit({ id, client_id: o.clientId, status: 'OPEN', created_at }, t0 + restMs); });
       }
       clock += ackMs; queueMicrotask(run);
-      return { id };
+      return { id, created_at };
     },
     cancelOrder: async (id) => {
       log.push(['cancel', id]);
       const t0 = clock; clock += cancelAckMs;
       if (lost > 0) { lost--; queueMicrotask(run); return {}; }                 // Paradex answered, but the order stays open
       const o = orders.get(id); o.status = 'CLOSED';
-      if (feed) { later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED' }, t0 + goneMs)); queueMicrotask(run); }
+      if (ahead != null) o.last_updated_at = t0 + cancelOneWay + ahead;
+      if (feed) { later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED', last_updated_at: o.last_updated_at }, t0 + goneMs)); queueMicrotask(run); }
       return {};
     },
     ensureLogin: async () => { log.push(['login']); },
     getOrder: async (id) => { log.push(['get', id]); return orders.get(id); },
   };
   const listen = feed ? (fn) => { listeners.add(fn); return () => listeners.delete(fn); } : null;
-  return { px, listen, log, orders, listeners, now: () => clock, sleep: async () => {}, setTimer: (f, ms) => later(ms, f) };
+  const serverTime = ahead == null ? null : async () => clock + ahead;
+  return { px, listen, log, orders, listeners, serverTime, now: () => clock, sleep: async () => {}, setTimer: (f, ms) => later(ms, f) };
 }
 
 await t('Latency test: each cycle places a post-only BUY 10% below, times every leg, cancels it before the next', async () => {
@@ -56,23 +59,46 @@ await t('Latency test: each cycle places a post-only BUY 10% below, times every 
   assert.equal(r.cycles, 3);
   assert.equal(r.price, '81000');
   assert.ok(Number(r.size) * 81000 >= 10, 'at least the minimum order');
-  assert.deepEqual(r.stats.placeAck, { n: 3, p50: 20, p99: 20, max: 20 });
-  assert.deepEqual(r.stats.placeSeen, { n: 3, p50: 30, p99: 30, max: 30 });
-  assert.deepEqual(r.stats.placeResting, { n: 3, p50: 35, p99: 35, max: 35 });
-  assert.deepEqual(r.stats.cancelAck, { n: 3, p50: 15, p99: 15, max: 15 });
-  assert.deepEqual(r.stats.cancelGone, { n: 3, p50: 25, p99: 25, max: 25 });
+  assert.deepEqual(r.stats.placeAck, { n: 3, min: 20, p50: 20, p95: 20, p99: 20, max: 20 });
+  assert.deepEqual(r.stats.placeSeen, { n: 3, min: 30, p50: 30, p95: 30, p99: 30, max: 30 });
+  assert.deepEqual(r.stats.placeResting, { n: 3, min: 35, p50: 35, p95: 35, p99: 35, max: 35 });
+  assert.deepEqual(r.stats.cancelAck, { n: 3, min: 15, p50: 15, p95: 15, p99: 15, max: 15 });
+  assert.deepEqual(r.stats.cancelGone, { n: 3, min: 25, p50: 25, p95: 25, p99: 25, max: 25 });
   assert.deepEqual(r.leftOpen, []);
   const places = v.log.filter(([k]) => k === 'place').map(([, o]) => o);
   for (const o of places) assert.deepEqual({ side: o.side, type: o.type, instruction: o.instruction, price: o.price }, { side: 'BUY', type: 'LIMIT', instruction: 'POST_ONLY', price: '81000' });
   assert.deepEqual(v.log.map(([k]) => k), ['login', 'place', 'cancel', 'place', 'cancel', 'place', 'cancel'], 'one order at a time');
   assert.equal(v.listeners.size, 0, 'no listener left behind');
   const text = describeLatencyTest(r);
-  assert.match(text, /place -> resting\s+35\s+35\s+35/);
+  assert.match(text, /place -> resting\s+3\s+35\s+35\s+35\s+35\s+35/);
+  assert.equal(r.stats.placeStamp.n, 0, 'no server time: no one-way legs');
+  assert.ok(!/Paradex's clock/.test(text));
   assert.match(text, /All test orders are cancelled and confirmed closed/);
   assert.match(text, /Not included: our order signing, ~\d+ ms per order/);
 });
 
-await t('Latency test: at most 10 cycles; refuses an empty book and a size above MAX_POSITION', async () => {
+await t('PR #214: one-way legs on Paradex\'s clock: send -> stamp and stamp -> private WS, clock gap taken out', async () => {
+  // Paradex's clock 50 ms ahead of ours; order stamped 6 ms after we sent it, seen on our feed 30 ms after sending
+  // (so 24 ms after the stamp); cancel stamped 5 ms after sending, seen gone 25 ms after (20 ms after the stamp).
+  const v = fakeVenue({ ahead: 50 });
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 12, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer, serverTime: v.serverTime });
+  assert.deepEqual(r.stats.placeStamp, { n: 12, min: 6, p50: 6, p95: 6, p99: 6, max: 6 });
+  assert.deepEqual(r.stats.cancelStamp, { n: 12, min: 5, p50: 5, p95: 5, p99: 5, max: 5 });
+  assert.deepEqual(r.stats.stampToSeen, { n: 12, min: 24, p50: 24, p95: 24, p99: 24, max: 24 });
+  assert.deepEqual(r.stats.cancelStampToGone, { n: 12, min: 20, p50: 20, p95: 20, p99: 20, max: 20 });
+  assert.deepEqual(r.clockGap, { n: 2, offsetMs: 50, errMs: 0, spreadMs: 0 }, 'measured before cycle 1 and cycle 11');
+  assert.equal(r.legs.placeAck.length, 12, 'every single timing kept for the archive');
+  const text = describeLatencyTest(r);
+  assert.match(text, /send -> Paradex place stamp \*\s+12\s+6\s+6\s+6\s+6\s+6/);
+  assert.match(text, /Paradex cancel -> private WS \*\s+12\s+20/);
+  assert.match(text, /Paradex runs 50 ms ahead of ours \(measured 2x/);
+  // A failing server-time call: the test still runs, without the one-way legs.
+  const w = fakeVenue({ ahead: 50 });
+  const r2 = await runLatencyTest({ px: w.px, market: 'M', cycles: 2, listen: w.listen, now: w.now, sleep: w.sleep, setTimer: w.setTimer, serverTime: async () => { throw new Error('down'); } });
+  assert.equal(r2.cycles, 2); assert.equal(r2.stats.placeStamp.n, 0); assert.equal(r2.clockGap, null);
+});
+
+await t('Latency test: at most 50 cycles; refuses an empty book and a size above MAX_POSITION', async () => {
   const v = fakeVenue();
   const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 50, listen: v.listen, now: v.now, sleep: v.sleep, setTimer: v.setTimer });
   assert.equal(r.cycles, LATENCY_TEST_MAX_CYCLES);
