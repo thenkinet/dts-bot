@@ -11,9 +11,11 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // A fake clock: every call to the fake exchange moves time on; feed updates arrive at set delays.
-function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, goneMs = 25, feed = true, cancelLost = 0, minNotional = '10', ahead = null, placeOneWay = 6, cancelOneWay = 5 } = {}) {
+function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, goneMs = 25, feed = true, cancelLost = 0, minNotional = '10', ahead = null, placeOneWay = 6, cancelOneWay = 5, leanSeenMs = null, leanGoneMs = null } = {}) {
   let clock = 1_796_000_000_000;
   const listeners = new Set();
+  const leanListeners = new Set();   // PR #215: the orders-only connection
+  const emitLean = (o, at) => { for (const fn of [...leanListeners]) fn(o, at); };
   const orders = new Map();
   const log = [];
   const timers = [];
@@ -31,6 +33,7 @@ function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, gon
       orders.set(id, { id, client_id: o.clientId, status: 'NEW', created_at });
       if (feed) {
         later(seenMs, () => emit({ id, client_id: o.clientId, status: 'NEW', created_at }, t0 + seenMs));
+        if (leanSeenMs != null) later(leanSeenMs, () => emitLean({ id, client_id: o.clientId, status: 'NEW', created_at }, t0 + leanSeenMs));
         later(restMs, () => { orders.get(id).status = 'OPEN'; emit({ id, client_id: o.clientId, status: 'OPEN', created_at }, t0 + restMs); });
       }
       clock += ackMs; queueMicrotask(run);
@@ -42,7 +45,11 @@ function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, gon
       if (lost > 0) { lost--; queueMicrotask(run); return {}; }                 // Paradex answered, but the order stays open
       const o = orders.get(id); o.status = 'CLOSED';
       if (ahead != null) o.last_updated_at = t0 + cancelOneWay + ahead;
-      if (feed) { later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED', last_updated_at: o.last_updated_at }, t0 + goneMs)); queueMicrotask(run); }
+      if (feed) {
+        later(goneMs - cancelAckMs, () => emit({ id, client_id: o.client_id, status: 'CLOSED', last_updated_at: o.last_updated_at }, t0 + goneMs));
+        if (leanGoneMs != null) later(leanGoneMs - cancelAckMs, () => emitLean({ id, client_id: o.client_id, status: 'CLOSED', last_updated_at: o.last_updated_at }, t0 + leanGoneMs));
+        queueMicrotask(run);
+      }
       return {};
     },
     ensureLogin: async () => { log.push(['login']); },
@@ -50,7 +57,8 @@ function fakeVenue({ ackMs = 20, seenMs = 30, restMs = 35, cancelAckMs = 15, gon
   };
   const listen = feed ? (fn) => { listeners.add(fn); return () => listeners.delete(fn); } : null;
   const serverTime = ahead == null ? null : async () => clock + ahead;
-  return { px, listen, log, orders, listeners, serverTime, now: () => clock, sleep: async () => {}, setTimer: (f, ms) => later(ms, f) };
+  const listenLean = (fn) => { leanListeners.add(fn); return () => leanListeners.delete(fn); };
+  return { px, listen, listenLean, leanListeners, log, orders, listeners, serverTime, now: () => clock, sleep: async () => {}, setTimer: (f, ms) => later(ms, f) };
 }
 
 await t('Latency test: each cycle places a post-only BUY 10% below, times every leg, cancels it before the next', async () => {
@@ -96,6 +104,48 @@ await t('PR #214: one-way legs on Paradex\'s clock: send -> stamp and stamp -> p
   const w = fakeVenue({ ahead: 50 });
   const r2 = await runLatencyTest({ px: w.px, market: 'M', cycles: 2, listen: w.listen, now: w.now, sleep: w.sleep, setTimer: w.setTimer, serverTime: async () => { throw new Error('down'); } });
   assert.equal(r2.cycles, 2); assert.equal(r2.stats.placeStamp.n, 0); assert.equal(r2.clockGap, null);
+});
+
+await t('PR #215: a lean orders-only connection: the same events timed on both, and how far ahead the lean one is', async () => {
+  // Main feed: seen 30 ms after sending, gone 25 ms after the cancel. Lean: 21 and 18 ms. Paradex 50 ms ahead.
+  const v = fakeVenue({ ahead: 50, leanSeenMs: 21, leanGoneMs: 18 });
+  const r = await runLatencyTest({ px: v.px, market: 'M', cycles: 4, listen: v.listen, listenLean: v.listenLean, now: v.now, sleep: v.sleep, setTimer: v.setTimer, serverTime: v.serverTime });
+  assert.equal(r.stats.leanSeen.p50, 21); assert.equal(r.stats.leanGone.p50, 18);
+  assert.equal(r.stats.stampToLean.p50, 15, '21 - 6 (stamped 6 ms after sending)');
+  assert.equal(r.stats.cancelStampToLean.p50, 13, '18 - 5');
+  assert.deepEqual([r.stats.leanAheadPlace.n, r.stats.leanAheadPlace.p50, r.stats.leanAheadCancel.p50], [4, 9, 7]);
+  assert.equal(v.leanListeners.size, 0, 'no lean listener left behind');
+  const text = describeLatencyTest(r);
+  assert.match(text, /place -> seen on lean WS\s+4\s+21/);
+  assert.match(text, /lean WS ahead of main \(place\)\s+4\s+9/);
+  assert.match(text, /Lean WS = a second connection with our orders only/);
+  // Without the lean connection: none of these rows.
+  const w = fakeVenue({ ahead: 50 });
+  const r2 = await runLatencyTest({ px: w.px, market: 'M', cycles: 2, listen: w.listen, now: w.now, sleep: w.sleep, setTimer: w.setTimer, serverTime: w.serverTime });
+  assert.equal(r2.stats.leanSeen.n, 0); assert.ok(!/lean WS/.test(describeLatencyTest(r2)));
+  // A lean connection that never delivers: the test still ends, main legs complete.
+  const x = fakeVenue({ ahead: 50 });
+  const r3 = await runLatencyTest({ px: x.px, market: 'M', cycles: 2, listen: x.listen, listenLean: x.listenLean, now: x.now, sleep: x.sleep, setTimer: x.setTimer, serverTime: x.serverTime, timeoutMs: 100 });
+  assert.equal(r3.stats.placeSeen.n, 2); assert.equal(r3.stats.leanSeen.n, 0); assert.deepEqual(r3.leftOpen, []);
+});
+
+await t('PR #215: leanSocket subscribes to our orders channel only, passes orders on, gives up if Paradex never confirms', async () => {
+  const { leanSocket } = await import('../src/engine-routes.js');
+  const made = [];
+  const fakeSocket = (confirm) => (opts) => {
+    const s = { opts, stats: {}, started: false, stopped: false, start() { this.started = true; if (confirm) this.stats.subs = { [opts.only[0]]: 'ok' }; }, stop() { this.stopped = true; } };
+    made.push(s); return s;
+  };
+  const px = { ensureLogin: async () => {}, jwt: 'j' };
+  const ok = await leanSocket({ PARADEX_ENV: 'prod' }, px, 'BTC-USD-PERP', { socket: fakeSocket(true), sleep: async () => {} });
+  assert.deepEqual(made[0].opts.only, ['orders.BTC-USD-PERP']);
+  assert.equal(await made[0].opts.getJwt(), 'j');
+  const got = []; const off = ok.listen((o, at) => got.push([o.id, at]));
+  made[0].opts.onData('orders', { id: 'a' }, 7); made[0].opts.onData('fills', { id: 'b' }, 8);
+  assert.deepEqual(got, [['a', 7]], 'orders only'); off();
+  ok.stop(); assert.equal(made[0].stopped, true);
+  const no = await leanSocket({}, px, 'M', { socket: fakeSocket(false), sleep: async () => {}, waitMs: 200 });
+  assert.equal(no.listen, null); assert.equal(made[1].stopped, true, 'an unconfirmed connection is closed');
 });
 
 await t('Latency test: at most 50 cycles; refuses an empty book and a size above MAX_POSITION', async () => {

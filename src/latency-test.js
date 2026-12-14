@@ -31,6 +31,9 @@ import { measure } from './clock-watch.js';
 // cycles (best of 3); its error (half the best round trip, ~3-4 ms) is shown with the table.
 export const LATENCY_TEST_MAX_CYCLES = 50;
 export const CLOCK_EVERY_CYCLES = 10;
+// PR #215 (Thierry 14 Dec: "why is Paradex slow to answer back?"): listenLean = a second, orders-only WebSocket (no book,
+// no trades) opened for the test only. The same order events timed on both connections show how much of the ~37 ms
+// "Paradex stamp -> our private WS" is our own connection (book frames ahead of ours on one link) and how much is Paradex.
 export const RETAIL_TEST_MAX_CYCLES = 5;   // 3 orders a cycle (post-only, cancel, IOC) stays far under 30 a minute
 // Our own order signing (JavaScript), measured offline with test/bench-sign.mjs (Node 22, 2026-11-29):
 // about 23-27 ms before PR #56, about 4 ms after (fast Pedersen tables, constant parts hashed once).
@@ -72,7 +75,7 @@ async function pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) {
 // cannot fill; spacingMs: pause before each cancel and IOC (Retail: 3 orders a second at most).
 export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, stop = async () => null, now = () => Date.now(),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), setTimer = (f, ms) => setTimeout(f, ms), timeoutMs = 5000, gapMs = 1000,
-  retail = false, ioc = false, spacingMs = 0, pollMs = null, account = null, serverTime = null }) {
+  retail = false, ioc = false, spacingMs = 0, pollMs = null, account = null, serverTime = null, listenLean = null }) {
   const n = Math.max(1, Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.floor(Number(cycles) || 5)));
   const poll = !listen && pollMs > 0 && px.getOrder ? (id, match) => pollFor(px, id, match, { pollMs, timeoutMs, now, sleep }) : null;
   const spec = await px.market(market);
@@ -88,7 +91,8 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
   if (px.ensureLogin) await px.ensureLogin();
   if (retail) px.headerLog = {};   // PR #71: keep Paradex's reply headers (any rate-limit counters?)
   const legs = { placeAck: [], placeSeen: [], placeResting: [], cancelAck: [], cancelGone: [], iocAck: [], iocDone: [],
-    placeStamp: [], cancelStamp: [], stampToSeen: [], cancelStampToGone: [] };
+    placeStamp: [], cancelStamp: [], stampToSeen: [], cancelStampToGone: [],
+    leanSeen: [], leanGone: [], stampToLean: [], cancelStampToLean: [], leanAheadPlace: [], leanAheadCancel: [] };
   // PR #214: Paradex clock minus ours (serverTime: async () => Paradex's /system/time in ms). Null = one-way legs skipped.
   let clock = null; const clocks = [];
   const reclock = async () => {
@@ -99,6 +103,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
   const open = new Map();    // id -> clientId, orders not yet confirmed closed
   const errors = [];
   const watch = listen ? (match) => waitFor(listen, match, { timeoutMs, setTimer }) : () => Promise.resolve(null);
+  const lean = listenLean && listen && !poll ? (match) => waitFor(listenLean, match, { timeoutMs, setTimer }) : () => Promise.resolve(null);
   try {
     for (let i = 0; i < n; i++) {
       const why = await stop();
@@ -109,6 +114,7 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       const isMine = (o) => o?.client_id === clientId;
       const seen = watch((o) => isMine(o));
       const resting = watch((o) => isMine(o) && OPEN.has(o.status));
+      const leanSeenP = lean((o) => isMine(o));
       const t0 = now();
       let r;
       try {
@@ -117,9 +123,9 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       const tAck = now();
       open.set(r.id, clientId);
       legs.placeAck.push(tAck - t0);
-      const [wSeen, wResting] = poll
-        ? [await poll(r.id, (o) => Boolean(o?.status)), await poll(r.id, (o) => OPEN.has(o?.status))]
-        : await Promise.all([seen, resting]);
+      const [wSeen, wResting, wLean] = poll
+        ? [await poll(r.id, (o) => Boolean(o?.status)), await poll(r.id, (o) => OPEN.has(o?.status)), null]
+        : await Promise.all([seen, resting, leanSeenP]);
       const tSeen = wSeen?.at ?? null, tResting = wResting?.at ?? null;
       if (tSeen != null) legs.placeSeen.push(tSeen - t0);
       if (tResting != null) legs.placeResting.push(tResting - t0);
@@ -127,20 +133,31 @@ export async function runLatencyTest({ px, market, cycles = 5, listen, maxSize, 
       if (off != null && created != null) {
         legs.placeStamp.push(r1(created - off - t0));
         if (tSeen != null && !poll) legs.stampToSeen.push(r1(tSeen - (created - off)));
+        if (wLean) legs.stampToLean.push(r1(wLean.at - (created - off)));
+      }
+      if (wLean) {
+        legs.leanSeen.push(wLean.at - t0);
+        if (tSeen != null) legs.leanAheadPlace.push(tSeen - wLean.at);   // > 0: the lean connection had it first
       }
 
       if (spacingMs) await sleep(spacingMs);
       const gone = watch((o) => (o?.id === r.id || isMine(o)) && o.status === 'CLOSED');
+      const leanGoneP = lean((o) => (o?.id === r.id || isMine(o)) && o.status === 'CLOSED');
       const c0 = now();
       try { await px.cancelOrder(r.id); } catch (e) { errors.push(`cancel ${i + 1}: ${String(e.message || e).slice(0, 100)}`); }
       legs.cancelAck.push(now() - c0);
-      const wGone = poll ? await poll(r.id, (o) => o?.status === 'CLOSED') : await gone;
+      const [wGone, wLeanGone] = poll ? [await poll(r.id, (o) => o?.status === 'CLOSED'), null] : await Promise.all([gone, leanGoneP]);
       const tGone = wGone?.at ?? null;
       if (tGone != null) { legs.cancelGone.push(tGone - c0); open.delete(r.id); }
       const closedAt = stampOf(wGone?.o?.last_updated_at);
       if (off != null && closedAt != null) {
         legs.cancelStamp.push(r1(closedAt - off - c0));
-        if (!poll) legs.cancelStampToGone.push(r1(tGone - (closedAt - off)));
+        if (!poll && tGone != null) legs.cancelStampToGone.push(r1(tGone - (closedAt - off)));
+        if (wLeanGone) legs.cancelStampToLean.push(r1(wLeanGone.at - (closedAt - off)));
+      }
+      if (wLeanGone) {
+        legs.leanGone.push(wLeanGone.at - c0);
+        if (tGone != null) legs.leanAheadCancel.push(tGone - wLeanGone.at);
       }
 
       // Retail: one IOC BUY at the same far price. It cannot fill; Paradex closes it at once (after the bump).
@@ -216,7 +233,9 @@ export function describeLatencyTest(r) {
     row('send -> Paradex cancel stamp *', st.cancelStamp),
     row('Paradex place -> private WS *', st.stampToSeen),
     row('Paradex cancel -> private WS *', st.cancelStampToGone),
-  ].filter((x, i) => x && [st.placeStamp, st.cancelStamp, st.stampToSeen, st.cancelStampToGone][i].n);
+    row('Paradex place -> lean WS *', st.stampToLean),
+    row('Paradex cancel -> lean WS *', st.cancelStampToLean),
+  ].filter((x, i) => x && [st.placeStamp, st.cancelStamp, st.stampToSeen, st.cancelStampToGone, st.stampToLean, st.cancelStampToLean][i]?.n);
   const lines = [
     `${r.retail ? 'RETAIL latency test (interactive token, 300 ms speed bump expected)' : 'Latency test'}: ${r.cycles}/${r.asked} cycles, post-only BUY ${r.size} @ ${r.price} (10% below, cannot fill)${r.account ? `, ${r.account}` : ''}`,
     `${'ms'.padEnd(W)}${'n'.padStart(4)}${['min', 'p50', 'p95', 'p99', 'max'].map((x) => x.padStart(6)).join('')}`,
@@ -225,9 +244,14 @@ export function describeLatencyTest(r) {
     row('place -> resting', st.placeResting),
     row('DELETE /orders round trip (ack)', st.cancelAck),
     row('cancel -> gone on private WS', st.cancelGone),
+    ...(st.leanSeen?.n ? [row('place -> seen on lean WS', st.leanSeen), row('cancel -> gone on lean WS', st.leanGone)] : []),
     ...(r.ioc ? [row('IOC -> ack', st.iocAck), row('IOC -> closed', st.iocDone)] : []),
     ...oneWay,
   ].filter(Boolean);
+  if (st.leanAheadPlace?.n) {
+    lines.push(row('lean WS ahead of main (place)', st.leanAheadPlace), row('lean WS ahead of main (cancel)', st.leanAheadCancel));
+    lines.push('Lean WS = a second connection with our orders only (no book, no trades), open for this test. "Ahead" > 0: it got the same update first.');
+  }
   if (oneWay.length && r.clockGap) lines.push(`* one-way, on Paradex's clock: Paradex runs ${f(r.clockGap.offsetMs)} ms ahead of ours (measured ${r.clockGap.n}x, error about ±${f(r.clockGap.errMs)} ms, moved ${f(r.clockGap.spreadMs)} ms during the test).`);
   lines.push(`Not included: our order signing, ~${SIGN_MS_OFFLINE} ms per order (measured offline; Cloudflare's clock doesn't count computation).`);
   if (r.retail) {

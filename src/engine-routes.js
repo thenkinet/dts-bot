@@ -4,6 +4,7 @@
 // loop is started, as before). A path with a method (e.g. POST) answers only to it; anything else is 404, as before.
 
 import { BASES } from './paradex-client.js';
+import { paradexSocket } from './paradex-ws.js';
 import { takeSample, pingParadex, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, TG_PREFIX, tickDelays, latencyReport, moduleReport } from './market-watch.js';
 import { describeBusy } from './busy.js';
 import { describeDesk } from './desk-link.js';
@@ -130,7 +131,10 @@ export async function routeLatencytest(eng, url, request) {
   // PR #214: Paradex's server time (public, no key), to put the one-way legs on Paradex's clock.
   const base = BASES[env.PARADEX_ENV || 'prod'] || BASES.prod;
   const serverTime = async () => { const x = await fetch(`${base}/system/time`); return x.ok ? Number((await x.json())?.server_time) : null; };
-  eng._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, serverTime, ...retailOpts,
+  // PR #215: Pro test with our orders feed: a second, orders-only connection for the test's duration (leanSocket),
+  // to time the same order events without the book frames that share the main connection. Closed at the end.
+  const lean = !retail && listen ? await leanSocket(env, eng.px(), env.MARKET) : null;
+  eng._latencyTest = runLatencyTest({ px, market: env.MARKET, cycles, listen, maxSize: env.MAX_POSITION, serverTime, listenLean: lean?.listen || null, ...retailOpts,
     stop: async () => {
       const c = await controlCall(env, '');
       if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
@@ -144,9 +148,24 @@ export async function routeLatencytest(eng, url, request) {
       return answerInApp(env, cmd, text);
     })
     .catch((e) => alert(env, 'warning', `Latency test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
-    .finally(() => { eng._latencyTest = null; });
+    .finally(() => { eng._latencyTest = null; lean?.stop(); });
   eng.ctx.waitUntil(eng._latencyTest);
-  return Response.json({ started: true, paused, retail: Boolean(retail), sub, cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+  return Response.json({ started: true, paused, retail: Boolean(retail), sub, lean: Boolean(lean?.listen), cycles: Math.min(retail ? RETAIL_TEST_MAX_CYCLES : LATENCY_TEST_MAX_CYCLES, Math.max(1, Math.floor(Number(cycles) || 5))), feed: Boolean(listen) });
+}
+
+// PR #215: an orders-only Paradex WebSocket (our private orders channel, nothing else), logged in like the main one.
+// Waits up to waitMs for Paradex to confirm the subscription; null listen = it did not (the test runs without it).
+export async function leanSocket(env, px, market, { waitMs = 3000, socket = paradexSocket, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const fns = new Set();
+  const ch = `orders.${market}`;
+  const sock = socket({ env: env.PARADEX_ENV || 'prod', market, name: 'paradex-lean', only: [ch], silentMs: null,
+    getJwt: async () => { await px.ensureLogin(); return px.jwt; },
+    onData: (family, d, at) => { if (family === 'orders') for (const fn of fns) { try { fn(d, at); } catch { /* never breaks the socket */ } } } });
+  sock.start();
+  for (let waited = 0; waited < waitMs && sock.stats?.subs?.[ch] !== 'ok'; waited += 50) await sleep(50);
+  const ok = sock.stats?.subs?.[ch] === 'ok';
+  if (!ok) { sock.stop(); return { listen: null, stop: () => {} }; }
+  return { listen: (fn) => { fns.add(fn); return () => fns.delete(fn); }, stop: () => sock.stop() };
 }
 
 // PR #214: the latency test's table also goes to the private R2 archive (lookups/latencytest/), so Claude reads it
