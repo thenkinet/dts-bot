@@ -45,7 +45,8 @@ export async function bbIncidents(st, rows, now = Date.now()) {
     // The new copy's first heartbeat may arrive before its start row: then compare with the copy before it (prev).
     const was = last && r[4].boot != null && last.boot === r[4].boot ? last.prev : last;
     if (r[2] === 'start' && was?.version) {
-      r[4] = { ...r[4], prevVersion: was.version, deploy: r[4].version !== was.version, sinceBeatMs: was.beatAt ? Math.max(0, r[0] - was.beatAt) : null };
+      r[4] = { ...r[4], prevVersion: was.version, deploy: r[4].version !== was.version, sinceBeatMs: was.beatAt ? Math.max(0, r[0] - was.beatAt) : null,
+        prevUpMs: was.boot ? Math.max(0, r[0] - was.boot) : null };   // PR #216: how long the old copy ran
     }
   }
   await write(st, good);

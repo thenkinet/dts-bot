@@ -39,6 +39,12 @@ export async function routePlaceprobe(eng, url, request) {
   return Response.json(await placeProbe(eng.ctx.storage, eng.env, { venues: true, quick: url.searchParams.get('quick') === '1', far: url.searchParams.get('far') === '1' }));
 }
 
+// PR #216 (read-only): when this copy started. The CRO asks every 20 s on a stub it keeps, so when Cloudflare
+// resets the engine the CRO receives Cloudflare's own reason (memory limit, code update, lost connection...).
+export async function routeAlive(eng) {
+  return Response.json({ boot: eng.bornAt });
+}
+
 // PR #186 (read-only): p50 / p99 / max of the engine's kept round trips (Paradex, Hyperliquid, Propr, relay -> Binance).
 export async function routeRtt(eng, url, request) {
   return new Response(describeRtt(eng.place().history), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
@@ -524,6 +530,7 @@ export async function routeState(eng, url, request) {
 
 // Answered before the minute loop is started (they do not start it).
 export const EARLY_ROUTES = {
+  '/alive': routeAlive,
   '/placeprobe': routePlaceprobe,
   '/egress': routeEgress,
 };
