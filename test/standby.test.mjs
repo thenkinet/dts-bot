@@ -61,7 +61,7 @@ await t('engine guard: an engine that does not lead refuses every order', async 
 await t('CRO: after 3 min of silence the standby leads (bot paused, new engine woken), once; no ping-pong within 30 min', async () => {
   const st = mem(); const flag = { leader: null, halted: null }; const woke = [], said = [];
   const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async (u) => { const url = new URL(String(u)); if (url.pathname === '/leader' && url.searchParams.has('to')) { const to = url.searchParams.get('to'); flag.leader = to === 'home' ? null : to; flag.halted = { by: 'leader change' }; } if (url.pathname.startsWith('/halt')) flag.halted = { by: 'x' }; return Response.json(flag); } }) };
-  const ENGINE = { idFromName: (n) => n, get: (id) => ({ fetch: async () => { woke.push(id); return Response.json({ ok: true }); } }) };
+  const ENGINE = { idFromName: (n) => n, get: (id) => ({ fetch: async (u) => { if (String(u).endsWith('/alive')) return Response.json({ boot: 1 }); woke.push(id);   /* PR #216: the CRO's /alive check is not a wake */ return Response.json({ ok: true }); } }) };
   const cro = new Cro({ storage: st }, { ...ENV, CONTROL, ENGINE });
   cro.say = async (x) => { said.push(x); };
   const real = Date.now, T0 = 1_800_000_000_000;

@@ -8,7 +8,7 @@ let fails = 0;
 const t = async (name, fn) => { try { await fn(); console.log(`PASS  ${name}`); } catch (e) { fails++; console.log(`FAIL  ${name}\n      ${e.stack}`); } };
 
 // The paths of Engine.fetch() before PR #149 (any method unless one is named).
-const OLD = { '/placeprobe': null, '/egress': null, '/signal': null, '/tick': null, '/h1/export': null, '/archive/read': null,
+const OLD = { '/alive': null, '/placeprobe': null, '/egress': null, '/signal': null, '/tick': null, '/h1/export': null, '/archive/read': null,
   '/latencytest': 'POST', '/log': 'POST', '/logs': null, '/archive/account': null, '/depthsize': null, '/feed': null,
   '/replay': 'POST', '/export': 'POST', '/flow': 'POST', '/exportfile': null, '/rtt': null, '/quotes': null, '/strategies': null, '/live': null,
   '/live/start': null, '/chart': null, '/probe': null, '/binance': null, '/latency': null, '/tg': null, '/market': null,

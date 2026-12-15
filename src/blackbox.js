@@ -130,7 +130,9 @@ export function describeIncident(row) {
   switch (kind) {
     case 'start':
       return `Engine started, code ${d.version || '?'}: ${d.deploy ? `NEW CODE (deploy, was ${d.prevVersion})` : d.prevVersion ? 'same code, so Cloudflare restarted it (not a deploy)' : 'first start seen'}`
+        + `${d.prevUpMs != null ? `; the old copy ran ${dur(d.prevUpMs)}` : ''}`
         + `${d.sinceBeatMs != null ? `; last heartbeat of the old copy ${dur(d.sinceBeatMs)} before` : ''}.`;
+    case 'engine_reset': return `Engine replaced by Cloudflare (seen by the CRO)${d.prevUpMs != null ? ` after ${dur(d.prevUpMs)}` : ''}: ${d.error ? `Cloudflare said "${d.error}"` : 'no reason given (the new copy was found at the next check)'}.`;
     case 'drop': return `${f} connection dropped (${d.why}${d.code ? `, close code ${d.code}${CLOSE_CODES[d.code] ? ` = ${CLOSE_CODES[d.code]}` : ''}` : ''}${d.reason ? `, "${d.reason}"` : ''}) after ${dur(d.upMs)} connected; last message ${dur(d.lastMsgAgoMs)} before.${more}`;
     case 'retry': return `${f} could not connect: ${d.why}. Trying again in ${dur(d.waitMs)}.${more}`;
     case 'reconnect': return `${f} back: data again ${dur(d.downMs)} after the drop (${d.tries} ${d.tries === 1 ? 'try' : 'tries'})${d.ageMs != null ? `; first message ${dur(d.ageMs)} old by the exchange's clock` : ''}.${more}`;

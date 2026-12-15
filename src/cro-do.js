@@ -60,6 +60,19 @@ export function silentText(last, now) {
 }
 export const backText = (since, t) => `CRO: the engine reports again (silent alert raised at ${hm(since)}, back at ${hm(t)}); fresh tickets sent.`;
 
+// PR #216: the CRO's /alive check of the engine (watchEngine below).
+export const ALIVE_WAIT_MS = 5000;
+export const ALIVE_WHAT = 'engine alive';
+// A black-box row when the engine copy was replaced, decided at the first answer after it: was = the boot seen before,
+// boot = the boot now, pending = the error the kept stub gave in between (Cloudflare's reason), if any. A stub
+// error followed by the SAME copy was only a broken link: no row.
+export function resetRow({ was, boot, pending = null, now = Date.now() }) {
+  if (!was || !boot || boot === was) return null;
+  return [now, 'warning', 'engine_reset', 'cro', { error: pending, prevUpMs: Math.max(0, boot - was), boot }];
+}
+// A silence that is only a restart: the engine answered recently with a copy born after its last report.
+export const isRestartSilence = ({ last, now, aliveAt, boot }) => Boolean(aliveAt && boot && now - aliveAt <= 30_000 && boot > last);
+
 export class Cro extends DurableObject {
   // RPC from the engine. reports: [{ scope, equity, limits | plan, base, capUsd, session, label }].
   // Returns { tickets, changes }: one ticket per scope, and the level changes of this report.
@@ -127,11 +140,17 @@ export class Cro extends DurableObject {
     }
     // PR #183: once per silence, a 20 s CPU profile of the silent engine, kept in R2 (cpu-capture.js). In the
     // background (it takes ~20 s); off unless CF_PROFILE_TOKEN is set; never trades, never alerts.
+    // PR #216 (Thierry's 9 Dec ask): no snapshot when the silence is only a restart (a deploy or a Cloudflare reset):
+    // the engine answered /alive in the last 30 s with a copy started after its last report.
     if (last && now - last > GUARD_SILENT_MS && !(await st.get('profiledAt'))) {
       await st.put('profiledAt', now);
-      const job = this.profile(now - last).catch(() => {});
-      if (this.ctx.waitUntil) this.ctx.waitUntil(job);
+      if (!isRestartSilence({ last, now, aliveAt: this._aliveAt, boot: this._engBoot })) {
+        const job = this.profile(now - last).catch(() => {});
+        if (this.ctx.waitUntil) this.ctx.waitUntil(job);
+      }
     }
+    // PR #216: is the engine still the same copy? Asked on a stub kept between alarms (background, read-only).
+    { const job = this.watchEngine(now).catch(() => {}); if (this.ctx.waitUntil) this.ctx.waitUntil(job); }
     // PR #177: the standby engine takes over after FAILOVER_MS of silence (only if ENGINE_STANDBY_SLOT is set).
     if (last && now - last > FAILOVER_MS && this.env.ENGINE_STANDBY_SLOT && now - ((await st.get('lastFailoverAt')) || 0) > FAILOVER_GAP_MS) {
       await st.put('lastFailoverAt', now);
@@ -195,6 +214,42 @@ export class Cro extends DurableObject {
     const bb = blackbox(env);
     if (bb) await bb.incidents([[Date.now(), r.key ? 'warning' : 'info', 'engine_profile', 'cro', r]]).catch(() => {});
     return r;
+  }
+
+  // PR #216: every 20 s, ask the leading engine when its copy started (/alive), on a stub kept between alarms.
+  // When Cloudflare replaces the engine, a kept stub fails with Cloudflare's own reason (memory limit, code update,
+  // lost connection...): that text goes to the black box, which is how we learn why the engine restarts. A copy that
+  // changed with no error is recorded too. A slow answer (a busy or frozen engine) is not a restart: other alarms cover it.
+  async watchEngine(now = Date.now()) {
+    const env = this.env;
+    if (!env.ENGINE) return null;
+    await refreshLeader(env).catch(() => null);
+    const id = engineId(env);
+    if (!this._eng || this._engId !== id.toString()) {
+      this._eng = env.ENGINE.get(id, env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined);
+      if (this._engId && this._engId !== id.toString()) this._engBoot = null;   // another slot leads: a new watch
+      this._engId = id.toString();
+    }
+    const was = this._engBoot;
+    let boot = null;
+    try { boot = (await (await timed(this._eng.fetch('https://engine/alive'), ALIVE_WAIT_MS, ALIVE_WHAT)).json())?.boot ?? null; }
+    catch (e) {
+      const error = String(e?.message || e).slice(0, 200);
+      if (error.startsWith(ALIVE_WHAT)) return null;   // slow or frozen, not replaced: the silence alarms cover it
+      if (!this._engErr) this._engErr = error;   // Cloudflare's reason; the row is written once the new copy answers
+      this._eng = null;   // a broken stub is replaced next time (the boot seen before is kept)
+      console.log(JSON.stringify({ event: 'cro.engine_stub_error', level: 'warning', error }));
+      return null;
+    }
+    if (!boot) return null;
+    const row = resetRow({ was, boot, pending: this._engErr || null, now });
+    this._engBoot = boot; this._aliveAt = now; this._engErr = null;
+    if (row) {
+      console.log(JSON.stringify({ event: 'cro.engine_reset', level: 'warning', ...row[4] }));
+      const bb = blackbox(env);
+      if (bb) await bb.incidents([row]).catch(() => {});
+    }
+    return row;
   }
 
   // PR #177: hand the lead to the other slot (home <-> standby), which also pauses the bot, then wake the new engine.

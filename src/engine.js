@@ -87,7 +87,9 @@ export class Engine extends DurableObject {
     captureConsole('engine');
     console.log(JSON.stringify({ event: 'engine.start', level: 'warning', version: VERSION, cfVersion: env?.CF_VERSION_METADATA?.id ?? null, cfAt: env?.CF_VERSION_METADATA?.timestamp ?? null }));
     // PR #153: the black box hears each start too (the desk says whether it was a deploy or a Cloudflare restart).
-    this.bb()?.note('start', { version: VERSION, boot: this.bornAt });
+    // PR #216: written in ensureFeed(), only by the engine that really runs. The constructor also runs for the
+    // throwaway copies the hourly /placeprobe wakes (25 an hour) and for the sleeping standby: they wrote ~600
+    // "starts" a day, which hid the real restarts (~4-9 a day).
   }
 
   // PR #153: the black box (blackbox.js): incidents written OUTSIDE the engine, to the desk's "blackbox" object, so they
@@ -194,6 +196,8 @@ export class Engine extends DurableObject {
     // PR #153: a timer 250 ms+ late is a black-box line ("stuck"); a minute or more = "frozen".
     this._busy ||= new BusyGauge({ onMinute: (r) => console.log(JSON.stringify({ event: 'engine.busy', ...r })), stallMs: BB_STALL_MS,
       onStall: (late, from) => this.bb()?.note(late >= BB_FREEZE_MS ? 'freeze' : 'stall', { lateMs: late, from }) }).start();
+    // PR #216: one "start" row per copy of the engine that really runs (see the constructor).
+    if (!this._startNoted) { this._startNoted = true; this.bb()?.note('start', { version: VERSION, boot: this.bornAt }); }
     // PR #153: the heartbeat to the desk, every 30 s (the desk writes "engine silent" when it stops).
     if (this.bb() && !this._beat) { this._beat = setInterval(() => { this.bb()?.beat(this.bbState()); }, BB_BEAT_MS); this.bb().beat(this.bbState()); }
     const env = this.env;

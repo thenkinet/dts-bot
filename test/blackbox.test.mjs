@@ -186,7 +186,7 @@ await t('/incidents: Telegram and the app read the desk directly (works while th
   assert.ok(APP_COMMANDS.incidents); assert.ok(COMMANDS.some((c) => c.command === 'incidents'));
 });
 
-await t('engine: its start and a slow request go to the desk object "blackbox"; requests running are in the heartbeat', async () => {
+await t('engine: a slow request goes to the desk object "blackbox"; requests running are in the heartbeat (PR #216: the start row is written by ensureFeed, not the constructor)', async () => {
   const { Engine } = await import('../src/engine.js');
   const got = [];
   const stub = { incidents: async (rows) => { got.push(...rows); return { written: rows.length }; }, beat: async () => ({ ok: true }) };
@@ -207,7 +207,7 @@ await t('engine: its start and a slow request go to the desk object "blackbox"; 
     assert.equal(e.bbState().running.length, 0);
   } finally { Date.now = real; }
   await e.bb().flush();
-  assert.equal(got[0][2], 'start'); assert.equal(got[1][2], 'slow'); assert.equal(got[1][4].path, '/version'); assert.equal(got[1][4].ms, 2500);
+  assert.equal(got.length, 1, 'no start row from the constructor'); assert.equal(got[0][2], 'slow'); assert.equal(got[0][4].path, '/version'); assert.equal(got[0][4].ms, 2500);
   assert.equal(new Engine({ storage: st, id: { toString: () => 'x' } }, {}).bb(), null, 'off without BLACKBOX');
 });
 
@@ -220,6 +220,22 @@ await t('front door 10-min check: "not answering" and "answering again" also go 
   await engineWatch({ ...base, ping: async () => {} });
   assert.deepEqual(notes.map((n) => n[0]), ['no_answer', 'answer_again']);
   assert.equal(notes[1][1].minutes, 20);
+});
+
+await t('PR #216: a start row says how long the old copy ran; engine_reset rows in words; probes no longer write starts', async () => {
+  const st = fakeStorage();
+  await bbBeat(st, { boot: 1_000, version: 'PR #216' }, 3_600_000);
+  await bbIncidents(st, [[7_201_000, 'warning', 'start', 'engine', { version: 'PR #216', boot: 7_201_000 }]], 7_201_000);
+  const { rows } = await bbRead(st, { since: 0, now: 7_300_000 });
+  assert.equal(rows[0][4].prevUpMs, 7_200_000);
+  assert.match(describeIncident(rows[0]), /the old copy ran 2.0 h/);
+  assert.match(describeIncident([0, 'warning', 'engine_reset', 'cro', { error: 'Durable Object exceeded its memory limit', prevUpMs: 3 * 3_600_000 }]), /after 3.0 h.*memory limit/);
+  assert.match(describeIncident([0, 'warning', 'engine_reset', 'cro', { error: null, prevUpMs: 60_000 }]), /no reason given/);
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/engine.js', import.meta.url), 'utf8');
+  const ctor = src.slice(src.indexOf('  constructor(ctx, env) {'), src.indexOf('  bb() {'));
+  assert.doesNotMatch(ctor, /note\('start'/, 'the constructor (also run by /placeprobe copies) writes no start row');
+  assert.match(src.slice(src.indexOf('  ensureFeed() {')), /_startNoted[\s\S]*note\('start'/);
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

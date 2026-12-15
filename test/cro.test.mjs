@@ -2,7 +2,7 @@
 // and slot obeys it; at 60 / 80 / 90% of a loss limit it shrinks, pauses, flattens.
 import assert from 'node:assert/strict';
 import { CRO_STEPS, TICKET_MS, SHRINK, PLANS, DEFAULT_PLAN, planOf, planLimits, paperBalance, croLimits, roll, usage, levelFor, floors, levelFromTicket, vetoFor, mergeVetoes, CroDesk, CroGate, gateVeto, ReplayCro, NO_CRO } from '../src/cro.js';
-import { Cro, croName, croMessage, describeCro } from '../src/cro-do.js';
+import { Cro, croName, croMessage, describeCro, resetRow, isRestartSilence, ALIVE_WHAT } from '../src/cro-do.js';
 import { applyVeto } from '../src/quoter.js';
 import { StrategyRunner } from '../src/runner.js';
 import { PaperOms } from '../src/paper-oms.js';
@@ -468,6 +468,33 @@ await t('PR #205: restart guard: a new engine boot pauses a running bot and canc
   const c = mk(false);
   await c.cro.report(rep, T0); await c.cro.report(rep, T0 + 30_000); await Promise.all(c.jobs);
   assert.equal(c.cancelled.length, 0, 'an engine that sends no boot (before PR #205): nothing');
+});
+
+await t('PR #216: the CRO watches the engine copy (/alive on a kept stub) and records why it was replaced', async () => {
+  assert.equal(resetRow({ was: null, boot: 5 }), null, 'first answer: only remembered');
+  assert.equal(resetRow({ was: 5, boot: 5, pending: 'x' }), null, 'same copy after a stub error = a broken link only');
+  const r = resetRow({ was: 1_000, boot: 3_601_000, pending: 'memory limit', now: 3_620_000 });
+  assert.equal(r[2], 'engine_reset'); assert.equal(r[4].error, 'memory limit'); assert.equal(r[4].prevUpMs, 3_600_000);
+  assert.equal(isRestartSilence({ last: 100, now: 70_000, aliveAt: 60_000, boot: 50_000 }), true, 'new copy answered: a restart');
+  assert.equal(isRestartSilence({ last: 100, now: 70_000, aliveAt: 60_000, boot: 50 }), false, 'same old copy: a freeze');
+  assert.equal(isRestartSilence({ last: 100, now: 99_000, aliveAt: 60_000, boot: 50_000 }), false, 'no recent answer: a freeze');
+  // A fake engine namespace: copy 1, then Cloudflare resets it (the kept stub throws), then copy 2.
+  let boot = 1_000, broken = false, stubs = 0, slow = false;
+  const rows = [];
+  const env = { ENGINE: { idFromName: (n) => ({ toString: () => n }), get: () => { stubs++; const mine = boot; return { fetch: async () => {
+    if (slow) return new Promise(() => {});
+    if (broken && mine !== boot) throw new Error('Durable Object exceeded its memory limit and was reset.');
+    return { json: async () => ({ boot }) }; } }; } },
+    BLACKBOX: 'on', DESK_RECORDER: { idFromName: () => 'bb', get: () => ({ incidents: async (r) => { rows.push(...r); } }) } };
+  const cro = Object.create(Cro.prototype); cro.env = env;
+  assert.equal(await cro.watchEngine(10_000), null);
+  boot = 9_000; broken = true;
+  assert.equal(await cro.watchEngine(30_000), null, 'the stub error alone writes nothing yet');
+  const row = await cro.watchEngine(50_000);
+  assert.equal(row[4].error, 'Durable Object exceeded its memory limit and was reset.');
+  assert.equal(row[4].prevUpMs, 8_000); assert.equal(rows.length, 1); assert.equal(stubs, 2, 'a new stub after the broken one');
+  assert.equal(await cro.watchEngine(70_000), null, 'same copy: nothing');
+  assert.ok(ALIVE_WHAT);
 });
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
