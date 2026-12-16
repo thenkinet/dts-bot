@@ -558,5 +558,24 @@ await t('PR #209: the race trims old samples at most once every 10 s on the feed
   assert.equal(st.n, 36_000, 'stats() trims exactly: only the last hour counts');
 });
 
+await t('PR #217: book levels are sorted once per change and shared; our orders give a filtered copy; a change re-sorts', async () => {
+  const lob = new Lob('BTC-USD-PERP');
+  lob.apply({ update_type: 's', inserts: [{ side: 'BUY', price: '100', size: '1' }, { side: 'BUY', price: '101', size: '2' }, { side: 'SELL', price: '103', size: '1' }, { side: 'SELL', price: '102', size: '3' }] }, 1);
+  const b1 = lob.levels('BUY');
+  assert.deepEqual(b1, [[101, 2], [100, 1]]);
+  assert.equal(lob.levels('BUY'), b1, 'same array until the book changes');
+  assert.throws(() => lob.levels('BUY').push([1, 1]), TypeError, 'the shared array is frozen (Gemini review)');
+  assert.deepEqual(lob.levels('SELL'), [[102, 3], [103, 1]]);
+  assert.deepEqual(lob.levels('buy'), b1, 'side name in any case');
+  const mine = lob.levels('BUY', [{ side: 'BUY', price: 101, remaining: 2 }, { side: 'SELL', price: 102, remaining: 1 }]);
+  assert.deepEqual(mine, [[100, 1]], 'our own size taken out');
+  assert.deepEqual(lob.levels('BUY'), [[101, 2], [100, 1]], 'the shared array is untouched');
+  assert.deepEqual(lob.best(), { bid: 101, bidSize: 2, ask: 102, askSize: 3 });
+  lob.apply({ update_type: 'd', deletes: [{ side: 'BUY', price: '101' }], inserts: [{ side: 'BUY', price: '99', size: '5' }], updates: [] }, 2);
+  assert.notEqual(lob.levels('BUY'), b1);
+  assert.deepEqual(lob.levels('BUY'), [[100, 1], [99, 5]]);
+  assert.equal(lob.vamp({ depthUsd: 50 }).filled, true);
+});
+
 if (fails) { console.log(`\n${fails} h1 test(s) FAILED`); process.exit(1); }
 console.log('\nall h1 tests passed');

@@ -9,6 +9,7 @@ import { toInt8, fromInt8 } from './paradex-client.js';
 import { syncDisasterStop, describeStop, DEFAULT_STOP_BPS, stopCheckAlert } from './disaster.js';
 import { takeSample, summarise, describeNow, pingParadex, timedClient, timingLine, priceLine, binanceSymbol, SAMPLE_PREFIX, KEEP_MS, TICK_PREFIX, ORDER_PREFIX, summariseTicks, describeTicks, markGaps, markWatchStep, describeMark, shortReport } from './market-watch.js';
 import { BusyGauge } from './busy.js';
+import { storeSizes, STORE_EVERY_MS } from './mem-sizes.js';
 import { BlackBox, BB_BEAT_MS, BB_STALL_MS, BB_FREEZE_MS, BB_SLOW_MS, safePath } from './blackbox.js';
 import { DeskLink } from './desk-link.js';
 import { Observer, h1Config, H1_SNAP_PREFIX, H1_TRADE_PREFIX, H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX, PERP_BBO_KEEP_MS, VENUE_PREFIXES, h1Key } from './recorder.js';
@@ -104,6 +105,9 @@ export class Engine extends DurableObject {
     return this._bb;
   }
 
+  // PR #217: the 10-min memory count stops with the feed (feed off, stood down, retired).
+  stopMemCount() { if (this._memTimer) { clearInterval(this._memTimer); this._memTimer = null; } }
+
   // PR #153: the heartbeat's short state: busy, each feed connection, requests running now.
   bbState() {
     const now = Date.now(), b = this._busy?.status?.()?.lastMinute;
@@ -189,7 +193,7 @@ export class Engine extends DurableObject {
   // memory. The minute alarm restarts it after a deploy or an eviction. It never trades.
   ensureFeed() {
     const cfg = h1Config(this.env);
-    if (!cfg.on) { this._busy?.stop(); this._busy = null; this._h1?.stop(); this._h1 = null; this._makers = {}; return null; }
+    if (!cfg.on) { this._busy?.stop(); this._busy = null; this._h1?.stop(); this._h1 = null; this._makers = {}; this.stopMemCount(); return null; }
     if (this._h1) return this._h1;
     // PR #117: the "engine busy" gauge (busy.js), read-only: how long a message waits while the engine does
     // something else (dashboard, export, archive). Shown in /feed; one log line a minute.
@@ -200,6 +204,13 @@ export class Engine extends DurableObject {
     if (!this._startNoted) { this._startNoted = true; this.bb()?.note('start', { version: VERSION, boot: this.bornAt }); }
     // PR #153: the heartbeat to the desk, every 30 s (the desk writes "engine silent" when it stops).
     if (this.bb() && !this._beat) { this._beat = setInterval(() => { this.bb()?.beat(this.bbState()); }, BB_BEAT_MS); this.bb().beat(this.bbState()); }
+    // PR #217: every 10 min, the engine's biggest in-memory stores (items per list / map) go to the black box, so the
+    // one that grows until Cloudflare resets the engine (every 2-4 h, likely its memory limit) shows. ~1-2 ms each.
+    if (this.bb() && !this._memTimer) {
+      this._memTimer = setInterval(() => {
+        try { const r = storeSizes(this); this.bb()?.note('mem', { upMs: Date.now() - this.bornAt, ...r }); } catch { /* a count never breaks the engine */ }
+      }, STORE_EVERY_MS);
+    }
     const env = this.env;
     const loggedIn = looksSet(env.PARADEX_ACCOUNT) && looksSet(env.PARADEX_PRIVATE_KEY);
     this._h1 = new Observer(cfg, {
@@ -523,6 +534,7 @@ export class Engine extends DurableObject {
     await refreshLeader(this.env);
     if (this.ctx.id.toString() !== engineId(this.env).toString() && this.isOwnSlot()) {
       if (this._h1) { this._h1.stop(); this._h1 = null; }
+      this.stopMemCount();   // PR #217 (Gemini review): a stood-down engine writes no memory rows
       if (!this._stoodDown) { this._stoodDown = Date.now(); console.log(JSON.stringify({ event: 'engine.stood_down', level: 'warning', id: this.ctx.id.toString() })); this.bb()?.note('stood_down', { why: 'another engine slot leads (standby took over)' }, 'warning'); }
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
@@ -533,7 +545,7 @@ export class Engine extends DurableObject {
     // Its saved H1 rows stay readable (/h1/export?region=<old>) for H1_KEEP_DAYS, then everything goes.
     if (this.ctx.id.toString() !== engineId(this.env).toString()) {
       const st = this.ctx.storage, keepMs = h1Config(this.env).keepMs;
-      this._h1?.stop(); this._h1 = null;
+      this._h1?.stop(); this._h1 = null; this.stopMemCount();
       const retiredAt = await st.get('retiredAt');
       if (retiredAt && Date.now() >= retiredAt + keepMs) {
         console.log(JSON.stringify({ event: 'engine.retired.cleared', id: this.ctx.id.toString() }));

@@ -238,5 +238,31 @@ await t('PR #216: a start row says how long the old copy ran; engine_reset rows 
   assert.match(src.slice(src.indexOf('  ensureFeed() {')), /_startNoted[\s\S]*note\('start'/);
 });
 
+await t('PR #217: storeSizes lists the biggest lists / maps / texts of an object, apart from binary buffers; mem rows in words', async () => {
+  const { storeSizes } = await import('../src/mem-sizes.js');
+  const o = { a: { rows: Array.from({ length: 3000 }, (_, i) => ({ i })), small: [1, 2] }, m: new Map(Array.from({ length: 1500 }, (_, i) => [i, i])),
+    buf: new Float64Array(200_000), txt: 'x'.repeat(200_000), env: { secret: Array.from({ length: 5000 }) }, deep: { x: { y: { z: [] } } } };
+  o.self = o;
+  const r = storeSizes(o);
+  assert.deepEqual(r.top.map(([p, n, k]) => [p, n, k]), [['txt', 200_000, 'text'], ['a.rows', 3000, 'list'], ['m', 1500, 'map']]);
+  assert.equal(r.bufMB, 1.5); assert.equal(r.cut, false);
+  assert.equal(storeSizes(o, { budget: 2 }).cut, true, 'a budget stops the count');
+  // Gemini review: a 5 ms limit, dictionaries (objects with many keys) listed, small collections looked at whole.
+  let clock = 0; const slow = storeSizes({ a: Array.from({ length: 30 }, () => ({ b: Array.from({ length: 30 }, () => ({ c: 1 })) })) }, { now: () => (clock += 1) });
+  assert.equal(slow.cut, true, 'the time limit stops the count');
+  const dict = {}; for (let i = 0; i < 5000; i++) dict['k' + i] = i;
+  assert.deepEqual(storeSizes({ dict }).top, [['dict', 5000, 'keys']]);
+  const books = new Map(Array.from({ length: 8 }, (_, i) => [i, { fills: i === 6 ? Array.from({ length: 2000 }) : [] }]));
+  assert.deepEqual(storeSizes({ books }).top.map((x) => x[0]), ['books{}.fills'], 'the 7th of 8 books is looked at');
+  assert.doesNotThrow(() => storeSizes({ p: new Proxy({}, { get() { throw new Error('x'); } }) }), 'an odd object does not break the count');
+  // /incidents: only the newest mem row is listed
+  const many = [[1_000, 'info', 'mem', 'engine', { upMs: 1, top: [] }], [2_000, 'warning', 'drop', 'engine', { feed: 'paradex', why: 'x' }], [3_000, 'info', 'mem', 'engine', { upMs: 2, top: [] }]];
+  const txt = describeIncidents({ rows: many, now: 4_000 });
+  assert.equal((txt.match(/Engine memory stores/g) || []).length, 1);
+  assert.match(describeIncident([0, 'info', 'mem', 'engine', { upMs: 7_200_000, top: r.top, bufMB: 1.5, ms: 1 }]), /after 2.0 h up: txt 200000 chars, a.rows 3000, m 1500; buffers 1.5 MB/);
+  const src = (await import('node:fs')).readFileSync(new URL('../src/engine.js', import.meta.url), 'utf8');
+  assert.match(src, /note\('mem'/, 'the engine writes the mem row');
+});
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
 console.log('\nblackbox: all passed');
