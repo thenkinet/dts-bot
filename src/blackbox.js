@@ -132,6 +132,7 @@ export function describeIncident(row) {
       return `Engine started, code ${d.version || '?'}: ${d.deploy ? `NEW CODE (deploy, was ${d.prevVersion})` : d.prevVersion ? 'same code, so Cloudflare restarted it (not a deploy)' : 'first start seen'}`
         + `${d.prevUpMs != null ? `; the old copy ran ${dur(d.prevUpMs)}` : ''}`
         + `${d.sinceBeatMs != null ? `; last heartbeat of the old copy ${dur(d.sinceBeatMs)} before` : ''}.`;
+    case 'mem': return `Engine memory stores after ${dur(d.upMs)} up: ${(d.top || []).slice(0, 6).map(([p, n, k]) => `${p} ${n}${k === 'text' ? ' chars' : ''}`).join(', ') || 'none big'}; buffers ${d.bufMB ?? '?'} MB (counted in ${d.ms ?? '?'} ms${d.cut ? ', partial' : ''}).`;
     case 'engine_reset': return `Engine replaced by Cloudflare (seen by the CRO)${d.prevUpMs != null ? ` after ${dur(d.prevUpMs)}` : ''}: ${d.error ? `Cloudflare said "${d.error}"` : 'no reason given (the new copy was found at the next check)'}.`;
     case 'drop': return `${f} connection dropped (${d.why}${d.code ? `, close code ${d.code}${CLOSE_CODES[d.code] ? ` = ${CLOSE_CODES[d.code]}` : ''}` : ''}${d.reason ? `, "${d.reason}"` : ''}) after ${dur(d.upMs)} connected; last message ${dur(d.lastMsgAgoMs)} before.${more}`;
     case 'retry': return `${f} could not connect: ${d.why}. Trying again in ${dur(d.waitMs)}.${more}`;
@@ -181,7 +182,9 @@ export function describeIncidents(r, { hours = 24, show = 30 } = {}) {
     + ` (${n((x) => x[2] === 'start' && x[4]?.deploy)} deploys), ${n((x) => x[2] === 'drop')} feed drops, ${n((x) => x[2] === 'retry')} failed connects,`
     + ` ${n((x) => x[2] === 'stall')} engine stalls, ${n((x) => x[2] === 'slow')} slow requests, ${n((x) => x[2] === 'relay_busy')} relay struggles.`);
   if (!rows.length) { out.push('', 'Nothing recorded: no incident.'); return out.join('\n'); }
-  const pick = rows.slice(-show).reverse();
+  // PR #217 (Gemini review): the 10-min memory rows would push real incidents out of the list: only the newest one shows.
+  const lastMem = rows.findLast((x) => x[2] === 'mem');
+  const pick = rows.filter((x) => x[2] !== 'mem' || x === lastMem).slice(-show).reverse();
   out.push('', `Newest first${rows.length > show ? ` (${show} of ${rows.length})` : ''}:`);
   let day = null;
   for (const row of pick) {

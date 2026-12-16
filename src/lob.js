@@ -14,11 +14,13 @@ export class Lob {
     this.seq = null;
     this.updatedAt = null;   // Paradex's own stamp (ms)
     this.receivedAt = null;  // our clock when it arrived (ms)
+    this._sorted = { BUY: null, SELL: null };   // PR #217: each side sorted once per change, not on every read
   }
 
   // One order_book message: update_type "s" = a full snapshot (replace everything), else changes.
   apply(data, receivedAt) {
     if (!data) return;
+    this._sorted.BUY = null; this._sorted.SELL = null;   // PR #217: the book changes: sort again at the next read
     if (data.update_type === 's') { this.bids.clear(); this.asks.clear(); }
     for (const l of data.deletes || []) this.side(l.side).delete(Number(l.price));
     for (const l of [...(data.inserts || []), ...(data.updates || [])]) {
@@ -34,19 +36,30 @@ export class Lob {
   side(s) { return String(s).toUpperCase() === 'BUY' ? this.bids : this.asks; }
 
   // Levels best first, with our own resting size taken out. own: [{ side: 'BUY'|'SELL', price, remaining }].
+  // PR #217 (engine memory): each side is sorted once per book change and the same array is handed to every reader
+  // (fair price, best price, depth record, quoting), frozen: it was rebuilt and sorted 5-10 times per message (~7 MB/s of
+  // garbage). Readers must not change the array they get. With our own orders, a filtered copy of it (already sorted).
   levels(side, own = []) {
-    const book = this.side(side);
-    const mine = new Map();
-    for (const o of own) if (String(o.side).toUpperCase() === (side === 'BUY' ? 'BUY' : 'SELL')) {
-      const p = Number(o.price);
-      mine.set(p, (mine.get(p) || 0) + Number(o.remaining || 0));
+    const k = String(side).toUpperCase() === 'BUY' ? 'BUY' : 'SELL';
+    let base = this._sorted[k];
+    if (!base) {
+      base = [];
+      for (const [p, s] of this.side(k)) if (s > 1e-12) base.push([p, s]);
+      base.sort((a, b) => (k === 'BUY' ? b[0] - a[0] : a[0] - b[0]));
+      this._sorted[k] = Object.freeze(base);   // Gemini review: a reader that tried to change it would throw, not corrupt prices
     }
+    let mine = null;
+    for (const o of own || []) if (String(o.side).toUpperCase() === k) {
+      const p = Number(o.price);
+      (mine ||= new Map()).set(p, (mine.get(p) || 0) + Number(o.remaining || 0));
+    }
+    if (!mine) return base;
     const out = [];
-    for (const [p, s] of book) {
+    for (const [p, s] of base) {
       const left = s - (mine.get(p) || 0);
       if (left > 1e-12) out.push([p, left]);
     }
-    return out.sort((a, b) => (side === 'BUY' ? b[0] - a[0] : a[0] - b[0]));
+    return out;
   }
 
   best(own = []) {
