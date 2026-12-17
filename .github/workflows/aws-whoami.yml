@@ -1,0 +1,27 @@
+# Test of the GitHub -> AWS deploy link (PR #218). It only asks AWS "who am I?".
+# It changes nothing in AWS: the role github-dts-bot-deploy has no permissions yet.
+# It runs when this file changes on main, or by hand (Actions tab > "AWS who am I" > Run workflow).
+# No key is stored anywhere: GitHub proves who it is to AWS with a short-lived token (OIDC).
+name: AWS who am I
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/aws-whoami.yml']
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets GitHub hand AWS a short-lived identity token
+  contents: read
+
+jobs:
+  whoami:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign in to AWS with the deploy role (no stored key)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::454069074451:role/github-dts-bot-deploy
+          aws-region: ap-northeast-1
+      - name: Ask AWS who we are
+        run: aws sts get-caller-identity
