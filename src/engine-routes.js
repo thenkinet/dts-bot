@@ -528,6 +528,11 @@ export async function routeState(eng, url, request) {
   });
 }
 
+// PR #220: the awake standby's state (its own and Control's restarts so far). Read-only.
+async function routeTwin(e) {
+  return Response.json((await e.ctx.storage.get('twinWatch')) || {});
+}
+
 // Answered before the minute loop is started (they do not start it).
 export const EARLY_ROUTES = {
   '/alive': routeAlive,
@@ -537,6 +542,7 @@ export const EARLY_ROUTES = {
 
 // Every other route: path -> function, or { METHOD: function } when only that method is answered.
 export const ROUTES = {
+  '/twin': routeTwin,   // PR #220 (twin-watch.js): the awake standby's notes; being a normal route, it starts its alarm
   '/signal': routeSignal,
   '/tick': routeTick,
   '/h1/export': routeH1Export,
