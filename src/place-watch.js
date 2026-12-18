@@ -27,7 +27,10 @@ export const REROLL_WINDOW_MS = 6 * 3_600_000;
 // Each venue: where its servers are (as far as we know) and the round trip above which we warn (null = shown only).
 export const VENUES = {
   paradex: { name: 'Paradex', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
-  hyperliquid: { name: 'Hyperliquid', where: 'AWS Tokyo (ap-northeast-1)', warnMs: 30 },
+  // PR #226 (Thierry 18 Dec: "I constantly receive alerts like Hyperliquid but Paradex is fine. Please remove those"):
+  // Hyperliquid's 30 s ping/pong jumps by hundreds of ms on HL's side while the engine stays in Tokyo, so it is shown
+  // only (/feed, /rtt), never alerted. Paradex keeps its warning: a slow Paradex does mean the engine moved.
+  hyperliquid: { name: 'Hyperliquid', where: 'AWS Tokyo (ap-northeast-1)', warnMs: null },
   propr: { name: 'Propr', where: 'behind Cloudflare, likely Europe (unverified; /placeprobe tests Europe and the US)', warnMs: null },
 };
 export const RELAY_BINANCE_WARN_MS = 20;
