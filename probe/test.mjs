@@ -292,5 +292,62 @@ forgetPick();
   await worker.fetch(new Request('https://dts-probe/race?start=1'), rEnv);
   assert.deepEqual(seen, [['small-0', 'http://container/race?start=1']]);
 }
+
+// PR #219: the engine stability test (engine-box.js): starts its container, notices restarts, object restarts, moves.
+{
+  const { EngineBox, fold, describe: describeStab, STAB_UNTIL, STAB_NAME } = await import('./src/engine-box.js');
+  let running = false, boot = 'b1', where = 'colo=NRT loc=JP', starts = 0, destroyed = 0, alarmAt = null;
+  const store = new Map(); const r2 = new Map();
+  const container = {
+    get running() { return running; },
+    images: { base: 'img' },
+    start: (o) => { starts++; running = true; assert.deepEqual(o.instance, { vcpu: 1, memoryMib: 256, diskMb: 2000 }); assert.equal(o.enableInternet, true); },
+    destroy: async () => { destroyed++; running = false; },
+    getTcpPort: () => ({ fetch: async (u) => { assert.equal(u, 'http://container/status'); if (!running) throw new Error('not listening'); return Response.json({ bootId: boot, startedAt: 1, upMs: 60_000, where, lagMaxMs: 40, lagOver1s: 0, mem: 30, feeds: { paradex: { messages: 10, reconnects: 0, longestQuietMs: 900, quiet5s: 0, lastMsgAgeMs: 5 } } }); } }),
+  };
+  const ctx = { container, storage: { get: async (k) => store.get(k), put: async (k, v) => { store.set(k, v); }, setAlarm: async (t) => { alarmAt = t; } } };
+  const env = { ARCHIVE: { put: async (k, v) => { r2.set(k, v); } } };
+  const T0 = Date.parse('2026-12-19T00:00:00Z');
+  let eb = new EngineBox(ctx, env);
+  let st = await eb.look(T0);
+  assert.equal(starts, 1); assert.equal(st.restarts || 0, 0); assert.equal(st.colo, 'NRT');
+  assert.equal(alarmAt, T0 + 30_000, 'looks again in 30 s');
+  assert.match(r2.get('lookups/stability/latest.txt'), /first start of the test container/);
+  // Healthy looks: no event, no new start.
+  st = await eb.look(T0 + 30_000); assert.equal(starts, 1); assert.equal(st.events.length, 1);
+  // The process restarts by itself (new bootId): one restart.
+  boot = 'b2'; st = await eb.look(T0 + 60_000);
+  assert.equal(st.restarts, 1); assert.match(st.events.at(-1).note, /container process restarted/);
+  // The container is gone: started again, counted with how long it may have been down.
+  running = false; st = await eb.look(T0 + 120_000);
+  assert.equal(starts, 2); assert.match(st.events.at(-1).note, /started it again .*down up to 60 s/);
+  // A new copy of the keeper object (Cloudflare restarted it) and a move out of Tokyo.
+  eb = new EngineBox(ctx, env); eb.boot = 12345; where = 'colo=KIX loc=JP';
+  st = await eb.look(T0 + 150_000);
+  assert.equal(st.objectBoots, 1); assert.ok(st.events.some((e) => e.kind === 'object')); assert.ok(st.events.some((e) => e.kind === 'moved' && /KIX/.test(e.note)));
+  const txt = describeStab(st, T0 + 160_000);
+  assert.match(txt, /Container restarts: 1 /); assert.match(txt, /Keeper object restarts: 1 /); assert.match(txt, /NRT 4 looks, KIX 1 looks\s+WARNING: not in NRT now/);
+  assert.match(txt, /paradex: 10 msgs, 0 reconnects, longest silence 1 s/);
+  // Through the Worker: /stability (text) and the cron's look.
+  const seen = [];
+  const wEnv = { ENGINEBOX: { getByName: (n, o) => { seen.push([n, o.locationHint]); return { fetch: async (req) => new Response(`ok ${new URL(req.url).search}`) }; } } };
+  assert.equal(await (await worker.fetch(new Request('https://dts-probe/stability'), wEnv)).text(), 'ok ');
+  const waits = []; await worker.scheduled({}, wEnv, { waitUntil: (p) => waits.push(p) }); await Promise.all(waits);
+  assert.deepEqual(seen, [[STAB_NAME, 'apac-ne'], [STAB_NAME, 'apac-ne']]);
+  assert.equal((await worker.fetch(new Request('https://dts-probe/stability'), {})).status, 400);
+  // After the end date: container stopped, one 'end' event, no more alarm.
+  alarmAt = null; running = true; st = await eb.look(STAB_UNTIL + 1);
+  assert.equal(destroyed, 1); assert.equal(st.events.at(-1).kind, 'end'); assert.equal(alarmAt, null);
+  // Gemini review: two looks at once (alarm + cron) are one look; an R2 failure still saves and re-arms the alarm.
+  { const s0 = store.get('stab').looks; const eb2 = new EngineBox(ctx, env); eb2.boot = 12345;
+    const T1 = STAB_UNTIL - 3_600_000; running = true; await Promise.all([eb2.look(T1), eb2.look(T1)]);
+    assert.equal(store.get('stab').looks, s0 + 1, 'one look, not two');
+    const bad = new EngineBox(ctx, { ARCHIVE: { put: async () => { throw new Error('r2 down'); } } }); bad.boot = 12345; alarmAt = null; boot = 'b9';
+    const st2 = await bad.look(T1 + 30_000); assert.equal(alarmAt, T1 + 60_000, 'alarm re-armed'); assert.equal(store.get('stab').bootId, 'b9'); assert.ok(st2.restarts >= 2); }
+  // fold: an unanswered look is noted once per 5 minutes.
+  let [f, ev] = fold({}, { error: 'boom' }, 1000); assert.equal(ev.length, 1);
+  [f, ev] = fold(f, { error: 'boom' }, 61_000); assert.equal(ev.length, 0); assert.equal(f.failedLooks, 2);
+  assert.match(describeStab({}), /not started yet/);
+}
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
