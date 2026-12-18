@@ -1,0 +1,174 @@
+AWSTemplateFormatVersion: '2010-09-09'
+# PR #223 (Thierry 18 Dec, "Yes, side-by-side test"): the AWS twin of the Cloudflare container stability test.
+# Created ONCE by Thierry in the AWS console (CloudFormation > Create stack > Upload this file), in Tokyo.
+# What it creates, all in this account and region (ap-northeast-1):
+#   - one small server (t4g.micro, ~$0.01/h, CPU credits "standard" = no surprise charges) running the same read-only
+#     stand-in engine as the Cloudflare container (public market data only: no key, no account, no order) and a
+#     reporter that looks at it every 30 s; NO inbound port at all (nothing can connect to it from the internet);
+#   - a private bucket for the results (stability/latest.txt), readable by Claude's read-only login;
+#   - deploy rights for the GitHub link from 17 Dec (role github-dts-bot-deploy): it may only run the update script on
+#     THIS server and read the results. So after this one click, every merged PR that touches the test deploys itself.
+# The server stops the test and shuts itself down (terminated) on 24 Dec 00:00 UTC. To remove everything earlier:
+# CloudFormation > this stack > Delete (the results bucket is kept; it costs cents).
+Description: Vexed engine stability test on AWS Tokyo (read-only twin of the Cloudflare container test, PR 223)
+
+Parameters:
+  DeployRoleName:
+    Type: String
+    Default: github-dts-bot-deploy
+    Description: The GitHub deploy role created on 17 Dec (leave as is).
+
+Resources:
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-after-90-days
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - { Key: project, Value: vexed-stability }
+
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore   # lets the deploy run a script on it (no SSH, no open port)
+      Policies:
+        - PolicyName: write-results
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${ResultsBucket.Arn}/stability/*'
+      Tags:
+        - { Key: project, Value: vexed-stability }
+
+  ServerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ServerRole]
+
+  NoInbound:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Vexed stability test - no inbound port, outbound only
+      Tags:
+        - { Key: project, Value: vexed-stability }
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}'
+      InstanceType: t4g.micro
+      CreditSpecification: { CPUCredits: standard }
+      InstanceInitiatedShutdownBehavior: terminate
+      IamInstanceProfile: !Ref ServerProfile
+      SecurityGroupIds: [!GetAtt NoInbound.GroupId]
+      Tags:
+        - { Key: Name, Value: vexed-stability-test }
+        - { Key: project, Value: vexed-stability }
+        - { Key: results-bucket, Value: !Ref ResultsBucket }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          NODE=v22.12.0
+          curl -fsSL "https://nodejs.org/dist/$NODE/node-$NODE-linux-arm64.tar.gz" | tar -xz -C /opt
+          ln -sf "/opt/node-$NODE-linux-arm64/bin/node" /usr/local/bin/node
+          mkdir -p /opt/vexed /var/lib/vexed
+          cat > /opt/vexed/update.sh <<'EOS'
+          #!/bin/bash
+          # Fetches the stand-in and the reporter from the public repository (a commit, or main) and restarts them.
+          set -euo pipefail
+          REF="${!1:-main}"
+          BASE="https://raw.githubusercontent.com/thenkinet/dts-bot/$REF"
+          curl -fsSL "$BASE/probe/stability/stability.mjs" -o /opt/vexed/stability.mjs.new
+          curl -fsSL "$BASE/aws/stability/reporter.mjs" -o /opt/vexed/reporter.mjs.new
+          mv /opt/vexed/stability.mjs.new /opt/vexed/stability.mjs
+          mv /opt/vexed/reporter.mjs.new /opt/vexed/reporter.mjs
+          date +%s%3N > /var/lib/vexed/deploy-at
+          systemctl daemon-reload
+          systemctl restart vexed-stability
+          sleep 2
+          systemctl restart vexed-reporter
+          echo "deployed $REF"
+          EOS
+          chmod 755 /opt/vexed/update.sh
+          cat > /etc/systemd/system/vexed-stability.service <<'EOS'
+          [Unit]
+          Description=Vexed read-only stand-in engine
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          ExecStart=/usr/local/bin/node /opt/vexed/stability.mjs
+          Restart=always
+          RestartSec=2
+          User=nobody
+          [Install]
+          WantedBy=multi-user.target
+          EOS
+          cat > /etc/systemd/system/vexed-reporter.service <<'EOS'
+          [Unit]
+          Description=Vexed stability reporter
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          Environment=BUCKET=${ResultsBucket}
+          ExecStart=/usr/local/bin/node /opt/vexed/reporter.mjs
+          Restart=always
+          RestartSec=5
+          [Install]
+          WantedBy=multi-user.target
+          EOS
+          systemctl daemon-reload
+          systemctl enable vexed-stability vexed-reporter
+          /opt/vexed/update.sh main
+          rm -f /var/lib/vexed/deploy-at
+
+  # The GitHub link (17 Dec) may now: find this server, run the update script on it (and nothing else), read results.
+  DeployRights:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: vexed-stability-deploy
+      Roles: [!Ref DeployRoleName]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RunTheUpdateScriptOnThisServerOnly
+            Effect: Allow
+            Action: ssm:SendCommand
+            Resource:
+              - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}'
+              - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
+          - Sid: SeeTheCommandAndTheServer
+            Effect: Allow
+            Action: [ssm:GetCommandInvocation, ssm:ListCommandInvocations, ec2:DescribeInstances]
+            Resource: '*'
+          - Sid: ReadTheResults
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub '${ResultsBucket.Arn}/stability/*'
+
+Outputs:
+  ServerId:
+    Value: !Ref Server
+  ResultsBucket:
+    Value: !Ref ResultsBucket
+  Results:
+    Value: !Sub 's3://${ResultsBucket}/stability/latest.txt'
