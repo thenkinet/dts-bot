@@ -324,9 +324,9 @@ forgetPick();
   // A new copy of the keeper object (Cloudflare restarted it) and a move out of Tokyo.
   eb = new EngineBox(ctx, env); eb.boot = 12345; where = 'colo=KIX loc=JP';
   st = await eb.look(T0 + 150_000);
-  assert.equal(st.objectBoots, 1); assert.ok(st.events.some((e) => e.kind === 'object')); assert.ok(st.events.some((e) => e.kind === 'moved' && /KIX/.test(e.note)));
+  assert.equal(st.objectBoots, 1); assert.ok(st.events.some((e) => e.kind === 'moved' && /KIX/.test(e.note)));
   const txt = describeStab(st, T0 + 160_000);
-  assert.match(txt, /Container restarts: 1 /); assert.match(txt, /Keeper object restarts: 1 /); assert.match(txt, /NRT 4 looks, KIX 1 looks\s+WARNING: not in NRT now/);
+  assert.match(txt, /Container restarts: 1 /); assert.match(txt, /Keeper object wake-ups: 1 /); assert.match(txt, /NRT 4 looks, KIX 1 looks\s+WARNING: not in NRT now/);
   assert.match(txt, /paradex: 10 msgs, 0 reconnects, longest silence 1 s/);
   // Through the Worker: /stability (text) and the cron's look.
   const seen = [];
@@ -348,6 +348,51 @@ forgetPick();
   let [f, ev] = fold({}, { error: 'boom' }, 1000); assert.equal(ev.length, 1);
   [f, ev] = fold(f, { error: 'boom' }, 61_000); assert.equal(ev.length, 0); assert.equal(f.failedLooks, 2);
   assert.match(describeStab({}), /not started yet/);
+}
+// PR #221 fix: the keeper must not let its container stop while it sleeps (inactivity timeout after every start, a
+// monitor() that keeps it awake and says how the container stopped), and the counts from before the fix start again.
+{
+  const { EngineBox, STAB_V } = await import('./src/engine-box.js');
+  let running = false, boot = 'c1', timeouts = [], monitors = 0, endMonitor = null, waited = [];
+  const store = new Map([['stab', { firstAt: 1, looks: 40, restarts: 11, bootId: 'old', events: [] }]]);
+  const container = {
+    get running() { return running; }, images: { base: 'img' },
+    start: () => { running = true; },
+    setInactivityTimeout: async (ms) => { timeouts.push(ms); },
+    monitor: () => { monitors++; return new Promise((res, rej) => { endMonitor = (err) => (err ? rej(new Error(err)) : res()); }); },
+    getTcpPort: () => ({ fetch: async () => Response.json({ bootId: boot, startedAt: 1, upMs: 1000, where: 'colo=NRT loc=JP', feeds: {} }) }),
+  };
+  const ctx = { container, waitUntil: (p) => waited.push(p), storage: { get: async (k) => store.get(k), put: async (k, v) => { store.set(k, v); }, delete: async (k) => { store.delete(k); }, setAlarm: async () => {} } };
+  const T = Date.parse('2026-12-19T00:00:00Z');
+  const eb = new EngineBox(ctx, {});
+  let st = await eb.look(T);
+  assert.equal(st.v, STAB_V); assert.equal(st.restarts || 0, 0, 'old counts dropped');
+  assert.ok(st.events.some((e) => e.kind === 'reset' && /11 container restarts before it were caused by the test itself/.test(e.note)));
+  assert.deepEqual(timeouts, [600_000], 'inactivity timeout set after the start');
+  assert.equal(monitors, 1); assert.equal(waited.length, 1);
+  st = await eb.look(T + 30_000);
+  assert.equal(monitors, 1, 'no new monitor within 10 min'); assert.deepEqual(timeouts, [600_000], 'timeout set once per container');
+  await eb.look(T + 11 * 60_000); assert.equal(monitors, 1, 'one monitor per container: no pile-up');
+  // the container dies with an error: the monitor saves how, and the restart event says it
+  endMonitor('container crashed (OOM)'); await waited.at(-1);
+  assert.equal(store.get('exit').ok, false);
+  running = false; boot = 'c2';
+  st = await eb.look(T + 12 * 60_000);
+  assert.deepEqual(timeouts, [600_000, 600_000], 'set again for the new container');
+  const last = st.events.filter((e) => e.kind === 'start').at(-1);
+  assert.match(last.note, /how it stopped: error \(container crashed \(OOM\)\)/);
+  assert.equal(store.has('exit'), false, 'used once');
+  // a restarted object finds the container running: sets the timeout again in its constructor
+  const ctx2 = { ...ctx, blockConcurrencyWhile: (f) => f() };
+  new EngineBox(ctx2, {}); assert.equal(timeouts.length, 3);
+  // the timeout cannot be set: reported (once an hour), and tried again at the next look
+  container.setInactivityTimeout = async () => { throw new Error('not allowed'); };
+  running = false; boot = 'c3';
+  const eb3 = new EngineBox(ctx, {});
+  st = await eb3.look(T + 20 * 60_000);
+  assert.ok(st.events.some((e) => e.kind === 'keep' && /could not set the container's inactivity timeout \(not allowed\)/.test(e.note)));
+  st = await eb3.look(T + 21 * 60_000);
+  assert.equal(st.events.filter((e) => e.kind === 'keep').length, 1, 'once an hour');
 }
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
