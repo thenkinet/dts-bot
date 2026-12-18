@@ -157,6 +157,10 @@ export function describeIncident(row) {
     case 'silent': return `ENGINE SILENT: no heartbeat since ${hms(d.since)} (seen by the desk). Its last state: ${describeState(d.before)}.`;
     case 'back': return `Engine heard again after ${dur(d.silentMs)} silent (${hms(d.from)} to ${hms(d.to)}). ${d.restarted ? (d.deploy ? `It restarted with new code ${d.version}.` : 'It restarted (same code: a Cloudflare restart).') : 'Same copy, NOT restarted: it was stuck and came back by itself.'}`
       + ` Last state before: ${describeState(d.before)}.`;
+    // PR #220 (twin-watch.js): the awake standby slot and the pause flag (Control), for "do two slots die together?".
+    case 'twin_start': return 'Standby engine slot now awake (read-only, checked every 30 s): its restarts and the pause flag\'s are noted here.';
+    case 'twin_restart': return `Standby engine slot restarted${d.deploy ? ` (deploy: new code ${d.version})` : ' by Cloudflare (same code)'}; the old copy ran ${dur(d.prevUpMs)}; its last beat ${dur(d.sinceBeatMs)} before.`;
+    case 'control_restart': return `Pause flag (Control) restarted${d.deploy ? ` (deploy: new code ${d.version})` : ' by Cloudflare (same code)'}; the old copy ran ${dur(d.prevUpMs)}; last seen ${dur(d.sinceSeenMs)} before.`;
     default: return `${kind} (${where}): ${JSON.stringify(d).slice(0, 160)}`;
   }
 }

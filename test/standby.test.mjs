@@ -93,5 +93,45 @@ await t('CRO: no standby slot set = no takeover (the feature is off)', async () 
   assert.equal(changed, false);
 });
 
+
+await t('PR #220 twin watch: the standby stays awake, notes its own and Control restarts, tells deploys apart', async () => {
+  const { twinBeat, TWIN_MS, TWIN_UNTIL, twinActive } = await import('../src/twin-watch.js');
+  let r = twinBeat({}, { boot: 100, version: 'PR #220', controlBoot: 50, now: 1000 });
+  assert.deepEqual(r.notes.map((n) => n[0]), ['twin_start']);
+  r = twinBeat(r.next, { boot: 100, version: 'PR #220', controlBoot: 50, now: 31_000 });
+  assert.equal(r.notes.length, 0); assert.equal(r.next.beats, 2);
+  r = twinBeat(r.next, { boot: 200, version: 'PR #220', controlBoot: 60, now: 90_000 });
+  assert.deepEqual(r.notes.map((n) => n[0]), ['twin_restart', 'control_restart']);
+  assert.equal(r.notes[0][1].deploy, false); assert.equal(r.notes[0][1].sinceBeatMs, 59_000); assert.equal(r.notes[0][1].prevUpMs, 30_900);
+  assert.equal(r.next.restarts, 1); assert.equal(r.next.controlRestarts, 1);
+  r = twinBeat(r.next, { boot: 300, version: 'PR #221', controlBoot: null, now: 120_000 });
+  assert.equal(r.notes[0][1].deploy, true); assert.equal(r.next.restarts, 1, 'a deploy is not a Cloudflare restart'); assert.equal(r.next.controlBoot, 60, 'unread Control: kept');
+  // Control: version known -> a deploy restart is not counted.
+  let c = twinBeat({}, { boot: 1, version: 'A', controlBoot: 10, controlVersion: 'A', now: 1 });
+  c = twinBeat(c.next, { boot: 1, version: 'A', controlBoot: 11, controlVersion: 'B', now: 2 });
+  assert.equal(c.notes[0][0], 'control_restart'); assert.equal(c.notes[0][1].deploy, true); assert.equal(c.next.controlRestarts, undefined);
+  assert.equal(TWIN_MS, 30_000); assert.equal(twinActive(TWIN_UNTIL - 1), true); assert.equal(twinActive(TWIN_UNTIL), false);
+  // The stood-down engine itself: 30 s alarm, Control read, black box notes.
+  const ENGINE = { idFromName: (n) => ({ toString: () => n }) };
+  let controlBoot = 7; const notes = [];
+  const CONTROL = { idFromName: (n) => n, get: () => ({ fetch: async () => Response.json({ halted: null, leader: null, boot: controlBoot }) }) };
+  const st = mem();
+  const e = Object.assign(Object.create(Engine.prototype), { env: { ...ENV, ENGINE, CONTROL }, ctx: { id: { toString: () => engineName({ ...ENV, ENGINE_SLOT: '5' }) }, storage: st }, bornAt: 111 });
+  e.bb = () => ({ note: (k, d) => notes.push(k) });
+  setLeaderCache(null, Date.now());
+  const real = Date.now, T = TWIN_UNTIL - 3_600_000;
+  try {
+    Date.now = () => T; await e.alarm();
+    assert.equal(await st.getAlarm(), T + 30_000, 'awake: next look in 30 s');
+    controlBoot = 8; Date.now = () => T + 30_000; await e.alarm();
+    assert.deepEqual(notes, ['twin_start', 'control_restart'], 'no false "stood down" note for a fresh standby copy');
+    const tw = await (await e.fetch(new Request('https://engine/twin'))).json();
+    assert.equal(tw.controlRestarts, 1); assert.equal(tw.boot, 111);
+    st.deleteAlarm = async () => { await st.setAlarm(null); };
+    setLeaderCache(null, TWIN_UNTIL); Date.now = () => TWIN_UNTIL; await e.alarm();
+    assert.equal(await st.getAlarm(), null, 'after the test: the standby slot sleeps again (the CRO wakes it to lead)');
+  } finally { Date.now = real; setLeaderCache(null, 0); }
+});
+
 if (fails) { console.log(`standby: ${fails} failed`); process.exit(1); }
 console.log('standby: all passed');

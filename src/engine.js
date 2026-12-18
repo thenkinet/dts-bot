@@ -25,6 +25,7 @@ import { deskCovers, JOB_PREFIXES } from './data-run.js';
 import { backfillSummaries, acctRow, H1_QUOTE_PREFIX, H1_MIN_PREFIX, H1_ACCT_PREFIX, H1_QUOTE_RPI_PREFIX, H1_MIN_RPI_PREFIX, H1_QUOTE_NOHANG_PREFIX, H1_MIN_NOHANG_PREFIX, H1_QUOTE_RPI_NOHANG_PREFIX, H1_MIN_RPI_NOHANG_PREFIX, BOOKS, bookStarts, sameStart, SLOT_VIEWS, slotPrefixes, isSlotView } from './dashboard.js';
 import { attachSlotRecords } from './slot-view.js';
 import { controlCall, engineId, engineName, looksSet, paradex, refreshLeader, retailParadex, timed } from './common.js';
+import { twinActive, twinBeat, TWIN_KEY, TWIN_MS } from './twin-watch.js';
 import { whereAmI } from './probes.js';
 import { alert, telegram } from './telegram.js';
 import { LEDGER_NAMES, ledgerPrefix, paperLedgerHooks, fanOutHooks, paradexPosition, paradexOpenOrders } from './ledger.js';
@@ -148,6 +149,9 @@ export class Engine extends DurableObject {
         // PR #180: the other engine slot (the standby while the home slot leads, or the home slot after a takeover).
         ...this.otherSlots().map((k) => timed(env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined)
           .fetch('https://engine/placeprobe?quick=1').then((r) => r.json()), 5000, 'standby place').then((r) => pw.seeColo('standby', r?.where)).catch(() => null)),
+        // PR #220: wake the other slot's own 30 s loop (a normal route starts its alarm); it then stays awake by itself.
+        ...(twinActive(t) ? this.otherSlots().map((k) => timed(env.ENGINE.get(env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })), env.ENGINE_REGION ? { locationHint: env.ENGINE_REGION } : undefined)
+          .fetch('https://engine/twin'), 5000, 'standby twin').catch(() => null)) : []),
       ]);
     }
     if (d.venues) {
@@ -490,6 +494,20 @@ export class Engine extends DurableObject {
       .some((k) => env.ENGINE.idFromName(engineName({ ...env, ENGINE_SLOT: k })).toString() === id);
   }
 
+  // PR #220 (twin-watch.js): one beat of the awake standby: its own copy and Control's, compared with the last beat.
+  async twinCheck(now = Date.now()) {
+    const st = this.ctx.storage;
+    let controlBoot = null;
+    let controlVersion = null;
+    try { const c = await timed(controlCall(this.env, ''), 5000, 'pause flag'); controlBoot = c?.boot ?? null; controlVersion = c?.version ?? null; } catch { /* unread: no Control check this beat */ }
+    const { next, notes } = twinBeat((await st.get(TWIN_KEY)) || {}, { boot: this.bornAt, version: VERSION, controlBoot, controlVersion, now });
+    await st.put(TWIN_KEY, next);
+    const bb = this.bb();
+    for (const [kind, d] of notes) bb?.note(kind, d, kind === 'twin_start' ? 'info' : 'warning');
+    if (notes.length) await bb?.flush?.().catch?.(() => {});   // Gemini review: sent now, not lost if evicted within 2 s
+    return next;
+  }
+
   // PR #180: the own slots (home + standby) that are not this object, for the Tokyo check.
   otherSlots() {
     const env = this.env, id = this.ctx.id.toString();
@@ -531,12 +549,22 @@ export class Engine extends DurableObject {
     // PR #177: which slot leads (the pause flag keeps it; read at most every 30 s). The home slot or the standby
     // slot that is NOT the leader stands down without forgetting anything: feeds stopped, no trading (its order
     // guard refuses too), checked again every minute, so it can lead again later (failback).
-    await refreshLeader(this.env);
+    // PR #220 (Gemini review): while the standby is kept awake, it reads the flag fresh at every beat, so a takeover
+    // (the CRO hands it the lead and wakes it) is seen at the next beat, not up to 30 s later.
+    await refreshLeader(this.env, { force: twinActive(Date.now()) && this.isOwnSlot() && this.ctx.id.toString() !== engineId(this.env).toString() });
     if (this.ctx.id.toString() !== engineId(this.env).toString() && this.isOwnSlot()) {
+      const wasRunning = Boolean(this._h1);   // PR #220 (Gemini review): a fresh standby copy waking up stood down is no news
       if (this._h1) { this._h1.stop(); this._h1 = null; }
       this.stopMemCount();   // PR #217 (Gemini review): a stood-down engine writes no memory rows
-      if (!this._stoodDown) { this._stoodDown = Date.now(); console.log(JSON.stringify({ event: 'engine.stood_down', level: 'warning', id: this.ctx.id.toString() })); this.bb()?.note('stood_down', { why: 'another engine slot leads (standby took over)' }, 'warning'); }
-      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      if (!this._stoodDown) { this._stoodDown = Date.now(); console.log(JSON.stringify({ event: 'engine.stood_down', level: 'warning', id: this.ctx.id.toString() })); if (wasRunning) this.bb()?.note('stood_down', { why: 'another engine slot leads (standby took over)' }, 'warning'); }
+      // PR #220 (twin-watch.js): until TWIN_UNTIL the slot that does not lead stays awake (every 30 s, on its own alarm)
+      // and notes its own and Control's restarts in the black box: do two Tokyo objects die together?
+      // Gemini review: after the test, the standby slot (only) goes back to sleep; the CRO wakes it if it must lead.
+      const now = Date.now(), standbySlot = this.env.ENGINE_STANDBY_SLOT && this.env.ENGINE.idFromName(engineName({ ...this.env, ENGINE_SLOT: this.env.ENGINE_STANDBY_SLOT })).toString() === this.ctx.id.toString();
+      if (twinActive(now)) await this.ctx.storage.setAlarm(now + TWIN_MS);
+      else if (standbySlot && (await this.ctx.storage.get(TWIN_KEY))) { await this.ctx.storage.deleteAlarm?.(); return; }
+      else await this.ctx.storage.setAlarm(now + 60_000);
+      if (twinActive(now)) await this.twinCheck(now).catch((e) => console.log(JSON.stringify({ event: 'twin.check_failed', error: String(e.message || e) })));
       return;
     }
     if (this._stoodDown) { this._stoodDown = null; this.bb()?.note('leads_again', {}, 'warning'); }

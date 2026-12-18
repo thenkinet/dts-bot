@@ -3,6 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { placeProbe } from './common.js';
 import { whereAmI } from './probes.js';
+import { VERSION } from './version.js';
 
 // ---------- Durable Objects ----------
 // One Control object per account: the persistent HALT flag. Any engine must read
@@ -10,6 +11,9 @@ import { whereAmI } from './probes.js';
 // It lives next to the engine (same ENGINE_REGION hint), so that read is short. A new Control object
 // starts HALTED: moving to a new region never lets the bot trade without a /resume.
 export class Control extends DurableObject {
+  // PR #220: when this copy of the pause flag started (a change = Cloudflare restarted it), read by the awake standby.
+  boot = Date.now();
+
   async fetch(request) {
     const url = new URL(request.url);
     // /placeprobe (read-only): where this object was placed and its round trip to Paradex. It writes one
@@ -39,7 +43,7 @@ export class Control extends DurableObject {
       if (!(await this.ctx.storage.get('halted'))) await this.ctx.storage.put('halted', { at: Date.now(), by: `leader change ${prev ?? 'home'} -> ${next ?? 'home'}` });
     }
     const s = this.ctx.storage;
-    return Response.json({ halted: (await s.get('halted')) || null, lastHaltAt: (await s.get('lastHaltAt')) || 0,
+    return Response.json({ boot: this.boot, version: VERSION, halted: (await s.get('halted')) || null, lastHaltAt: (await s.get('lastHaltAt')) || 0,
       leader: (await s.get('leader')) ?? null, leaderEpoch: (await s.get('leaderEpoch')) || 0, leaderSince: (await s.get('leaderSince')) || null, leaderBy: (await s.get('leaderBy')) || null });
   }
 }
