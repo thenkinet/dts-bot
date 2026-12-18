@@ -11,6 +11,8 @@
 import { Container } from '@cloudflare/containers';
 import { SMALL_SLOTS } from './small-box.js';
 export { SmallBox } from './small-box.js';
+import { STAB_NAME, STAB_UNTIL } from './engine-box.js';
+export { EngineBox } from './engine-box.js';
 
 export class ProbeBox extends Container {
   defaultPort = 8080;
@@ -168,7 +170,17 @@ export function describeSlots(rows) {
   return L.join('\n');
 }
 
+// PR #219: the stability test's keeper object, next to Tokyo (same hint as the engine and the relay).
+const stabilityBox = (env) => env.ENGINEBOX.getByName(STAB_NAME, { locationHint: 'apac-ne' });
+
 export default {
+  // PR #219: every 10 minutes, a look at the stability test from outside. It starts the test after the deploy and
+  // restarts the keeper's 30 s looks if they ever stop. Does nothing after the test's end date.
+  async scheduled(event, env, ctx) {
+    if (!env.ENGINEBOX || Date.now() >= STAB_UNTIL + 3_600_000) return;
+    ctx.waitUntil(stabilityBox(env).fetch(new Request('http://container/stability?look=1')).catch(() => null));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     // The relay: the engine's WebSocket goes to the container named by ?slot= (PR #52).
@@ -222,6 +234,11 @@ export default {
     if (url.pathname === '/race') {
       if (!env.SMALL) return new Response('no small relay', { status: 400 });
       return box(env, 'small-0').fetch(new Request(`http://container/race${url.search}`));
+    }
+    // PR #219: the engine stability test (engine-box.js). /stability = result in plain words (?json=1 raw), ?look=1 = look now.
+    if (url.pathname === '/stability') {
+      if (!env.ENGINEBOX) return new Response('no stability test here', { status: 400 });
+      return stabilityBox(env).fetch(new Request(`http://container/stability${url.search}`));
     }
     if (url.pathname === '/slots') {
       const r = await slots(env);

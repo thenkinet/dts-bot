@@ -36,6 +36,17 @@ scheduling_policy = "durable_object"
 [containers.images.base]
 dockerfile = "./container/Dockerfile"
 
+# PR #219 (Thierry 18 Dec): the engine stability test. A read-only stand-in engine (stability/stability.mjs) in a
+# container next to Tokyo, kept by its own object (src/engine-box.js) that looks at it every 30 s, for ~5 days
+# (stops itself on 24 Dec). Same small size and "durable_object" policy as small-0 (which lands in Tokyo).
+[[containers]]
+name = "dts-probe-engine"
+class_name = "EngineBox"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "./stability/Dockerfile"
+
 [[durable_objects.bindings]]
 name = "BOX"
 class_name = "ProbeBox"
@@ -44,6 +55,10 @@ class_name = "ProbeBox"
 name = "SMALL"
 class_name = "SmallBox"
 
+[[durable_objects.bindings]]
+name = "ENGINEBOX"
+class_name = "EngineBox"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ProbeBox"]
@@ -51,6 +66,14 @@ new_sqlite_classes = ["ProbeBox"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["SmallBox"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["EngineBox"]
+
+# PR #219: the stability test's outside look (every 10 min, see scheduled() in src/index.js).
+[triggers]
+crons = ["*/10 * * * *"]
 
 # Route 3 (Gateway, Workers VPC binding EGRESS) is off for now: the build's API token is not
 # allowed to create VPC bindings ("credentials are not authorized for the requested VPC resource").
