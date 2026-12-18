@@ -1,0 +1,32 @@
+# Deploy-button demo: a Worker + a Durable Object + a Rust Container, all created in the account of whoever
+# clicks the button. Harmless and read-only (see src/index.js). Not part of the bot; never deployed by our builds.
+name = "dts-deploy-demo"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Durable Object scheduling (Cloudflare's current policy): the object picks the image and size when it starts
+# the container, and the container runs next to the object. The object is asked to live near Tokyo
+# (locationHint "apac-ne" in src/index.js), which is how the button's deploy lands the container near Paradex:
+# this policy has no region setting in the config.
+[[containers]]
+name = "dts-deploy-demo-box"
+class_name = "DemoBox"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "./engine/Dockerfile"
+
+[[durable_objects.bindings]]
+name = "BOX"
+class_name = "DemoBox"
+
+[[durable_objects.bindings]]
+name = "VISITS"
+class_name = "Visits"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DemoBox", "Visits"]
+
+[observability]
+enabled = true
