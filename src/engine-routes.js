@@ -16,6 +16,7 @@ import { describePlaces, describeRtt } from './place-watch.js';
 import { egressProbe } from './egress-probe.js';
 import { runLatencyTest, describeLatencyTest, LATENCY_TEST_MAX_CYCLES, RETAIL_TEST_MAX_CYCLES } from './latency-test.js';
 import { runRulesTest, describeRulesTest, rulesWarning } from './rules-test.js';
+import { runCodTest, describeCodTest } from './cod-test.js';
 import { describeMaker, describeBooks } from './maker.js';
 import { describeStrategies } from './runner.js';
 import { runDataJob, minuteReader, jobSettings, withLiveRpiFee } from './data-run.js';
@@ -123,8 +124,9 @@ export async function routeLatencytest(eng, url, request) {
   const ctl = await controlCall(env, '');
   const haltSeenAt = ctl.lastHaltAt || 0, paused = Boolean(ctl.halted);
   if ((await st.get('inflight')) || ((await st.get('queue')) || []).length) return Response.json({ refused: 'a signal is being executed' });
-  const { cycles, retail, rules } = await request.json().catch(() => ({}));
+  const { cycles, retail, rules, cod } = await request.json().catch(() => ({}));
   if (rules) return startRulesTest(eng, { haltSeenAt, paused });
+  if (cod) return startCodTest(eng, { haltSeenAt, paused });   // PR #222
   const h = eng.ensureFeed();
   // PR #68, Retail mode: a separate client logged in with an interactive (Retail) token, on the Retail
   // subaccount when its keys are set (PARADEX_RETAIL_ACCOUNT, PARADEX_RETAIL_PRIVATE_KEY), else on the
@@ -237,6 +239,39 @@ function startRulesTest(eng, { haltSeenAt, paused }) {
     .finally(() => { eng._latencyTest = null; });
   eng.ctx.waitUntil(eng._latencyTest);
   return Response.json({ started: true, paused, rules: true, sub });
+}
+
+// PR #222: the cancel-on-disconnect test (cod-test.js), "/latencytest cod go", from the DTS app only (Face ID). Main
+// account, Pro login (the bot's own). Answer to the app and to the private R2 archive (lookups/codtest/) for Claude.
+export const CODTEST_KEY = 'lookups/codtest/';
+function startCodTest(eng, { haltSeenAt, paused }) {
+  const env = eng.env, st = eng.ctx.storage;
+  eng._latencyTest = runCodTest({ px: eng.px(), market: env.MARKET, env: env.PARADEX_ENV || 'prod', maxSize: env.MAX_POSITION,
+    stop: async () => {
+      const c = await controlCall(env, '');
+      if ((c.lastHaltAt || 0) > haltSeenAt) return 'a halt (/killall) was sent';
+      if (!paused && c.halted) return 'the bot was halted';
+      return null;
+    } })
+    .then(async (r) => {
+      const at = Date.now(), text = describeCodTest(r);
+      st.put('codtest:last', { at, ...r });
+      if (env.ARCHIVE) {
+        const iso = new Date(at).toISOString(), day = `${iso.slice(0, 10)}/${iso.slice(11, 19).replace(/:/g, '')}`;
+        const head = `/latencytest cod go · ${iso.replace('T', ' ').slice(0, 19)} UTC · via app\n${'-'.repeat(60)}\n`;
+        const txt = { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }, js = { httpMetadata: { contentType: 'application/json' } };
+        await Promise.all([
+          env.ARCHIVE.put(`${CODTEST_KEY}latest.txt`, head + text + '\n', txt), env.ARCHIVE.put(`${CODTEST_KEY}${day}.txt`, head + text + '\n', txt),
+          env.ARCHIVE.put(`${CODTEST_KEY}latest.json`, JSON.stringify({ at, ...r }), js), env.ARCHIVE.put(`${CODTEST_KEY}${day}.json`, JSON.stringify({ at, ...r }), js),
+        ]).catch(() => {});
+      }
+      if (r.verdict?.stopsKept === 'NO') await alert(env, 'warning', 'Cancel-on-disconnect test: Paradex ALSO cancelled our reduce-only stop. Do not turn it on as is.').catch(() => {});
+      return answerInApp(env, '/latencytest cod go', text);
+    })
+    .catch((e) => alert(env, 'warning', `Cancel-on-disconnect test FAILED: ${String(e.message || e).slice(0, 200)}. Check open orders (/killall if any).`))
+    .finally(() => { eng._latencyTest = null; });
+  eng.ctx.waitUntil(eng._latencyTest);
+  return Response.json({ started: true, paused, cod: true });
 }
 
 // PR #122: the Worker hands over its own log lines (commands, alerts, app) at the end of each request.

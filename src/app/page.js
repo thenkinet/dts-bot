@@ -163,7 +163,7 @@ a.dl{display:block;text-align:center;padding:10px 6px;border-radius:10px;border:
           <button class="r" data-cmd="check" data-label="Check (tiny order)">Check (tiny order)</button>
           <button class="r" data-cmd="leader" data-args="home" data-label="Engine back to home slot (pauses)">Engine back to home slot (pauses)</button>
         </div>
-        <div class="opts">Latency test <select id="o-lt"><option value="">Pro</option><option value="retail">Retail</option><option value="rules">Paradex rules</option></select>
+        <div class="opts">Latency test <select id="o-lt"><option value="">Pro</option><option value="retail">Retail</option><option value="rules">Paradex rules</option><option value="cod">Cancel on disconnect</option></select>
           cycles <select id="o-ltn"><option>3</option><option selected>5</option><option>10</option><option>20</option><option>50</option></select></div>
         <div class="grid"><button class="plain" data-cmd="latencytest">What it does</button><button class="r" data-cmd="latencytest" data-go="1" data-label="Run (real orders)">Run (real orders)</button></div>
       </div>
