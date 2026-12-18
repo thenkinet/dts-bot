@@ -1,0 +1,3 @@
+# The deploy page asks for this. For the demo, type any text (NOT a real key).
+# In the real engine this is where the client's own trade-only key goes: it stays in their Cloudflare account.
+DEMO_TRADE_KEY=type-any-text-here

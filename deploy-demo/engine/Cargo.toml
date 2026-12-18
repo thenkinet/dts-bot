@@ -1,0 +1,11 @@
+[package]
+name = "demo-engine"
+version = "0.1.0"
+edition = "2021"
+
+# No crates at all: a tiny read-only health server, so the one-click build stays fast.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+strip = true

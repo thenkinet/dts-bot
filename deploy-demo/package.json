@@ -1,0 +1,19 @@
+{
+  "name": "dts-deploy-demo",
+  "private": true,
+  "type": "module",
+  "description": "Harmless one-click deploy demo: Worker + Durable Object + Rust container. No trading.",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "node test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "DEMO_TRADE_KEY": { "description": "Demo only: type any text, NOT a real key. In the real engine, your own trade-only key goes here and stays in your account." }
+    }
+  },
+  "license": "Apache-2.0"
+}
