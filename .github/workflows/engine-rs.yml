@@ -1,0 +1,67 @@
+# PR #224: the portable Rust engine (engine-rs/), read-only. Proves on GitHub's own servers, on BOTH kinds of
+# chip (x86 = Cloudflare Containers, ARM = AWS t4g), that the same code:
+#   1. passes its tests and agrees with the JavaScript engine on 2,000 made-up book messages;
+#   2. connects to LIVE Paradex for 2 minutes, keeps the book and the VAMP fair price, and shows its status page;
+#   3. agrees with the JavaScript engine on every real book message it recorded;
+#   4. builds into the container image that both Cloudflare and AWS will run.
+# No key, no secret, no order: public market data only. GitHub's servers are in the US, so the speed numbers
+# here are NOT Tokyo numbers; this run checks that it works, not how fast it is.
+name: Rust engine (read-only)
+
+on:
+  pull_request:
+    paths: ['engine-rs/**', '.github/workflows/engine-rs.yml']
+  push:
+    branches: [main]
+    paths: ['engine-rs/**', '.github/workflows/engine-rs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: engine-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests (Rust)
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Rust = JavaScript on made-up book messages
+        run: node parity.test.mjs target/release/dts-engine
+      - name: Live Paradex for 2 minutes (read-only)
+        run: |
+          RECORD_FILE=/tmp/rec.bin RUN_SECONDS=120 HOST_KIND="github-${{ matrix.os }}" PORT=8080 ./target/release/dts-engine > /tmp/status.json
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync("/tmp/status.json", "utf8"));
+            console.log(JSON.stringify(s, null, 2));
+            const ok = s.feed.messages > 100 && s.book.bid > 0 && s.book.ask > s.book.bid && s.fair.vamp > s.book.bid * 0.99 && s.feed.decodeErrors === 0;
+            const line = `${process.env.OS}: ${s.feed.messages} messages, book ${s.book.bid} / ${s.book.ask}, VAMP fair ${s.fair.vamp}, ` +
+              `${s.trades.total} trades, work per message p50 ${s.workPerFrameUs?.p50} µs p99 ${s.workPerFrameUs?.p99} µs, memory ${s.engine.memMb} MB, ` +
+              `decode errors ${s.feed.decodeErrors}, where ${s.engine.where}`;
+            console.log(line);
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, `**${ok ? "PASS" : "FAIL"}** ${line}\n\n`);
+            if (!ok) process.exit(1);'
+        env:
+          OS: ${{ matrix.os }}
+      - name: Rust = JavaScript on every recorded live book message
+        run: node parity.mjs /tmp/rec.bin target/release/dts-engine | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Container image (the one Cloudflare and AWS will run)
+        run: |
+          docker build -t dts-engine .
+          docker images dts-engine --format 'image size {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run -d --name eng -p 8081:8080 -e HOST_KIND=docker dts-engine
+          sleep 20
+          curl -fsS localhost:8081/status | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const s=JSON.parse(d);console.log("container:",s.feed.messages,"messages, fair",s.fair.vamp);if(!(s.feed.messages>10&&s.fair.vamp>0))process.exit(1)})'
+          docker stop -t 5 eng
