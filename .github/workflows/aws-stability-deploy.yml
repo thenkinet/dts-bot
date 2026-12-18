@@ -1,0 +1,71 @@
+# PR #223: deploys the AWS stability test (aws/stability/) to its server, and shows its latest results.
+# It runs by itself when a merged PR changes the test's code on main; or by hand (Actions tab > this workflow >
+# Run workflow), with "results" to only print the latest results.
+# No key is stored anywhere: GitHub proves who it is to AWS with a short-lived token (OIDC, set up 17 Dec). The role may
+# only run the update script on the test server and read its results (rights given by aws/stability/template.yaml).
+name: AWS stability test deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ['aws/stability/**', 'probe/stability/stability.mjs', '.github/workflows/aws-stability-deploy.yml']
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'deploy (update the server) or results (only print them)'
+        type: choice
+        options: [deploy, results]
+        default: results
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: aws-stability
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ap-northeast-1
+      ACTION: ${{ github.event.inputs.action || 'deploy' }}
+    steps:
+      - name: Sign in to AWS with the deploy role (no stored key)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::454069074451:role/github-dts-bot-deploy
+          aws-region: ap-northeast-1
+      - name: Find the test server
+        id: find
+        run: |
+          set +e
+          out=$(aws ec2 describe-instances --filters Name=tag:project,Values=vexed-stability Name=instance-state-name,Values=running \
+            --query 'Reservations[].Instances[].[InstanceId,Tags[?Key==`results-bucket`]|[0].Value,Placement.AvailabilityZone]' --output text 2>&1)
+          code=$?
+          set -e
+          if [ $code -ne 0 ] || [ -z "$out" ]; then
+            echo "No AWS test server yet (the one-time stack is not created, or the test has ended): nothing to do."
+            echo "$out" | head -3
+            echo "id=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          read -r id bucket zone <<< "$(echo "$out" | head -1)"
+          echo "Server $id in $zone, results in $bucket"
+          echo "id=$id" >> "$GITHUB_OUTPUT"; echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
+      - name: Deploy this commit to the server
+        if: steps.find.outputs.id != '' && env.ACTION == 'deploy'
+        run: |
+          cid=$(aws ssm send-command --instance-ids "${{ steps.find.outputs.id }}" --document-name AWS-RunShellScript \
+            --comment "deploy ${GITHUB_SHA::7}" --parameters "commands=['/opt/vexed/update.sh ${GITHUB_SHA}']" \
+            --query Command.CommandId --output text)
+          for i in $(seq 1 30); do
+            st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "${{ steps.find.outputs.id }}" --query Status --output text 2>/dev/null || echo Pending)
+            case "$st" in Success|Failed|Cancelled|TimedOut) break;; esac; sleep 4
+          done
+          aws ssm get-command-invocation --command-id "$cid" --instance-id "${{ steps.find.outputs.id }}" \
+            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+          [ "$st" = "Success" ]
+      - name: Latest results
+        if: steps.find.outputs.id != ''
+        run: |
+          sleep 5
+          aws s3 cp "s3://${{ steps.find.outputs.bucket }}/stability/latest.txt" - || echo "No results file yet (the first one comes a minute after the server starts)."

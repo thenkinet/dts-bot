@@ -74,7 +74,23 @@ function connect(name, cfg, stats) {
   open();
 }
 
-export function main({ port = 8080, feeds = FEEDS } = {}) {
+// PR #223: the round trip to Paradex's REST API (best of 3, every 5 min), so the Cloudflare container and the AWS
+// server can be compared on the same number. Keeps the last 12 bests (1 h). Read-only: a public time request.
+export const PARADEX_TIME = 'https://api.prod.paradex.trade/v1/system/time';
+export class Rtt {
+  constructor() { this.bests = []; this.last = null; this.min = null; this.errors = 0; }
+  add(ms) { this.last = ms; this.min = this.min == null ? ms : Math.min(this.min, ms); this.bests = [...this.bests, ms].slice(-12); }
+  view() { const s = [...this.bests].sort((a, b) => a - b); return { lastMs: this.last, bestEverMs: this.min, medianHourMs: s.length ? s[Math.floor(s.length / 2)] : null, samples: s.length, errors: this.errors }; }
+}
+export async function measureRtt(rtt, { url = PARADEX_TIME, fetchFn = fetch, now = () => performance.now() } = {}) {
+  let best = null;
+  for (let i = 0; i < 3; i++) {
+    try { const t0 = now(); const r = await fetchFn(url, { signal: AbortSignal.timeout(5000) }); await r.arrayBuffer(); const ms = now() - t0; if (r.ok) best = best == null ? ms : Math.min(best, ms); } catch { /* counted below */ }
+  }
+  if (best == null) rtt.errors++; else rtt.add(Math.round(best * 10) / 10);
+}
+
+export function main({ port = 8080, feeds = FEEDS, rttMs = 5 * 60_000 } = {}) {
   const bootId = randomUUID();
   const startedAt = Date.now();
   const stats = Object.fromEntries(Object.keys(feeds).map((k) => [k, new FeedStats(k, startedAt)]));
@@ -89,15 +105,17 @@ export function main({ port = 8080, feeds = FEEDS } = {}) {
     try { const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(5000) })).text(); const w = t.split('\n').filter((l) => /^(colo|loc)=/.test(l)).join(' '); if (/colo=/.test(w)) where = w; } catch { /* next time */ }
   };
   findWhere(); setInterval(findWhere, 10 * 60_000).unref();   // asked again every 10 min: a live move would show
+  const rtt = new Rtt();
+  if (rttMs) { measureRtt(rtt); setInterval(() => measureRtt(rtt), rttMs).unref(); }
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/status')) {
       const now = Date.now();
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ bootId, startedAt, upMs: now - startedAt, where, lagLastMinMs: lagLastMin, lagMaxMs: lagMaxEver, lagOver1s,
-        mem: Math.round(process.memoryUsage().rss / 1e6), feeds: Object.fromEntries(Object.entries(stats).map(([k, s]) => [k, s.view(now)])) }));
+        mem: Math.round(process.memoryUsage().rss / 1e6), paradexRtt: rtt.view(), feeds: Object.fromEntries(Object.entries(stats).map(([k, s]) => [k, s.view(now)])) }));
     } else { res.writeHead(200); res.end('ok'); }
   }).listen(port);
-  return { server, stats, bootId };
+  return { server, stats, bootId, rtt };
 }
 
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));   // PID 1: exit on stop (PR #158 lesson)
