@@ -216,7 +216,24 @@ async function runCommandNow(env, line, out) {
     const retail = args[0] === 'retail';
     // PR #192: "/latencytest rules" explains, "/latencytest rules go" checks Paradex's Retail/Pro rules: APP ONLY (Face ID).
     const rules = args[0] === 'rules';
-    if (retail || rules) args = args.slice(1);
+    // PR #222: "/latencytest cod" explains, "/latencytest cod go" tests Paradex's cancel on disconnect: APP ONLY (Face ID).
+    const cod = args[0] === 'cod';
+    if (retail || rules || cod) args = args.slice(1);
+    if (cod && args[0] !== 'go') {
+      await out.text(`CANCEL-ON-DISCONNECT TEST with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}, main account. Question: when our connection dies, does Paradex take our quotes off the book by itself, and does it KEEP our stop orders? `
+        + 'Two rounds: the connection closed politely (like a planned reconnect), then cut without a goodbye (like an engine restart; skipped if Cloudflare does not allow it). '
+        + 'Each round: cancel-on-disconnect switched on, then one BUY post-only at a tiny size (~$20), 10% below the best bid (cannot fill), and one SELL reduce-only stop 20% below (can never open a position; if Paradex refuses it without a position, a plain stop 50% below, as in /check); the connection is dropped, both orders are read back after 3 s, and whatever is left is cancelled and checked. '
+        + 'At most 6 orders, about 30 s. The account must be flat. It runs even while the bot is paused; /killall stops it.\n'
+        + 'Start it from the DTS app only (Commands > Latency test "Cancel on disconnect" > Run, with Face ID). The answer comes in the app (Commands > Results) and is saved for Claude.');
+      return;
+    }
+    if (cod) {
+      if (out.to !== 'app') { await out.text('The cancel-on-disconnect test starts only from the DTS app, with Face ID (Commands > Latency test "Cancel on disconnect" > Run).'); return; }
+      const r = await (await engine(env).fetch('https://engine/latencytest', { method: 'POST', body: JSON.stringify({ cod: true }) })).json();
+      await out.text(r.refused ? `Cancel-on-disconnect test refused: ${r.refused}`
+        : `Cancel-on-disconnect test started${r.paused ? ' (bot paused: only these test orders go out)' : ''}. Results in the app (Commands > Results) in about 30 s.`);
+      return;
+    }
     if (rules && args[0] !== 'go') {
       await out.text(`PARADEX RULES TEST with REAL orders on Paradex ${env.PARADEX_ENV}, ${env.MARKET}. It checks, one by one, what Paradex support told us on 5 and 9 Dec: the 300 ms speed bump on new and modified Retail orders, the 300 ms minimum quote life on cancels, the INTERACTIVE flag, that cancels cost nothing and a batch costs one unit of the Retail budget, what happens over the 3-a-second limit, that an RPI order from the Pro login has no bump, and the RPI maker fee. `
         + `Retail orders on ${looksSet(env.PARADEX_RETAIL_ACCOUNT) && looksSet(env.PARADEX_RETAIL_PRIVATE_KEY) ? 'the Retail subaccount' : 'the main account (no Retail subaccount keys set)'}; Pro orders on the main account.\n`
