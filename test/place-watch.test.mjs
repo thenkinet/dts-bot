@@ -72,7 +72,10 @@ assert.match(alerts.at(-1)[1], /Paradex is close again, 8 ms/);
 const n3 = alerts.length;
 for (let i = 0; i < 5; i++) pw.seeVenue('propr', { median: 92, best: 28 });
 assert.equal(alerts.length, n3, 'Propr: shown, no alert');
+for (let i = 0; i < 5; i++) pw.seeVenue('hyperliquid', { ms: 423 });
+assert.equal(alerts.length, n3, 'PR #226: Hyperliquid slow = shown only, no alert');
 pw.seeVenue('hyperliquid', { ms: 6 });
+assert.equal(alerts.length, n3, 'PR #226: and no "close again" either');
 assert.equal(pw.due(t + VENUE_EVERY_MS - 1).venues, false, 'the Hyperliquid pong does not reset the 10 min check');
 
 // /feed lines
