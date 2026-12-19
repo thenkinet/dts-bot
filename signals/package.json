@@ -4,7 +4,7 @@
   "type": "module",
   "description": "The DTS signals room: signals computed from our own data, beside the engine. Never trades.",
   "scripts": {
-    "test": "cd .. && node --import ./test/stubs/register.mjs signals/test/room.test.mjs",
+    "test": "cd .. && node --import ./test/stubs/register.mjs signals/test/room.test.mjs && node signals/test/lib.test.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
