@@ -12,6 +12,7 @@ import { MsgRates } from './msg-rates.js';
 import { RelayWatch } from './relay-watch.js';
 import { Feed, SNAPSHOT_COLS, BIN_TRADE_COLS, HL_BBO_COLS, CTX_COLS, bookSummary, lobFromRest } from './feed.js';
 import { paradexSocket, RETAIL_BOOK } from './paradex-ws.js';
+import { LoginWatch } from './login-watch.js';
 import { binanceSockets, binancePerpSocket } from './binance-ws.js';
 import { hyperliquidSocket } from './hyperliquid-ws.js';
 import { binanceContext, relayRest } from './binance-rest.js';
@@ -175,6 +176,8 @@ export class Observer {
     // PR #161: the Binance perp relay's own health (relay-watch.js): WARNING when it struggles, INFO when fine again.
     this.relayWatch = new RelayWatch({ alert: onAlert ? (level, text) => onAlert(text, level) : null, note: onIncident });
     const paradexSock = this.sockets[0], retailSock = cfg.retailBook ? this.sockets[1] : null;
+    // PR #228: one WARNING if the main Paradex connection runs without its login (slower market summary since 17 Dec).
+    this.loginWatch = new LoginWatch({ expected: Boolean(getJwt), alert: onAlert ? (level, text) => onAlert(text, level) : null });
     this.health = new FeedHealth({
       keys: ['paradex', ...(hasPerp ? ['perp'] : []), ...(cfg.hyperliquid ? ['hl'] : []), 'spot', ...(cfg.retailBook ? ['retail'] : [])],   // PR #64: no USDC/USDT feed; PR #167: + Hyperliquid
       lastAt: (k) => this.lastAt(k, paradexSock, retailSock), reference: (t) => this.feed.reference(t), onAlert, startedAt: this.startedAt,
@@ -229,6 +232,7 @@ export class Observer {
     // PR #59: drop any silent connection so it reconnects, then follow each feed's health.
     for (const s of this.sockets) { try { s.watch?.(t); } catch { /* a check never breaks the tick */ } }
     try { this.paradexState?.maybePoll(t); } catch { /* a read never breaks the tick */ }
+    try { this.loginWatch.check(t, this.sockets[0]); } catch { /* a check never breaks the tick */ }
     try { this.msgRates.maybeSample(t, Object.fromEntries(this.sockets.map((s) => [s.name, s.stats?.messages || 0]))); } catch { /* counting never breaks the tick */ }
     this.maybeReadBinanceContext(t);
     try { this.clock?.maybeRun(t); } catch { /* a clock read never breaks the tick */ }   // PR #195
