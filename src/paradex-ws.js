@@ -81,6 +81,8 @@ export function paradexSocket({ env = 'prod', market, book, getJwt, onData, onRe
       if (m.id != null && pending.has(m.id)) {
         const what = pending.get(m.id); pending.delete(m.id);
         if (m.error) (sock.stats.errors ||= []).push(`${what}: ${m.error.message || m.error.code}`.slice(0, 120));
+        // PR #228: Paradex refused the login: the connection carries on with public data only (login-watch.js).
+        if (what === 'auth' && m.error) { sock.stats.private = false; sock.stats.authError = `refused: ${m.error.message || m.error.code}`.slice(0, 100); }
         if (sock.stats.subs && what in sock.stats.subs) sock.stats.subs[what] = m.error ? `refused: ${m.error.message || m.error.code}`.slice(0, 120) : 'ok';
         onReply?.(what, m);
       }
