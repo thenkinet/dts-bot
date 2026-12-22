@@ -44,5 +44,5 @@ assert.match(txt, /zone apne1-az1/);
 assert.match(txt, /Paradex round trip .* last 2\.1 ms, median last hour 2\.3 ms, best 1\.4 ms/);
 assert.match(txt, /paradex: 5 msgs/);
 assert.match(describe({}), /not started yet/);
-assert.equal(END, Date.parse('2026-12-24T00:00:00Z'));
+assert.equal(END, Date.parse('2026-12-31T00:00:00Z'));
 console.log('aws stability reporter tests passed');
