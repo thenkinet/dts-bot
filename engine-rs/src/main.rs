@@ -20,6 +20,7 @@ mod engine;
 mod fair;
 mod feed;
 mod lob;
+mod rtt;
 mod sbe;
 mod stats;
 mod trades;
@@ -30,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub const VERSION: &str = "PR #224";
+pub const VERSION: &str = "PR #231";
 
 /// Our clock, in milliseconds since 1970 (with the microseconds as a fraction).
 pub fn now_ms() -> f64 {
@@ -63,6 +64,23 @@ struct Process {
     host_kind: String,
     where_: Mutex<Option<String>>,
     lag_last_min_ms: Mutex<(f64, f64, f64, u64)>, // (this minute's worst, last minute's worst, worst ever, delays over 1 s)
+    rtt: Arc<Mutex<rtt::Rtt>>,                     // PR #231: distance to Paradex, every 5 min
+    cpu: Mutex<CpuWatch>,                          // PR #231: CPU used (what the host bills)
+}
+
+/// CPU time this program used, from Linux (/proc/self/stat), so the status page can say what share of one
+/// core it takes: since the start and over the last 10 minutes (PR #231).
+#[derive(Default)]
+struct CpuWatch { mark: Option<(std::time::Instant, f64)>, last10: Option<f64> }
+
+/// CPU seconds used so far (user + system), or None outside Linux.
+fn cpu_secs() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // the command name can hold spaces: count the fields after its closing bracket
+    let rest = &s[s.rfind(')')? + 2..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let (ut, st): (f64, f64) = (f.get(11)?.parse().ok()?, f.get(12)?.parse().ok()?);
+    Some((ut + st) / 100.0) // clock ticks: 100 per second on Linux
 }
 
 async fn serve() {
@@ -77,7 +95,25 @@ async fn serve() {
         host_kind: env("HOST_KIND", "unknown"),
         where_: Mutex::new(None),
         lag_last_min_ms: Mutex::new((0.0, 0.0, 0.0, 0)),
+        rtt: Arc::new(Mutex::new(rtt::Rtt::default())),
+        cpu: Mutex::new(CpuWatch::default()),
     });
+    // PR #231: distance to Paradex (a public clock request, read-only), and CPU use every 10 minutes.
+    if std::env::var("RTT_OFF").is_err() { tokio::spawn(rtt::run(proc_.rtt.clone())); }
+    {
+        let p = proc_.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = std::time::Instant::now();
+                if let Some(c) = cpu_secs() {
+                    let mut w = p.cpu.lock().unwrap();
+                    if let Some((t, c0)) = w.mark { w.last10 = Some((c - c0) / (now - t).as_secs_f64().max(1.0) * 100.0); }
+                    w.mark = Some((now, c));
+                }
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+        });
+    }
 
     let rec: feed::Recorder = Arc::new(Mutex::new(std::env::var("RECORD_FILE").ok().filter(|p| !p.is_empty()).map(|p| {
         std::io::BufWriter::new(std::fs::File::create(p).expect("RECORD_FILE: cannot create"))
@@ -170,8 +206,18 @@ fn status(state: &Arc<Mutex<Engine>>, p: &Arc<Process>) -> String {
         "startedAt": p.started_ms as u64, "upMs": p.started.elapsed().as_millis() as u64, "host": p.host_kind,
         "where": *p.where_.lock().unwrap(), "arch": std::env::consts::ARCH, "memMb": mem_mb(),
         "timerLagMs": { "lastMinute": l.1.round(), "thisMinute": l.0.round(), "worstEver": l.2.round(), "over1s": l.3 },
+        "cpu": cpu_view(p),
     }));
+    o.insert("paradexRtt".into(), p.rtt.lock().unwrap().view());
     v.to_string()
+}
+
+/// Share of one CPU core used: since the start, and over the last 10 minutes (percent).
+fn cpu_view(p: &Process) -> serde_json::Value {
+    let up = p.started.elapsed().as_secs_f64().max(1.0);
+    let r = |x: f64| (x * 100.0).round() / 100.0;
+    json!({ "secondsUsed": cpu_secs().map(r), "pctSinceStart": cpu_secs().map(|c| r(c / up * 100.0)),
+            "pctLast10Min": p.cpu.lock().unwrap().last10.map(r) })
 }
 
 /// Resident memory in MB (Linux), or None elsewhere.

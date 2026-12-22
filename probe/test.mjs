@@ -248,7 +248,8 @@ forgetPick();
 // PR #203: the race test. Auto start once on the engine's relay connection (not on other calls), one at a time,
 // capped; the alarm saves the result to R2 once the container says it is done; /race shows it.
 {
-  const { SmallBox, RACE_AUTO_TRIES, RACE_MAX_DAY } = await import('./src/small-box.js');
+  const { SmallBox, RACE_AUTO_TRIES, RACE_MAX_DAY, RACE_AUTO_UNTIL } = await import('./src/small-box.js');
+  const realNow = Date.now; Date.now = () => RACE_AUTO_UNTIL - 86_400_000;   // PR #231: the auto start ended 19 Dec; test it on a day before
   const mem = new Map(); const r2 = new Map(); const asked = [];
   let raceState = { status: 'none' };
   const container = { running: true, images: { base: 'x' }, start() {},
@@ -291,6 +292,7 @@ forgetPick();
   const rEnv = { SMALL: { getByName: (n) => ({ fetch: async (req) => { seen.push([n, req.url]); return new Response('ok'); } }) } };
   await worker.fetch(new Request('https://dts-probe/race?start=1'), rEnv);
   assert.deepEqual(seen, [['small-0', 'http://container/race?start=1']]);
+  Date.now = realNow;
 }
 
 // PR #219: the engine stability test (engine-box.js): starts its container, notices restarts, object restarts, moves.
@@ -393,6 +395,124 @@ forgetPick();
   assert.ok(st.events.some((e) => e.kind === 'keep' && /could not set the container's inactivity timeout \(not allowed\)/.test(e.note)));
   st = await eb3.look(T + 21 * 60_000);
   assert.equal(st.events.filter((e) => e.kind === 'keep').length, 1, 'once an hour');
+}
+
+// PR #231: the Rust engine test (rust-box.js): one copy's keeper, and the Tokyo pick across copies.
+{
+  const R = await import('./src/rust-box.js');
+  const { plan, fold, describe: describeRust, viewOf, genNames, colo, RustBox, rustRound, SETTLE_MS, MAX_ROLLS_DAY, RUST_UNTIL } = R;
+  const T = Date.parse('2026-12-23T00:00:00Z');
+  assert.equal(colo('colo=NRT loc=JP'), 'NRT'); assert.equal(colo(null), null);
+  const status = (boot, c, extra = {}) => ({ engine: { bootId: boot, where: `colo=${c} loc=JP`, timerLagMs: { worstEver: 3, over1s: 0 }, cpu: { pctSinceStart: 1.2 }, memMb: 6, upMs: 60_000, version: 'PR #231' }, paradexRtt: { httpMs: { last: 9, medianLastHour: 8, best: 7 }, tcpMs: { medianLastHour: 2 } }, feed: { messages: 10, reconnects: 0, longestQuietMs: 300, decodeErrors: 0 }, ...extra });
+  // fold: first start, then a restart (new bootId) and a move are seen
+  let [st] = fold({}, { started: true, status: status('a', 'KIX') }, T);
+  assert.equal(st.colo, 'KIX'); assert.equal(st.restarts, 0); assert.equal(st.events[0].kind, 'start');
+  [st] = fold(st, { status: status('b', 'NRT') }, T + 30_000);
+  assert.equal(st.restarts, 1); assert.ok(st.events.some((e) => e.kind === 'moved' && /NRT \(was KIX\)/.test(e.note)));
+  [st] = fold(st, { error: 'timeout' }, T + 60_000); assert.equal(st.failedLooks, 1);
+  st.running = true;
+  assert.deepEqual(viewOf(st), { running: true, colo: 'NRT', httpMs: 8, upSince: T });
+
+  // plan: round 0 starts 3 copies; none answers yet: keep them running
+  const v = (c, ms = 10) => ({ running: true, colo: c, httpMs: ms });
+  let out = plan(null, {}, T);
+  assert.deepEqual(out.run, genNames(0)); assert.deepEqual(out.stop, []);
+  // one lands in Tokyo: it is kept, the others stop
+  out = plan(out.pick, { 'rust-g0-0': v('KIX'), 'rust-g0-1': v('NRT', 9), 'rust-g0-2': v('NRT', 7) }, T + 600_000);
+  assert.deepEqual(out.run, ['rust-g0-2']); assert.deepEqual(out.stop.sort(), ['rust-g0-0', 'rust-g0-1']);
+  assert.equal(out.pick.chosen, 'rust-g0-2'); assert.ok(out.events.some((e) => e.kind === 'chosen'));
+  // next round: nothing to stop again (confirmed stopped by rustRound)
+  out.pick.done = out.stop;
+  out = plan(out.pick, { 'rust-g0-2': v('NRT') }, T + 1_200_000);
+  assert.deepEqual(out.run, ['rust-g0-2']); assert.deepEqual(out.stop, []);
+  // the kept copy restarts in Osaka: a new round starts while it keeps running (make before break)
+  out = plan(out.pick, { 'rust-g0-2': v('KIX') }, T + 1_800_000);
+  assert.equal(out.pick.gen, 1); assert.equal(out.pick.prev, 'rust-g0-2'); assert.equal(out.pick.chosen, null);
+  assert.deepEqual(out.run.sort(), [...genNames(1), 'rust-g0-2'].sort()); assert.deepEqual(out.stop, []);
+  // round 1 finds Tokyo: the old copy stops
+  out = plan(out.pick, { 'rust-g0-2': v('KIX'), 'rust-g1-0': v('SIN'), 'rust-g1-1': v('NRT'), 'rust-g1-2': v('KIX') }, T + 2_400_000);
+  assert.equal(out.pick.chosen, 'rust-g1-1'); assert.ok(out.stop.includes('rust-g0-2')); assert.equal(out.pick.prev, null);
+
+  // no Tokyo: a new round only after SETTLE_MS, at most MAX_ROLLS_DAY a day, then the copy closest to Paradex is kept
+  let p = plan(null, {}, T).pick; let t = T;
+  for (let i = 0; i < MAX_ROLLS_DAY; i++) {
+    const names = genNames(p.gen);
+    const views = Object.fromEntries(names.map((n, k) => [n, v('KIX', 20 + k)]));
+    assert.deepEqual(plan(p, views, t + SETTLE_MS - 1).stop, [], 'too early to give up');
+    out = plan(p, views, t + SETTLE_MS); t += SETTLE_MS; p = out.pick;
+    assert.equal(p.gen, i + 1); assert.deepEqual(out.stop.sort(), names.sort()); p.done = [...(p.done || []), ...out.stop];
+  }
+  const last = genNames(p.gen);
+  out = plan(p, Object.fromEntries(last.map((n, k) => [n, v(k === 1 ? 'ICN' : 'KIX', k === 1 ? 15 : 30)])), t + SETTLE_MS);
+  assert.equal(out.pick.chosen, last[1]); assert.equal(out.pick.accepted, 'ICN'); assert.ok(out.events.some((e) => e.kind === 'accept' && /WARNING/.test(e.note)));
+  // accepted city: kept without new rounds while it stays there
+  out = plan(out.pick, { [last[1]]: v('ICN') }, t + SETTLE_MS + 600_000);
+  assert.deepEqual(out.run, [last[1]]); assert.equal(out.pick.gen, p.gen);
+  // a day later, rounds are allowed again: if it moves, a new round starts
+  out = plan(out.pick, { [last[1]]: v('KIX') }, t + 86_400_000 + SETTLE_MS);
+  assert.equal(out.pick.gen, p.gen + 1); assert.equal(out.pick.prev, last[1]);
+
+  // end date: everything stops, no more rounds
+  out = plan({ gen: 2, genAt: T, chosen: 'rust-g1-1', prev: null, done: [] }, {}, RUST_UNTIL);
+  assert.deepEqual(out.run, []); assert.ok(out.stop.includes('rust-g1-1')); assert.ok(out.pick.endedAt);
+
+  // describe: plain words, both before and after a pick
+  assert.match(describeRust(null, null, T), /Not started yet/);
+  const txt = describeRust({ gen: 0, chosen: 'rust-g0-1', chosenAt: T, events: [] }, { ...st, last: status('b', 'NRT') }, T);
+  assert.match(txt, /Kept copy: rust-g0-1/); assert.match(txt, /Paradex round trip.*median last hour 8 ms/); assert.match(txt, /CPU: 1.2%/);
+  assert.doesNotMatch(describeRust({ gen: 0, chosen: 'x', accepted: null, events: [] }, {}, T), /WARNING/);
+
+  // the keeper object: starts the container with the Rust image, internet on, looks every 30 s, stops on request
+  const store = new Map(); let alarmAt = null, started = null, running = false, destroyed = 0; const timeouts = [];
+  const container = {
+    get running() { return running; }, images: { rust: 'IMG' },
+    start(o) { started = o; running = true; },
+    async destroy() { destroyed++; running = false; },
+    async setInactivityTimeout(ms) { timeouts.push(ms); },
+    getTcpPort: () => ({ fetch: async () => Response.json(status('z1', 'NRT')) }),
+  };
+  const ctx = { container, storage: { get: async (k) => store.get(k), put: async (k, val) => { store.set(k, val); }, setAlarm: async (a) => { alarmAt = a; }, deleteAlarm: async () => { alarmAt = null; } } };
+  const rb = new RustBox(ctx, {});
+  let s1 = await rb.look(T);
+  assert.equal(started.image, 'IMG'); assert.equal(started.enableInternet, true); assert.deepEqual(started.instance, R.RUST_SIZE);
+  assert.equal(started.env.HOST_KIND, 'cloudflare'); assert.deepEqual(timeouts, [600_000]); assert.equal(alarmAt, T + 30_000);
+  assert.equal(s1.colo, 'NRT'); assert.equal(s1.running, true);
+  s1 = await rb.look(T + 30_000); assert.equal(s1.looks, 2); assert.equal(timeouts.length, 1, 'set once per container');
+  s1 = await (await rb.fetch(new Request('http://rust/?stop=1'))).json();
+  assert.equal(s1.stopped, true); assert.equal(destroyed, 1); assert.equal(alarmAt, null);
+  started = null; await rb.look(T + 60_000); assert.equal(started, null, 'a stopped copy never starts again');
+
+  // the 10-minute round: reads the pick, looks at the copies, stops the others, writes the page to R2
+  const r2 = new Map(); const calls = [];
+  const fake = { RUSTBOX: { getByName: (n, o) => { assert.equal(o.locationHint, 'apac-ne'); return { fetch: async (u) => { calls.push(`${n} ${new URL(u).search}`); const stop = u.includes('stop=1'); return Response.json(stop ? { stopped: true } : { running: true, colo: n.endsWith('-1') ? 'NRT' : 'KIX', last: status('q', 'NRT'), firstAt: T }); } }; } },
+    ARCHIVE: { get: async (k) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)) } : null), put: async (k, val) => { r2.set(k, val); } } };
+  let o1 = await rustRound(fake, T);   // first round: 3 copies looked at; rust-g0-1 is in Tokyo -> kept
+  assert.equal(o1.pick.chosen, 'rust-g0-1'); assert.deepEqual(o1.stop.sort(), ['rust-g0-0', 'rust-g0-2']);
+  assert.ok(calls.includes('rust-g0-0 ?stop=1')); assert.match(r2.get('lookups/rusttest/latest.txt'), /Kept copy: rust-g0-1/);
+  calls.length = 0; o1 = await rustRound(fake, T + 600_000);
+  assert.deepEqual(calls, ['rust-g0-1 ?look=1'], 'then only the kept copy is looked at');
+  assert.equal(await rustRound({}, T), null, 'no binding: does nothing');
+  // a failed stop is not counted as done: it is tried again at the next round
+  let fail = true; const calls2 = [];
+  const fake2 = { RUSTBOX: { getByName: (n) => ({ fetch: async (u) => { calls2.push(`${n} ${new URL(u).search}`); if (u.includes('stop=1')) { if (fail) throw new Error('blip'); return Response.json({ stopped: true }); } return Response.json({ running: true, colo: n.endsWith('-1') ? 'NRT' : 'KIX', last: status('q', 'NRT') }); } }) },
+    ARCHIVE: { get: async (k) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)) } : null), put: async (k, val) => { r2.set(k, val); } } };
+  r2.clear(); o1 = await rustRound(fake2, T); assert.deepEqual(o1.pick.done || [], []);
+  fail = false; calls2.length = 0; o1 = await rustRound(fake2, T + 600_000);
+  assert.ok(calls2.includes('rust-g0-0 ?stop=1'), 'retried'); assert.deepEqual(o1.pick.done.sort(), ['rust-g0-0', 'rust-g0-2']);
+  // end date: the kept copy is stopped, the page keeps its last numbers, then the cron does nothing more
+  o1 = await rustRound({ ...fake2, RUSTBOX: { getByName: (n) => ({ fetch: async (u) => Response.json(u.includes('stop=1') ? { stopped: true, running: false, colo: 'NRT', restarts: 0, last: status('q', 'NRT') } : {}) }) } }, RUST_UNTIL);
+  assert.ok(o1.pick.endedAt && o1.pick.allStopped); assert.match(r2.get('lookups/rusttest/latest.txt'), /median last hour 8 ms/);
+  assert.equal(await rustRound(fake2, RUST_UNTIL + 600_000), null);
+  // a stop that arrives while a look waits for the container wins: no new alarm, container destroyed
+  { const st2 = new Map(); let alarm2 = null, run2 = true, gate; const wait = new Promise((r) => { gate = r; });
+    const c2 = { get running() { return run2; }, images: { rust: 'IMG' }, start() { run2 = true; }, async destroy() { run2 = false; }, async setInactivityTimeout() {},
+      getTcpPort: () => ({ fetch: async () => { await wait; return Response.json(status('w', 'NRT')); } }) };
+    const ctx2 = { container: c2, storage: { get: async (k) => st2.get(k), put: async (k, val) => { st2.set(k, val); }, setAlarm: async (a) => { alarm2 = a; }, deleteAlarm: async () => { alarm2 = null; } } };
+    const rb2 = new RustBox(ctx2, {});
+    const pending = rb2.look(T); await new Promise((r) => setTimeout(r, 5));
+    await rb2.fetch(new Request('http://rust/?stop=1')); gate();
+    const end = await pending;
+    assert.equal(end.stopped, true); assert.equal(alarm2, null); assert.equal(run2, false); assert.equal(st2.get('rt').stopped, true); }
 }
 console.log(sl);
 console.log(text, '\n\nall probe tests passed');
