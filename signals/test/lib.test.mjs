@@ -113,5 +113,11 @@ const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e, `${a} != ${b}`)
   pr.pushDay(px, vol, true);
   assert.deepEqual(pr.result().s.map((x) => x.id), ['T5/10', 'V5/10', 'H5/10']);
   assert.ok(pr.result().s[0].flips > 0, 'T5/10 crosses on a sine wave');
+  // mean sizing: on skewed minute volumes the mean makes fewer volume bars than the median
+  const skew = new Float64Array(px.length).fill(0);
+  for (let k = 0; k < skew.length; k += 600) skew[k] = (k / 600) % 5 === 0 ? 10 : 1;
+  const md = createEmaCrossStudy({ pairs: [[5, 10]] }), mn = createEmaCrossStudy({ pairs: [[5, 10]], sizing: 'mean' });
+  md.pushDay(px, skew, true); mn.pushDay(px, skew, true);
+  assert.ok(mn.result().volBars < md.result().volBars, 'mean sizing gives fewer volume bars');
 }
 console.log('signals lib tests passed');

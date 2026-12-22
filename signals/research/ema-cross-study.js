@@ -13,6 +13,8 @@
 //  - Time bar: 1 minute, close = last price of the minute. Only closed bars feed the EMA (never the forming bar).
 //  - Volume bar: closes when `size` BTC have traded; size = median volume of the last `medianN` 1-minute bars,
 //    refreshed each minute (Thierry: "p50 of last n time bars"). Busy minutes give several bars, quiet ones none.
+//    sizing 'mean' uses the mean instead: one-minute volume is skewed, so the median makes ~1.5x more volume bars
+//    than 1-minute bars; the mean makes about as many (Thierry, 22 Dec: same bar count for a fair comparison).
 //    A crossing can therefore fire at the end of any step in which a volume bar closes.
 // Strategies (EMA alpha = 2 / (N + 1) on bar closes), for each N:
 //  - H  (Thierry's): EMA_N on volume bars vs EMA_N on time bars.
@@ -38,7 +40,7 @@ function median(arr) {
 
 export const RETAIL_LIMITS = [[1000, 3], [60000, 30], [3600000, 500], [86400000, 2000]];   // [window ms, max orders]
 
-export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, stepMs = 100, delaySteps = 5, markMs = [60000, 600000], limits = RETAIL_LIMITS, pairs = null } = {}) {
+export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, stepMs = 100, delaySteps = 5, markMs = [60000, 600000], limits = RETAIL_LIMITS, pairs = null, sizing = 'median' } = {}) {
   const perMin = 60000 / stepMs, perSec = Math.max(1, Math.round(1000 / stepMs));
   const lim = limits.map(([ms, max]) => [ms / stepMs, max]);
   const canSend = (st) => {
@@ -126,7 +128,7 @@ export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, s
         for (const e of tEs) upd(e, last);
         minVols.push(minAcc); if (minVols.length > medianN) minVols.shift();
         minAcc = 0;
-        if (minVols.length >= Math.min(medianN, 10)) { const m = median(minVols); if (m > 0) size = m; }
+        if (minVols.length >= Math.min(medianN, 10)) { const m = sizing === 'mean' ? minVols.reduce((a, b) => a + b, 0) / minVols.length : median(minVols); if (m > 0) size = m; }
         if (score) timeBars++;
       }
       // 5. signals, re-evaluated whenever one of a strategy's clocks ticked
