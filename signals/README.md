@@ -8,6 +8,7 @@ Signals are computed here from our own data, beside the engine, never inside it.
 | PR #210 (step 1) | Listening only: Binance perp (relay tap, 250 ms bundles), Binance spot, Hyperliquid, Paradex. Measures messages, delays, CPU and cost. Sends nothing. |
 | PR #211 | Placed in Tokyo (NRT) like the engine: the first of `room~1..6` that lands there, chosen once (`lookups/signals/slot.json`); the first room (Osaka) is retired. |
 | PR #227 (step 2, part 1) | Signal maths in `signals/lib/` (volume bars, directional VPIN, percentiles, markouts) and a replay study in `signals/research/` with its first report. Not wired into the room yet. |
+| PR #229 | Research: EMA crossovers on volume bars vs time bars (Thierry's hybrid), Paradex Retail IOC replay. Report `research/REPORT-ema-cross-2026-12.md`. Verdict: fails |
 | step 2, part 2 | First signal in shadow inside the room |
 | step 3 | The engine reads contract v2 from here, paper slots only |
 

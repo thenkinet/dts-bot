@@ -5,6 +5,7 @@ import { createDirectionalVpin } from '../lib/vpin.js';
 import { createRollingPercentile } from '../lib/percentile.js';
 import { markoutBp, createHorizon } from '../lib/markouts.js';
 import { createVpinStudy, mergeResults, summarize } from '../research/vpin-study.js';
+import { createEmaCrossStudy, summarize as summarizeEma } from '../research/ema-cross-study.js';
 
 const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e, `${a} != ${b}`);
 
@@ -77,5 +78,35 @@ const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e, `${a} != ${b}`)
   const top = r.bySlowT.filter((d) => d.btc > 0).at(-1), bottom = r.bySlowT.find((d) => d.btc > 0);
   assert.ok(top.mo1m < bottom.mo1m, 'top T decile has worse maker markouts');
   assert.ok(r.volBars.n > 100 && r.timeBars.n > 50);
+}
+// 6. EMA crossover study: long smooth trends make every crossover win before costs; an IOC at a 4 bp-wide book pays
+//    the spread on each flip; a too-busy strategy is held back by the Paradex Retail limits.
+{
+  const S = 864000, mk = (book) => {
+    const st = createEmaCrossStudy({ Ns: [5] });
+    for (let d = 0; d < 2; d++) {
+      const px = new Float64Array(S), vol = new Float64Array(S), bid = new Float64Array(S), ask = new Float64Array(S);
+      for (let k = 0; k < S; k++) {
+        const t = d * S + k, phase = (t / 36000) % 2 < 1 ? 1 : -1;   // 1-hour up and down legs
+        px[k] = 50000 * Math.exp(phase * ((t % 36000) / 36000) * 0.01 + (phase < 0 ? 0.01 : 0));
+        vol[k] = k % 3 === 0 ? 1 : 0; bid[k] = px[k] * (1 - 2e-4); ask[k] = px[k] * (1 + 2e-4);
+      }
+      st.pushDay(px, vol, d > 0, book ? bid : null, book ? ask : null);
+    }
+    return st.result();
+  };
+  const gross = summarizeEma(mk(false)), ioc = mk(true);
+  const t5 = gross.find((x) => x.id === 'T-5');
+  assert.ok(t5.flipsPerDay > 10 && t5.grossBpDay > 0, `trend legs: T-5 wins gross (${t5.grossBpDay})`);
+  near(ioc.spreadBp, 4, 1e-6);
+  const t5i = summarizeEma(ioc).find((x) => x.id === 'T-5');
+  assert.ok(t5i.grossBpDay < t5.grossBpDay - 3 * t5.flipsPerDay, 'each IOC flip pays about the 4 bp spread');
+  const busy = createEmaCrossStudy({ Ns: [5], limits: [[3600000, 1]] });   // 1 order an hour
+  const px = new Float64Array(S), vol = new Float64Array(S);
+  for (let k = 0; k < S; k++) { px[k] = 50000 * (1 + 0.001 * Math.sin(k / 300)); vol[k] = 1; }
+  busy.pushDay(px, vol, true);
+  const h = busy.result().s.find((x) => x.id === 'T-5');
+  assert.ok(h.held > 0, 'orders over the limit wait');
+  assert.ok(h.flips <= 24, 'never more than one order an hour');
 }
 console.log('signals lib tests passed');
