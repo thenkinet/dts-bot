@@ -47,6 +47,17 @@ scheduling_policy = "durable_object"
 [containers.images.base]
 dockerfile = "./stability/Dockerfile"
 
+# PR #231 (Thierry 22 Dec): the REAL Rust engine (engine-rs/, read-only, no key) in a container, ~4 days (stops itself
+# 27 Dec). Copies are kept by RustBox objects (src/rust-box.js); the 10-min cron keeps one that lands in Tokyo.
+[[containers]]
+name = "dts-probe-rust"
+class_name = "RustBox"
+scheduling_policy = "durable_object"
+
+[containers.images.rust]
+dockerfile = "../engine-rs/Dockerfile"
+build_context = "../engine-rs"
+
 [[durable_objects.bindings]]
 name = "BOX"
 class_name = "ProbeBox"
@@ -58,6 +69,10 @@ class_name = "SmallBox"
 [[durable_objects.bindings]]
 name = "ENGINEBOX"
 class_name = "EngineBox"
+
+[[durable_objects.bindings]]
+name = "RUSTBOX"
+class_name = "RustBox"
 
 [[migrations]]
 tag = "v1"
@@ -71,7 +86,11 @@ new_sqlite_classes = ["SmallBox"]
 tag = "v3"
 new_sqlite_classes = ["EngineBox"]
 
-# PR #219: the stability test's outside look (every 10 min, see scheduled() in src/index.js).
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["RustBox"]
+
+# PR #219: the stability test's outside look (every 10 min, see scheduled() in src/index.js). PR #231: + the Rust test.
 [triggers]
 crons = ["*/10 * * * *"]
 

@@ -13,6 +13,8 @@ import { SMALL_SLOTS } from './small-box.js';
 export { SmallBox } from './small-box.js';
 import { STAB_NAME, STAB_UNTIL } from './engine-box.js';
 export { EngineBox } from './engine-box.js';
+import { rustRound, PREFIX as RUST_PREFIX, RUST_UNTIL } from './rust-box.js';
+export { RustBox } from './rust-box.js';
 
 export class ProbeBox extends Container {
   defaultPort = 8080;
@@ -176,9 +178,11 @@ const stabilityBox = (env) => env.ENGINEBOX.getByName(STAB_NAME, { locationHint:
 export default {
   // PR #219: every 10 minutes, a look at the stability test from outside. It starts the test after the deploy and
   // restarts the keeper's 30 s looks if they ever stop. Does nothing after the test's end date.
+  // PR #231: the same 10-minute round also runs the Rust engine test (rust-box.js): it looks at the copies, keeps one
+  // in Tokyo, stops the others and writes the page (R2 lookups/rusttest/). It stops everything by itself at its end date.
   async scheduled(event, env, ctx) {
-    if (!env.ENGINEBOX || Date.now() >= STAB_UNTIL + 3_600_000) return;
-    ctx.waitUntil(stabilityBox(env).fetch(new Request('http://container/stability?look=1')).catch(() => null));
+    if (env.ENGINEBOX && Date.now() < STAB_UNTIL + 3_600_000) ctx.waitUntil(stabilityBox(env).fetch(new Request('http://container/stability?look=1')).catch(() => null));
+    if (env.RUSTBOX && Date.now() < RUST_UNTIL + 86_400_000) ctx.waitUntil(rustRound(env).catch((e) => console.log('rust test round failed', e?.message || e)));
   },
 
   async fetch(request, env) {
@@ -236,6 +240,12 @@ export default {
       return box(env, 'small-0').fetch(new Request(`http://container/race${url.search}`));
     }
     // PR #219: the engine stability test (engine-box.js). /stability = result in plain words (?json=1 raw), ?look=1 = look now.
+    // PR #231: the Rust engine test's page (written every 10 min by the cron); ?json=1 = raw numbers.
+    if (url.pathname === '/rusttest') {
+      if (!env.ARCHIVE) return new Response('no archive here', { status: 400 });
+      const o = await env.ARCHIVE.get(`${RUST_PREFIX}${url.searchParams.get('json') === '1' ? 'latest.json' : 'latest.txt'}`);
+      return o ? new Response(o.body, { headers: { 'content-type': o.httpMetadata?.contentType || 'text/plain; charset=utf-8' } }) : new Response('Rust engine test: no page yet (it starts within 10 minutes of the deploy).', { status: 404 });
+    }
     if (url.pathname === '/stability') {
       if (!env.ENGINEBOX) return new Response('no stability test here', { status: 400 });
       return stabilityBox(env).fetch(new Request(`http://container/stability${url.search}`));
