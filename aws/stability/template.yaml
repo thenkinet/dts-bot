@@ -8,7 +8,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 #   - a private bucket for the results (stability/latest.txt), readable by Claude's read-only login;
 #   - deploy rights for the GitHub link from 17 Dec (role github-dts-bot-deploy): it may only run the update script on
 #     THIS server and read the results. So after this one click, every merged PR that touches the test deploys itself.
-# The server stops the test and shuts itself down (terminated) on 24 Dec 00:00 UTC. To remove everything earlier:
+# The server stops the test and shuts itself down (terminated) on 31 Dec 00:00 UTC (PR #232; was 24 Dec). To remove everything earlier:
 # CloudFormation > this stack > Delete (the results bucket is kept; it costs cents).
 Description: Vexed engine stability test on AWS Tokyo (read-only twin of the Cloudflare container test, PR 223)
 

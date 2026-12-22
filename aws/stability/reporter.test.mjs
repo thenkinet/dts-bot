@@ -44,7 +44,7 @@ assert.match(txt, /zone apne1-az1/);
 assert.match(txt, /Paradex round trip .* last 2\.1 ms, median last hour 2\.3 ms, best 1\.4 ms/);
 assert.match(txt, /paradex: 5 msgs/);
 assert.match(describe({}), /not started yet/);
-assert.equal(END, Date.parse('2026-12-24T00:00:00Z'));
+assert.equal(END, Date.parse('2026-12-31T00:00:00Z'));
 
 // PR #233: the Rust engine next to the stand-in
 const rst = (boot) => ({ engine: { bootId: boot, version: 'PR #233', timerLagMs: { worstEver: 4, over1s: 0 }, cpu: { pctSinceStart: 0.8, pctLast10Min: 0.7 }, memMb: 5 }, paradexRtt: { httpMs: { medianLastHour: 3.1, best: 2.2 }, tcpMs: { medianLastHour: 0.9 } }, feed: { messages: 100, reconnects: 0, longestQuietMs: 400 }, workPerFrameUs: { p50: 3, p99: 9 } });

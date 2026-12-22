@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 
-export const END = Date.parse('2026-12-24T00:00:00Z');   // same end as the Cloudflare test
+export const END = Date.parse('2026-12-31T00:00:00Z');   // PR #232: one week more (was 24 Dec), to run the Rust engine here too
 export const LOOK_MS = 30_000;
 export const SAVE_MS = 5 * 60_000;
 export const DEPLOY_GRACE_MS = 3 * 60_000;   // a restart this soon after our own deploy is the deploy, not a fault
