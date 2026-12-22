@@ -38,7 +38,7 @@ function median(arr) {
 
 export const RETAIL_LIMITS = [[1000, 3], [60000, 30], [3600000, 500], [86400000, 2000]];   // [window ms, max orders]
 
-export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, stepMs = 100, delaySteps = 5, markMs = [60000, 600000], limits = RETAIL_LIMITS } = {}) {
+export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, stepMs = 100, delaySteps = 5, markMs = [60000, 600000], limits = RETAIL_LIMITS, pairs = null } = {}) {
   const perMin = 60000 / stepMs, perSec = Math.max(1, Math.round(1000 / stepMs));
   const lim = limits.map(([ms, max]) => [ms / stepMs, max]);
   const canSend = (st) => {
@@ -51,7 +51,14 @@ export function createEmaCrossStudy({ Ns = [5, 10, 20, 50, 100], medianN = 60, s
   const getT = (n) => { if (!tE.has(n)) tE.set(n, ema(n)); return tE.get(n); };
   const getV = (n) => { if (!vE.has(n)) vE.set(n, ema(n)); return vE.get(n); };
   const strat = [];
-  for (const N of Ns) {
+  // pairs (optional): explicit fast/slow lengths, e.g. [[5, 10]] (Thierry, 22 Dec: traditional fast/slow), run on
+  // time bars (T5/10), volume bars (V5/10) and the hybrid (H5/10: fast on volume bars, slow on time bars).
+  if (pairs) for (const [f, sl] of pairs) {
+    strat.push({ id: `T${f}/${sl}`, fast: getT(f), slow: getT(sl) });
+    strat.push({ id: `V${f}/${sl}`, fast: getV(f), slow: getV(sl) });
+    strat.push({ id: `H${f}/${sl}`, fast: getV(f), slow: getT(sl) });
+  }
+  else for (const N of Ns) {
     strat.push({ id: `H-${N}`, fast: getV(N), slow: getT(N) });
     strat.push({ id: `H4-${N}`, fast: getV(N), slow: getT(4 * N) });
     strat.push({ id: `T-${N}`, fast: getT(N), slow: getT(4 * N) });

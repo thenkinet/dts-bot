@@ -108,5 +108,10 @@ const near = (a, b, e = 1e-9) => assert.ok(Math.abs(a - b) <= e, `${a} != ${b}`)
   const h = busy.result().s.find((x) => x.id === 'T-5');
   assert.ok(h.held > 0, 'orders over the limit wait');
   assert.ok(h.flips <= 24, 'never more than one order an hour');
+  // explicit fast/slow pairs: one strategy per clock (1-min, volume, mixed)
+  const pr = createEmaCrossStudy({ pairs: [[5, 10]] });
+  pr.pushDay(px, vol, true);
+  assert.deepEqual(pr.result().s.map((x) => x.id), ['T5/10', 'V5/10', 'H5/10']);
+  assert.ok(pr.result().s[0].flips > 0, 'T5/10 crosses on a sine wave');
 }
 console.log('signals lib tests passed');
