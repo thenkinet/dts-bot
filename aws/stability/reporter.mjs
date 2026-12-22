@@ -17,6 +17,7 @@ export const DEPLOY_GRACE_MS = 3 * 60_000;   // a restart this soon after our ow
 const MAX_EVENTS = 300;
 const STATE = process.env.STATE_FILE || '/var/lib/vexed/state.json';
 const DEPLOY_FILE = process.env.DEPLOY_FILE || '/var/lib/vexed/deploy-at';
+const RUST_DEPLOY_FILE = process.env.RUST_DEPLOY_FILE || '/var/lib/vexed/rust-deploy-at';
 
 const iso = (t) => (t ? new Date(t).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '?');
 const mins = (ms) => (ms == null ? '?' : ms < 120_000 ? `${Math.round(ms / 1000)} s` : ms < 7_200_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1)} h`);
@@ -64,6 +65,42 @@ export function fold(st, look, now) {
   return [s, ev];
 }
 
+// PR #233: the read-only Rust engine (engine-rs/) runs next to the stand-in (port 8081, installed by install-rust.sh).
+// Pure: one look at it folded into st.rust. look = { status?, error?, deployAt }. Returns [rust state, events].
+export function foldRust(rs, look, now) {
+  const s = { looks: 0, failedLooks: 0, restarts: 0, deploys: 0, ...rs };
+  const ev = [];
+  const e = look.status?.engine;
+  if (e?.bootId) {
+    if (s.bootId && e.bootId !== s.bootId) {
+      const deploy = look.deployAt && now - look.deployAt < DEPLOY_GRACE_MS && look.deployAt > (s.lastDeployCounted || 0);
+      if (deploy) { ev.push({ t: now, kind: 'rust deploy', note: `new Rust engine installed at ${iso(look.deployAt)} (restart not counted)` }); s.deploys += 1; s.lastDeployCounted = look.deployAt; }
+      else { ev.push({ t: now, kind: 'rust restart', note: `Rust engine restarted (previous copy last seen ${iso(s.lastOkAt)})` }); s.restarts += 1; }
+      s.over1sDone = (s.over1sDone || 0) + (s.last?.engine?.timerLagMs?.over1s || 0);
+    }
+    s.bootId = e.bootId; s.lastOkAt = now; s.last = look.status;
+    s.firstAt = s.firstAt || now;
+    s.lagWorstMs = Math.max(s.lagWorstMs || 0, e.timerLagMs?.worstEver || 0);
+    s.over1s = (s.over1sDone || 0) + (e.timerLagMs?.over1s || 0);
+  } else if (look.error && s.firstAt) {   // before its first install, silence is expected
+    s.failedLooks += 1;
+    if (!s.lastFailAt || now - s.lastFailAt > 5 * 60_000) ev.push({ t: now, kind: 'rust nolook', note: `no answer from the Rust engine: ${String(look.error).slice(0, 80)}` });
+    s.lastFailAt = now;
+  }
+  s.looks += 1;
+  return [s, ev];
+}
+
+export function describeRust(rs, now = Date.now()) {
+  if (!rs?.firstAt) return ['Rust engine: not installed yet (it comes with the next deploy).'];
+  const r = rs.last || {}, e = r.engine || {}, rt = r.paradexRtt || {}, f = r.feed || {};
+  return [`Rust engine (read-only, same program as the Cloudflare container test): running since ${iso(rs.firstAt)} (${mins(now - rs.firstAt)}), code ${e.version ?? '?'}`,
+    `  Restarts: ${rs.restarts}   (not counting ${rs.deploys} from our own installs)   unanswered looks: ${rs.failedLooks}`,
+    `  Paradex round trip (request on a ready connection, best of 3 every 5 min): median last hour ${rt.httpMs?.medianLastHour ?? '?'} ms, best ${rt.httpMs?.best ?? '?'} ms; network alone (TCP) ${rt.tcpMs?.medianLastHour ?? '?'} ms`,
+    `  Worst timer delay ${rs.lagWorstMs ?? '?'} ms, delays over 1 s: ${rs.over1s ?? 0}   CPU ${e.cpu?.pctSinceStart ?? '?'}% of one core (last 10 min ${e.cpu?.pctLast10Min ?? '?'}%)   memory ${e.memMb ?? '?'} MB`,
+    `  Paradex feed: ${f.messages ?? '?'} msgs, ${f.reconnects ?? '?'} reconnects, longest silence ${mins(f.longestQuietMs)}   work per message p50 ${r.workPerFrameUs?.p50 ?? '?'} µs, p99 ${r.workPerFrameUs?.p99 ?? '?'} µs`];
+}
+
 export function describe(st, now = Date.now()) {
   if (!st?.firstAt) return 'AWS stability test: not started yet.';
   const r = st.last || {}, p = r.paradexRtt || {};
@@ -76,6 +113,7 @@ export function describe(st, now = Date.now()) {
     `Paradex round trip (REST, best of 3 every 5 min): last ${p.lastMs ?? '?'} ms, median last hour ${p.medianHourMs ?? '?'} ms, best ${p.bestEverMs ?? '?'} ms`,
     `This copy: up ${mins(r.upMs)}, memory ${r.mem ?? '?'} MB, worst timer delay ${r.lagMaxMs ?? '?'} ms (whole test ${st.lagWorstMs ?? '?'} ms), delays over 1 s: ${st.lagOver1s || 0}`];
   for (const [k, f] of Object.entries(r.feeds || {})) L.push(`  ${k}: ${f.messages} msgs, ${f.reconnects} reconnects, longest silence ${mins(f.longestQuietMs)}, silences >5 s ${f.quiet5s}, last message ${f.lastMsgAgeMs ?? '?'} ms ago${f.lastError ? ` (last: ${f.lastError})` : ''}`);
+  L.push('', ...describeRust(st.rust, now));
   const ev = (st.events || []).slice(-30).reverse();
   L.push('', ev.length ? 'Events, newest first:' : 'No events: nothing restarted or moved.');
   for (const e of ev) L.push(`  ${iso(e.t)}  ${e.kind}: ${e.note}`);
@@ -105,6 +143,7 @@ export async function lookOnce({ bucket, now = Date.now() }) {
   if (now >= END) {
     if (!st.endedAt) { st = { ...st, endedAt: now, events: [...(st.events || []), { t: now, kind: 'end', note: 'test finished: the server shuts itself down' }] }; await save(st, bucket, true); }
     await run('systemctl', ['stop', 'vexed-stability']).catch(() => {});
+    await run('systemctl', ['stop', 'vexed-rust']).catch(() => {});
     // Gemini review: "now", not "+1" (a new "+1" every 30 s would keep postponing it). The stack sets "terminate on
     // shutdown", so the server is removed and its costs stop.
     await run('shutdown', ['-h', 'now']).catch(() => {});
@@ -113,6 +152,11 @@ export async function lookOnce({ bucket, now = Date.now() }) {
   const look = { kernelBoot: readText('/proc/sys/kernel/random/boot_id'), zone: await zoneId(), deployAt: Number(readText(DEPLOY_FILE)) || null };
   try { look.status = await (await fetch('http://127.0.0.1:8080/status', { signal: AbortSignal.timeout(5000) })).json(); } catch (e) { look.error = e.message || String(e); }
   const [next, ev] = fold(st, look, now);
+  const rl = { deployAt: Number(readText(RUST_DEPLOY_FILE)) || null };
+  try { const res = await fetch('http://127.0.0.1:8081/status', { signal: AbortSignal.timeout(5000) }); if (!res.ok) throw new Error(`HTTP ${res.status}`); rl.status = await res.json(); if (!rl.status?.engine?.bootId) throw new Error('no engine in the answer'); } catch (e) { rl.error = e.message || String(e); delete rl.status; }
+  const [rust, rev] = foldRust(st.rust, rl, now);
+  next.rust = rust;
+  if (rev.length) { next.events = [...next.events, ...rev].slice(-MAX_EVENTS); ev.push(...rev); }
   const due = !st.savedAt || now - st.savedAt >= SAVE_MS;
   return save(next, bucket, ev.length > 0 || due);
 }

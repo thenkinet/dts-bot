@@ -1,6 +1,6 @@
 // PR #223: the AWS twin's reporter (pure part): restarts, deploys, reboots, gaps, moves, and the text Claude reads.
 import assert from 'node:assert/strict';
-import { fold, describe, END, LOOK_MS, DEPLOY_GRACE_MS } from './reporter.mjs';
+import { fold, describe, foldRust, describeRust, END, LOOK_MS, DEPLOY_GRACE_MS } from './reporter.mjs';
 
 const T = Date.parse('2026-12-19T00:00:00Z');
 const status = (bootId, extra = {}) => ({ bootId, startedAt: T, upMs: 5000, mem: 40, lagMaxMs: 12, lagOver1s: 0, paradexRtt: { lastMs: 2.1, medianHourMs: 2.3, bestEverMs: 1.4 }, feeds: { paradex: { messages: 5, reconnects: 0, longestQuietMs: 900, quiet5s: 0, lastMsgAgeMs: 3 } }, ...extra });
@@ -45,4 +45,17 @@ assert.match(txt, /Paradex round trip .* last 2\.1 ms, median last hour 2\.3 ms,
 assert.match(txt, /paradex: 5 msgs/);
 assert.match(describe({}), /not started yet/);
 assert.equal(END, Date.parse('2026-12-24T00:00:00Z'));
+
+// PR #233: the Rust engine next to the stand-in
+const rst = (boot) => ({ engine: { bootId: boot, version: 'PR #233', timerLagMs: { worstEver: 4, over1s: 0 }, cpu: { pctSinceStart: 0.8, pctLast10Min: 0.7 }, memMb: 5 }, paradexRtt: { httpMs: { medianLastHour: 3.1, best: 2.2 }, tcpMs: { medianLastHour: 0.9 } }, feed: { messages: 100, reconnects: 0, longestQuietMs: 400 }, workPerFrameUs: { p50: 3, p99: 9 } });
+let [r, rev] = foldRust(undefined, { error: 'ECONNREFUSED' }, T);
+assert.equal(rev.length, 0, 'not installed yet: silence is expected'); assert.match(describeRust(r)[0], /not installed yet/);
+[r, rev] = foldRust(r, { status: rst('r1') }, T + LOOK_MS);
+[r, rev] = foldRust(r, { status: rst('r2'), deployAt: T + LOOK_MS + 1000 }, T + 2 * LOOK_MS);
+assert.equal(r.deploys, 1); assert.equal(r.restarts, 0);
+[r, rev] = foldRust(r, { status: rst('r3') }, T + 3 * LOOK_MS);
+assert.equal(r.restarts, 1); assert.equal(rev[0].kind, 'rust restart');
+[r, rev] = foldRust(r, { error: 'down' }, T + 4 * LOOK_MS); assert.equal(rev[0].kind, 'rust nolook');
+const rt = describe({ ...s, rust: r }, T + 5 * LOOK_MS);
+assert.match(rt, /Rust engine \(read-only.*code PR #233/); assert.match(rt, /Restarts: 1   \(not counting 1/); assert.match(rt, /median last hour 3\.1 ms/); assert.match(rt, /CPU 0\.8%/);
 console.log('aws stability reporter tests passed');
