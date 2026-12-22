@@ -46,10 +46,12 @@ jobs:
           node -e '
             const s = JSON.parse(require("fs").readFileSync("/tmp/status.json", "utf8"));
             console.log(JSON.stringify(s, null, 2));
-            const ok = s.feed.messages > 100 && s.book.bid > 0 && s.book.ask > s.book.bid && s.fair.vamp > s.book.bid * 0.99 && s.feed.decodeErrors === 0;
+            const ok = s.feed.messages > 100 && s.book.bid > 0 && s.book.ask > s.book.bid && s.fair.vamp > s.book.bid * 0.99 && s.feed.decodeErrors === 0
+              && s.paradexRtt?.httpMs?.last > 0 && s.engine.cpu?.secondsUsed > 0;   // PR #231: Paradex round trip + CPU measured
             const line = `${process.env.OS}: ${s.feed.messages} messages, book ${s.book.bid} / ${s.book.ask}, VAMP fair ${s.fair.vamp}, ` +
               `${s.trades.total} trades, work per message p50 ${s.workPerFrameUs?.p50} µs p99 ${s.workPerFrameUs?.p99} µs, memory ${s.engine.memMb} MB, ` +
-              `decode errors ${s.feed.decodeErrors}, where ${s.engine.where}`;
+              `decode errors ${s.feed.decodeErrors}, where ${s.engine.where}, Paradex round trip ${s.paradexRtt?.httpMs?.last} ms ` +
+              `(tcp ${s.paradexRtt?.tcpMs?.last} ms, from GitHub in the US, not Tokyo), CPU ${s.engine.cpu?.pctSinceStart}% of a core`;
             console.log(line);
             require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, `**${ok ? "PASS" : "FAIL"}** ${line}\n\n`);
             if (!ok) process.exit(1);'
