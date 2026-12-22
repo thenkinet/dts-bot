@@ -85,3 +85,70 @@ crossovers at this speed lose before costs most of the time.
 Inside Cloudflare's API sandbox: Binance aggTrades from `dts-research-binance`, the Paradex Retail book from
 `dts-archive` (`v1/venue=paradex/market=BTC-USD-PERP/dataset=book-retail-top15`), one warm-up day per batch (not
 scored), 1 to 23 days per call (60 s and CPU limits); only small sums came back and were merged locally.
+
+---
+
+## Follow-up: traditional fast/slow pairs (Thierry, 22 Dec 2026; PR #230)
+
+Fast EMA 5 or 15 bars, slow 10, 15 or 60 bars (fast < slow): pairs 5/10, 5/15, 5/60, 15/60. Each pair runs on 1-minute
+bars only (T), volume bars only (V, same median sizing) and mixed (H: fast on volume bars, slow on 1-minute bars).
+Same set-up as above: Run A = 61 days (1 Sep to 31 Oct), 1 s steps, 2 s delay, before spread; Run B = 11 days
+(7 to 17 Dec), 100 ms, IOC at the Paradex Retail touch 0.5 s after the signal (average spread paid 4.5 bp).
+
+| Pair | Bars | A: trades/day | A: gross bp/day | A: days up /61 | B: trades/day | B: net bp/day (IOC) | B: before spread (est.) | B: days up /11 |
+|---|---|---|---|---|---|---|---|---|
+| 5/10 | 1-min | 132 | −53 | 18 | 137 | −763 | −150 | 0 |
+| 5/10 | volume | 208 | −18 | 30 | 200 | −1,233 | −336 | 0 |
+| 5/10 | mixed | 331 | −51 | 18 | 326 | −1,676 | −216 | 0 |
+| 5/15 | 1-min | 109 | −55 | 18 | 111 | −587 | −90 | 0 |
+| 5/15 | volume | 172 | −22 | 29 | 166 | −1,068 | −325 | 0 |
+| 5/15 | mixed | 200 | −54 | 22 | 201 | −1,070 | −170 | 0 |
+| 5/60 | 1-min | 55 | −42 | 18 | 53 | −178 | +60 | 2 |
+| 5/60 | volume | 88 | −26 | 27 | 83 | −505 | −135 | 0 |
+| 5/60 | mixed | 68 | −36 | 24 | 65 | −260 | +30 | 1 |
+| 15/60 | 1-min | 32 | −40 | 23 | 31 | −110 | +28 | 3 |
+| 15/60 | volume | 52 | −34 | 26 | 47 | −299 | −86 | 3 |
+| 15/60 | mixed | 50 | −28 | 26 | 50 | −187 | +36 | 3 |
+
+| Finding | |
+|---|---|
+| Every pair loses | All 12 lose before costs over 61 days, and all 12 lose after the Paradex spread over 11 days (best: 15/60 on 1-min bars, −110 bp a day) |
+| Fewer trades help but not enough | 15/60 trades ~30 to 50 times a day: the spread alone costs ~140 to 230 bp a day, more than any version made before costs |
+| 1-min vs volume bars | Volume bars lose less before costs in Sep to Oct (−18 to −34 vs −40 to −55 bp a day) but trade ~1.5× more, so they lose more after the spread |
+| Order limits | Never reached (0 held back) |
+
+Same reading as before: at these speeds (minutes), BTC on Binance mean-reverts more often than it trends, so a
+trend-following crossover pays the spread and loses the move.
+
+### Same number of bars: volume bars sized on the mean (Thierry, 22 Dec 2026)
+
+The median of one-minute volume sits well below the mean (volume is skewed), so median-sized volume bars come about
+1.7 times as often as 1-minute bars. Sizing them on the mean of the last 60 one-minute volumes gives about the same count
+(`sizing: 'mean'`).
+
+| Clock | Bars per day, Sep to Oct | Bars per day, 7 to 17 Dec |
+|---|---|---|
+| 1-minute bars | 1,440 | 1,440 |
+| Volume bars, median size (earlier runs) | 2,507 (1.74×) | not counted |
+| Volume bars, mean size | 1,568 (1.09×) | 1,541 (1.07×) |
+
+Same runs as above with volume bars on the mean clock (1-minute rows unchanged):
+
+| Pair | Bars | A: trades/day | A: gross bp/day | A: days up /61 | B: trades/day | B: net bp/day (IOC) | B: days up /11 |
+|---|---|---|---|---|---|---|---|
+| 5/10 | 1-min | 132 | −53 | 18 | 137 | −763 | 0 |
+| 5/10 | volume (mean) | 133 | −43 | 23 | 140 | −935 | 0 |
+| 5/10 | mixed (mean) | 368 | −43 | 19 | 361 | −1,837 | 0 |
+| 5/15 | 1-min | 109 | −55 | 18 | 111 | −587 | 0 |
+| 5/15 | volume (mean) | 110 | −48 | 22 | 120 | −845 | 0 |
+| 5/15 | mixed (mean) | 216 | −49 | 18 | 210 | −1,095 | 0 |
+| 5/60 | 1-min | 55 | −42 | 18 | 53 | −178 | 2 |
+| 5/60 | volume (mean) | 57 | −37 | 23 | 57 | −341 | 2 |
+| 5/60 | mixed (mean) | 59 | −26 | 24 | 55 | −223 | 2 |
+| 15/60 | 1-min | 32 | −40 | 23 | 31 | −110 | 3 |
+| 15/60 | volume (mean) | 33 | −35 | 26 | 33 | −155 | 4 |
+| 15/60 | mixed (mean) | 48 | −18 | 25 | 45 | −188 | 0 |
+
+With equal bar counts, the volume and 1-minute versions trade about as often. Volume bars lose a little less before
+costs in Sep to Oct (5 to 10 bp a day better), but they lose more in December with the real Paradex fills. Every
+version still loses. The verdict stands: this does not trade on its own.

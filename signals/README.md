@@ -9,6 +9,7 @@ Signals are computed here from our own data, beside the engine, never inside it.
 | PR #211 | Placed in Tokyo (NRT) like the engine: the first of `room~1..6` that lands there, chosen once (`lookups/signals/slot.json`); the first room (Osaka) is retired. |
 | PR #227 (step 2, part 1) | Signal maths in `signals/lib/` (volume bars, directional VPIN, percentiles, markouts) and a replay study in `signals/research/` with its first report. Not wired into the room yet. |
 | PR #229 | Research: EMA crossovers on volume bars vs time bars (Thierry's hybrid), Paradex Retail IOC replay. Report `research/REPORT-ema-cross-2026-12.md`. Verdict: fails |
+| PR #230 | Research: classic fast/slow EMA pairs (5/10, 5/15, 5/60, 15/60) on 1-min, volume and mixed bars; Sep–Oct + Dec Paradex Retail IOC replay. Section added to `research/REPORT-ema-cross-2026-12.md`. Verdict: fails |
 | step 2, part 2 | First signal in shadow inside the room |
 | step 3 | The engine reads contract v2 from here, paper slots only |
 
