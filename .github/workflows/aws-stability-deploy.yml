@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'deploy (update the server) or results (only print them)'
+        description: 'deploy (update the server), results (only print them) or restart-test (restart the Rust engine on purpose and time it)'
         type: choice
-        options: [deploy, results]
+        options: [deploy, results, restart-test]
         default: results
 
 permissions:
@@ -101,6 +101,21 @@ jobs:
           done
           aws ssm get-command-invocation --command-id "$cid" --instance-id "${{ steps.find.outputs.id }}" \
             --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+          [ "$st" = "Success" ]
+      # PR #234: restart the read-only Rust engine on purpose and time how long until it has Paradex prices (pass mark 30 s).
+      - name: Rust engine restart test
+        if: steps.find.outputs.id != '' && env.ACTION == 'restart-test'
+        run: |
+          cid=$(aws ssm send-command --instance-ids "${{ steps.find.outputs.id }}" --document-name AWS-RunShellScript \
+            --comment "rust restart test" \
+            --parameters "commands=['set -e','curl -fsSL --max-time 30 https://raw.githubusercontent.com/thenkinet/dts-bot/${GITHUB_SHA}/aws/stability/restart-test.sh -o /opt/vexed/restart-test.sh','bash /opt/vexed/restart-test.sh']" \
+            --query Command.CommandId --output text)
+          for i in $(seq 1 45); do
+            st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "${{ steps.find.outputs.id }}" --query Status --output text 2>/dev/null || echo Pending)
+            case "$st" in Success|Failed|Cancelled|TimedOut) break;; esac; sleep 4
+          done
+          aws ssm get-command-invocation --command-id "$cid" --instance-id "${{ steps.find.outputs.id }}" \
+            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$st" = "Success" ]
       - name: Latest results
         if: steps.find.outputs.id != ''
