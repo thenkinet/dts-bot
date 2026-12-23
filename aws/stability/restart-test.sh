@@ -10,7 +10,10 @@ answer=""
 while [ $(( $(date +%s%3N) - t0 )) -lt 120000 ]; do
   body=$(curl -fs -m 1 http://127.0.0.1:8081/status || true)
   if [ -n "$body" ] && [ -z "$answer" ]; then answer=$(( $(date +%s%3N) - t0 )); fi
-  m=$(echo "$body" | grep -o '"feed":{[^}]*' | grep -o '"messages":[0-9]*' | head -n1 | cut -d: -f2 || true)
+  # PR #235: read feed.messages with a real JSON parser (the old grep stopped at the nested "frames" object)
+  m=$(printf '%s' "$body" | python3 -c 'import json,sys
+try: print(int(json.load(sys.stdin)["feed"]["messages"]))
+except Exception: print(0)' 2>/dev/null || echo 0)
   if [ "${m:-0}" -gt 0 ]; then
     ms=$(( $(date +%s%3N) - t0 ))
     verdict=FAIL; [ "$ms" -le 30000 ] && verdict=PASS
