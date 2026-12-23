@@ -12,6 +12,11 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export const RUST_UNTIL = Date.parse('2026-12-27T00:00:00Z');   // ~4 days after the merge
+// PR #234 (Thierry 23 Dec: finish early): the first round after the deploy restarts the kept copy ON PURPOSE and times how
+// long it takes to have Paradex prices again (pass mark 30 s). The test then ends END_AFTER_TEST_MS later (all stopped).
+export const END_AFTER_TEST_MS = 30 * 60_000;
+export const PASS_MS = 30_000;
+export const endOf = (pick) => (pick?.restartTest?.at ? Math.min(RUST_UNTIL, pick.restartTest.at + END_AFTER_TEST_MS) : RUST_UNTIL);
 export const RUST_SIZE = { vcpu: 1, memoryMib: 256, diskMb: 2000 };   // the stability test's size: a fair comparison
 export const CANDIDATES = 3;
 export const MAX_ROLLS_DAY = 6;
@@ -38,7 +43,10 @@ export function fold(st, look, now) {
   const e = r?.engine;
   if (look.started) ev.push({ t: now, kind: 'start', note: s.lastOkAt ? `container was not running: started again (last seen alive ${iso(s.lastOkAt)})` : 'first start' });
   if (e?.bootId) {
-    if (s.bootId && e.bootId !== s.bootId) {
+    if (s.bootId && e.bootId !== s.bootId && look.deliberate) {
+      ev.push({ t: now, kind: 'restart test', note: `restarted on purpose: prices back after ${(look.deliberate.pricesMs / 1000).toFixed(1)} s (not counted)` });
+      s.over1sDone = (s.over1sDone || 0) + (s.last?.engine?.timerLagMs?.over1s || 0);
+    } else if (s.bootId && e.bootId !== s.bootId) {
       ev.push({ t: now, kind: 'restart', note: `engine process restarted (previous copy last seen ${iso(s.lastOkAt)})` });
       s.restarts += 1;
       s.over1sDone = (s.over1sDone || 0) + (s.last?.engine?.timerLagMs?.over1s || 0);
@@ -78,8 +86,9 @@ export function plan(pick, views, now) {
     p.gen += 1; p.genAt = now; p.rolls = [...rolls24, now];
     ev.push({ t: now, kind: 'roll', note: `${why}: trying ${CANDIDATES} new copies (round ${p.gen}, ${p.rolls.length} today)` });
   };
-  const ok = (v) => v && v.colo && (v.colo === HOME || v.colo === p.accepted);
-  if (now >= RUST_UNTIL) {
+  // After the restart test, the copy is kept wherever it came back: no more rounds before the end.
+  const ok = (v) => v && v.colo && (v.colo === HOME || v.colo === p.accepted || !!p.restartTest);
+  if (now >= endOf(p)) {
     if (!p.endedAt) { p.endedAt = now; ev.push({ t: now, kind: 'end', note: 'test finished: all copies stopped' }); }
     return finish(p, ev, [], [...new Set([...genNames(p.gen), p.chosen, p.prev].filter(Boolean))]);
   }
@@ -138,8 +147,9 @@ export function describe(pick, st, now = Date.now()) {
     L.push(pick?.gen != null ? `Looking for a copy in ${HOME}: round ${pick.gen}, started ${iso(pick.genAt)}.` : 'Not started yet: it starts by itself within 10 minutes of the deploy.');
   } else {
     const r = st?.last || {}, e = r.engine || {}, rt = r.paradexRtt || {}, f = r.feed || {};
-    L.push(`Kept copy: ${pick.chosen}, since ${iso(pick.chosenAt)}${pick.accepted ? `   WARNING: in ${pick.accepted}, not ${HOME}` : ''}. Ends ${iso(RUST_UNTIL)}.`,
-      `Tries to land in ${HOME}: ${pick.gen + 1} round(s) of ${CANDIDATES} copies so far.`, '',
+    L.push(`Kept copy: ${pick.chosen}, since ${iso(pick.chosenAt)}${pick.accepted ? `   WARNING: in ${pick.accepted}, not ${HOME}` : ''}. Ends ${iso(endOf(pick))}.`,
+      `Tries to land in ${HOME}: ${pick.gen + 1} round(s) of ${CANDIDATES} copies so far.`,
+      restartLine(pick.restartTest), '',
       `Engine restarts (kept copy): ${st?.restarts ?? 0}   Looks every 30 s: ${st?.looks ?? 0}, unanswered ${st?.failedLooks ?? 0}`,
       `City: ${Object.entries(st?.colos || {}).map(([c, n]) => `${c} ${n} looks`).join(', ') || '?'}`,
       `Paradex round trip (request on a ready connection, best of 3 every 5 min): median last hour ${rt.httpMs?.medianLastHour ?? '?'} ms, best ${rt.httpMs?.best ?? '?'} ms; network alone (TCP) ${rt.tcpMs?.medianLastHour ?? '?'} ms`,
@@ -154,6 +164,12 @@ export function describe(pick, st, now = Date.now()) {
   return L.join('\n');
 }
 
+const restartLine = (t) => {
+  if (!t) return 'Restart test (on purpose, pass mark 30 s): not done yet (first round after the deploy).';
+  if (t.error) return `Restart test (on purpose, pass mark 30 s): FAIL: ${t.error}`;
+  return `Restart test (on purpose, pass mark ${PASS_MS / 1000} s): prices back ${(t.pricesMs / 1000).toFixed(1)} s after the stop (old copy gone after ${(t.stoppedMs / 1000).toFixed(1)} s, new copy answering after ${(t.answerMs / 1000).toFixed(1)} s), back in ${t.colo ?? '?'}: ${t.pricesMs <= PASS_MS ? 'PASS' : 'FAIL'}   (${iso(t.at)})`;
+};
+
 // ---- one copy's keeper object ----
 export class RustBox extends DurableObject {
   constructor(ctx, env) {
@@ -164,7 +180,10 @@ export class RustBox extends DurableObject {
   }
 
   look(now = Date.now()) {   // one look at a time (the 30 s alarm and the 10 min cron can meet)
-    if (!this._looking) this._looking = this.lookOnce(now).finally(() => { this._looking = null; });
+    if (!this._looking) {
+      const p = this.lookOnce(now).finally(() => { if (this._looking === p) this._looking = null; });
+      this._looking = p;
+    }
     return this._looking;
   }
 
@@ -188,6 +207,51 @@ export class RustBox extends DurableObject {
     await this.ctx.storage.put('rt', st);
     await this.ctx.storage.setAlarm(now + LOOK_MS);
     return st;
+  }
+
+  // PR #234: stop the container and start it again on purpose, then time how long until the engine has Paradex prices
+  // (feed messages counted). Runs instead of a look (one at a time); the restart is noted, not counted as a fault.
+  restartTest(now = Date.now()) {
+    // Gemini (PR #234): wait for a look in progress (even a failed one), and only the last job clears the marker.
+    const run = this._looking ? this._looking.catch(() => {}).then(() => this.restartOnce(now)) : this.restartOnce(now);
+    const p = run.finally(() => { if (this._looking === p) this._looking = null; });
+    this._looking = p;
+    return p;
+  }
+
+  async restartOnce(now) {
+    const c = this.ctx.container;
+    let st = (await this.ctx.storage.get('rt')) || {};
+    if (this._stopped || st.stopped) return { error: 'this copy is stopped' };
+    const t0 = Date.now();
+    if (c.running) await c.destroy();
+    const stoppedMs = Date.now() - t0;
+    let started = false;
+    for (let i = 0; i < 20 && !started; i++) {   // a container being torn down may refuse a start for a moment
+      if (this._stopped) return { error: 'stopped during the test' };
+      try { c.start({ image: c.images.rust, instance: RUST_SIZE, enableInternet: true, env: { HOST_KIND: 'cloudflare' } }); started = true; } catch { await new Promise((r) => setTimeout(r, 500)); }
+    }
+    if (!started) return { error: 'the container did not start again within 10 s' };
+    this._keepSet = false;
+    try { await c.setInactivityTimeout?.(KEEP_MS); this._keepSet = true; } catch { /* tried again at the next look */ }
+    const port = c.getTcpPort(PORT);
+    let answerMs = null, status = null;
+    while (Date.now() - t0 < 120_000) {
+      try {
+        const r = await port.fetch('http://container/status', { signal: AbortSignal.timeout(2000) });
+        if (r.ok) { const j = await r.json(); answerMs ??= Date.now() - t0; if ((j?.feed?.messages || 0) > 0) { status = j; break; } }
+      } catch { /* not up yet */ }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const result = { at: now, stoppedMs, answerMs, pricesMs: status ? Date.now() - t0 : null, colo: colo(status?.engine?.where) };
+    if (!status) return { ...result, error: 'no Paradex prices within 120 s' };
+    st = (await this.ctx.storage.get('rt')) || st;
+    if (this._stopped || st.stopped) { await this.stop(st); return result; }   // a stop during the test wins
+    [st] = fold(st, { status, deliberate: result }, Date.now());
+    st.running = true; st.restartTest = result;
+    await this.ctx.storage.put('rt', st);
+    await this.ctx.storage.setAlarm(Date.now() + LOOK_MS);
+    return result;
   }
 
   async stop(st) {
@@ -216,6 +280,7 @@ export class RustBox extends DurableObject {
     let st;
     if (q.get('stop') === '1') st = await this.stop((await this.ctx.storage.get('rt')) || {});
     else if (q.get('look') === '1') st = await this.look();
+    else if (q.get('restart') === '1') st = await this.restartTest();
     else st = (await this.ctx.storage.get('rt')) || {};
     return Response.json(st);
   }
@@ -230,8 +295,14 @@ export async function rustRound(env, now = Date.now()) {
   try { const o = await env.ARCHIVE.get(`${PREFIX}pick.json`); if (o) pick = await o.json(); } catch { /* first round */ }
   const p0 = pick || { gen: 0, genAt: now };
   if (p0.endedAt && p0.allStopped) return null;   // test over and every copy confirmed stopped: nothing more to do
+  // PR #234: once, the first round with a copy kept: the restart test (before the looks, so they see the new copy).
+  if (p0.chosen && !p0.searching && !p0.restartTest && now < RUST_UNTIL) {
+    const r = await call(p0.chosen, 'restart=1');
+    p0.restartTest = r?.at ? r : { at: now, error: r?.error || 'no answer' };
+    p0.events = [...(p0.events || []), { t: now, kind: 'restart test', note: restartLine(p0.restartTest) }];
+  }
   // Look at (and start) every copy that should run now; the plan then says which ones stop.
-  const want = now >= RUST_UNTIL ? [] : [...new Set([...(p0.chosen ? [p0.chosen] : []), ...(p0.chosen && !p0.searching ? [] : genNames(p0.gen)), p0.prev].filter(Boolean))];
+  const want = now >= endOf(p0) ? [] : [...new Set([...(p0.chosen ? [p0.chosen] : []), ...(p0.chosen && !p0.searching ? [] : genNames(p0.gen)), p0.prev].filter(Boolean))];
   const states = Object.fromEntries(await Promise.all(want.map(async (n) => [n, await call(n, 'look=1')])));
   const views = Object.fromEntries(Object.entries(states).map(([n, s]) => [n, viewOf(s)]));
   const out = plan(p0, views, now);

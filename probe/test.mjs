@@ -484,13 +484,22 @@ forgetPick();
 
   // the 10-minute round: reads the pick, looks at the copies, stops the others, writes the page to R2
   const r2 = new Map(); const calls = [];
-  const fake = { RUSTBOX: { getByName: (n, o) => { assert.equal(o.locationHint, 'apac-ne'); return { fetch: async (u) => { calls.push(`${n} ${new URL(u).search}`); const stop = u.includes('stop=1'); return Response.json(stop ? { stopped: true } : { running: true, colo: n.endsWith('-1') ? 'NRT' : 'KIX', last: status('q', 'NRT'), firstAt: T }); } }; } },
+  const fake = { RUSTBOX: { getByName: (n, o) => { assert.equal(o.locationHint, 'apac-ne'); return { fetch: async (u) => { calls.push(`${n} ${new URL(u).search}`); const stop = u.includes('stop=1'); if (u.includes('restart=1')) return Response.json({ at: T + 600_000, stoppedMs: 800, answerMs: 1500, pricesMs: 4200, colo: 'NRT' }); return Response.json(stop ? { stopped: true } : { running: true, colo: n.endsWith('-1') ? 'NRT' : 'KIX', last: status('q', 'NRT'), firstAt: T }); } }; } },
     ARCHIVE: { get: async (k) => (r2.has(k) ? { json: async () => JSON.parse(r2.get(k)) } : null), put: async (k, val) => { r2.set(k, val); } } };
   let o1 = await rustRound(fake, T);   // first round: 3 copies looked at; rust-g0-1 is in Tokyo -> kept
   assert.equal(o1.pick.chosen, 'rust-g0-1'); assert.deepEqual(o1.stop.sort(), ['rust-g0-0', 'rust-g0-2']);
   assert.ok(calls.includes('rust-g0-0 ?stop=1')); assert.match(r2.get('lookups/rusttest/latest.txt'), /Kept copy: rust-g0-1/);
   calls.length = 0; o1 = await rustRound(fake, T + 600_000);
-  assert.deepEqual(calls, ['rust-g0-1 ?look=1'], 'then only the kept copy is looked at');
+  assert.deepEqual(calls, ['rust-g0-1 ?restart=1', 'rust-g0-1 ?look=1'], 'PR #234: the restart test once, then only the kept copy is looked at');
+  assert.equal(o1.pick.restartTest.pricesMs, 4200);
+  assert.match(r2.get('lookups/rusttest/latest.txt'), /Restart test \(on purpose, pass mark 30 s\): prices back 4\.2 s after the stop .* back in NRT: PASS/);
+  assert.match(r2.get('lookups/rusttest/latest.txt'), /Ends 2026-12-23 00:40 UTC/);
+  calls.length = 0; o1 = await rustRound(fake, T + 1_200_000);
+  assert.deepEqual(calls, ['rust-g0-1 ?look=1'], 'the restart test runs only once');
+  calls.length = 0; o1 = await rustRound(fake, T + 600_000 + R.END_AFTER_TEST_MS);
+  assert.ok(o1.pick.endedAt, 'the test ends 30 min after the restart test'); assert.ok(calls.includes('rust-g0-1 ?stop=1'));
+  assert.equal(R.endOf({}), RUST_UNTIL); assert.equal(R.endOf({ restartTest: { at: RUST_UNTIL } }), RUST_UNTIL, 'never later than the end date');
+  r2.clear();
   assert.equal(await rustRound({}, T), null, 'no binding: does nothing');
   // a failed stop is not counted as done: it is tried again at the next round
   let fail = true; const calls2 = [];
@@ -503,6 +512,26 @@ forgetPick();
   o1 = await rustRound({ ...fake2, RUSTBOX: { getByName: (n) => ({ fetch: async (u) => Response.json(u.includes('stop=1') ? { stopped: true, running: false, colo: 'NRT', restarts: 0, last: status('q', 'NRT') } : {}) }) } }, RUST_UNTIL);
   assert.ok(o1.pick.endedAt && o1.pick.allStopped); assert.match(r2.get('lookups/rusttest/latest.txt'), /median last hour 8 ms/);
   assert.equal(await rustRound(fake2, RUST_UNTIL + 600_000), null);
+  // PR #234: the restart test on the keeper: stop, start again, wait for Paradex messages; noted, not counted as a restart
+  { const st3 = new Map(); let alarm3 = null, run3 = true, boot3 = 'old', msgs = 0, destroys = 0, starts = 0;
+    const c3 = { get running() { return run3; }, images: { rust: 'IMG' }, start() { starts++; run3 = true; boot3 = 'new'; msgs = 0; }, async destroy() { destroys++; run3 = false; }, async setInactivityTimeout() {},
+      getTcpPort: () => ({ fetch: async () => { const j = status(boot3, 'NRT'); j.feed.messages = msgs; msgs += 1; return Response.json(j); } }) };
+    const ctx3 = { container: c3, storage: { get: async (k) => st3.get(k), put: async (k, val) => { st3.set(k, val); }, setAlarm: async (a) => { alarm3 = a; }, deleteAlarm: async () => { alarm3 = null; } } };
+    const rb3 = new RustBox(ctx3, {});
+    await rb3.look(T);
+    const res = await (await rb3.fetch(new Request('http://rust/?restart=1'))).json();
+    assert.equal(destroys, 1); assert.equal(starts, 1); assert.equal(res.colo, 'NRT'); assert.ok(res.pricesMs >= res.answerMs && res.answerMs >= res.stoppedMs);
+    const kept = st3.get('rt'); assert.equal(kept.restarts, 0, 'not counted as a fault'); assert.ok(kept.events.some((e) => e.kind === 'restart test'));
+    assert.equal(kept.bootId, 'new'); assert.ok(alarm3);
+    // a look in progress is waited for, and a look asked during the test joins it (no second start)
+    run3 = false; const lk = rb3.look(T + 60_000); const rt2 = rb3.restartTest(T + 60_000); const lk2 = rb3.look(T + 61_000);
+    await Promise.all([lk, rt2, lk2]); assert.equal(starts, 3, 'look start + test start only');
+    // a stop during the test wins: the new container is destroyed again
+    const before = destroys; const rt3 = rb3.restartTest(T + 120_000); await rb3.stop(st3.get('rt')); await rt3;
+    assert.equal(run3, false); assert.ok(destroys > before); assert.equal(st3.get('rt').stopped, true); }
+  // after the restart test the copy is kept wherever it came back (no new rounds before the end)
+  { const o = plan({ gen: 1, genAt: T, chosen: 'rust-g1-1', restartTest: { at: T }, done: [] }, { 'rust-g1-1': v('KIX') }, T + 600_000);
+    assert.deepEqual(o.run, ['rust-g1-1']); assert.equal(o.pick.gen, 1); }
   // a stop that arrives while a look waits for the container wins: no new alarm, container destroyed
   { const st2 = new Map(); let alarm2 = null, run2 = true, gate; const wait = new Promise((r) => { gate = r; });
     const c2 = { get running() { return run2; }, images: { rust: 'IMG' }, start() { run2 = true; }, async destroy() { run2 = false; }, async setInactivityTimeout() {},
