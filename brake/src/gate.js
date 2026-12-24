@@ -6,6 +6,7 @@ import { toInt8, fromInt8, floorToTick, ceilToTick } from '../../src/paradex-cli
 import { isProtective } from '../../src/disaster.js';
 
 export const STOP_AWAY = 0.05;             // the stop's distance from our entry price: the same 5% as the engine's
+const MOVES_MS = 3 * 86_400_000;
 const ENDED = ['CLOSED', 'CANCELED', 'CANCELLED'];
 const rows = (r) => {
   const list = Array.isArray(r) ? r : r?.results;
@@ -45,6 +46,12 @@ export class Gate {
     const v = Number((await this.#px.accountInfo())?.account_value);
     if (!Number.isFinite(v)) throw new Error('Paradex sent no account value');
     return v;
+  }
+
+  // Deposits (+) and withdrawals (-) of the last days, in dollars. Moving money isn't a loss, so the guard has to know.
+  async moves() {
+    return rows(await this.#px.transfers(this.#now() - MOVES_MS)).filter((m) => ['AVAILABLE', 'COMPLETED'].includes(m.status) && m.token === 'USDC' && ['IN', 'OUT'].includes(m.direction))
+      .map((m) => ({ id: String(m.id), at: Number(m.created_at), usd: Math.abs(Number(m.amount)) * (m.direction === 'OUT' ? -1 : 1) })).filter((m) => Number.isFinite(m.usd));
   }
 
   cancel(order) { return this.#px.cancelOrder(order.id); }

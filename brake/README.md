@@ -9,7 +9,7 @@ open or grow anything. Design: [The guard and the emergency brake](https://claud
 | --- | --- |
 | `cancel` (the guard, or "Yes, close" before Face ID) | Cancels every bid and ask. The position keeps its stop order |
 | `close` (Close everything after Face ID, or the guard at 90% of a loss limit) | Cancels the quotes, closes the position, then cancels the stop. "Closed" after seeing the account empty twice, 3 s apart |
-| `look` (once a minute, or the guard) | Reads position, orders and account value. Places a stop order for a position without a full one for 30 s, seen at least twice |
+| `look` (once a minute, or the guard) | Reads position, orders, account value, deposits and withdrawals. Places a stop order for a position without a full one for 30 s, seen at least twice |
 | `status` | What it saw last, the running job, its last lines |
 
 | File | What |
@@ -24,5 +24,7 @@ Good to know:
 - "Close everything" covers every market of the account, whoever placed the orders.
 - An order that survives our cancels for 3 s gets Paradex's "cancel all", which also takes the stops. The stop is then put back.
 - While closing doesn't succeed, a position without a full stop for 3 s gets one.
-- Checking Face ID is the caller's job. So is alerting: the guard reads `status`. Neither is built yet.
+- Checking Face ID is the caller's job. So is alerting: the guard reads `status`. The app's buttons and alerts aren't built yet.
+- Once the guard has called, it has to go on calling: after 3 minutes without it, the brake cancels any quote it sees.
+- It looks at the whole account. So once it has its key, no exam and no other program may trade on that account.
 - Not verified on the real Paradex: that this key can cancel and close what the engine's key opened. The safety exam shows it.

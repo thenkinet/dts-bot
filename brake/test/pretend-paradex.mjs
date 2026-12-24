@@ -18,6 +18,8 @@ export class PretendParadex {
     this.broken = [];                      // rules that must never be broken, broken
     this.faults = {};                      // down, loseAnswer, refuse (0 to 1); stuck: order ids that can't be cancelled
     this.onCall = null;                    // the rest of the world, before every call
+    this.value = 151.02;                   // dollars on the account; only the tests change it
+    this.moves = [];                       // deposits and withdrawals
     this.n = 0;
   }
 
@@ -55,7 +57,8 @@ export class PretendParadex {
     if (path.startsWith('/auth/')) return { jwt_token: 'pretend' };
     if (path === '/markets') return { results: [{ symbol: market, price_tick_size: '0.1', order_size_increment: '0.00001' }] };
     if (path === '/markets/summary') return { results: [{ symbol: market, mark_price: String(this.mark[market]) }] };
-    if (path === '/account') return { account_value: '151.02' };
+    if (path === '/account') return { account_value: String(this.value) };
+    if (path === '/transfers') return { results: this.moves };
     if (path === '/positions') {
       return { results: Object.entries(this.positions).map(([m, p]) => ({
         market: m, status: p.size === 0n ? 'CLOSED' : 'OPEN', side: p.size < 0n ? 'SHORT' : 'LONG', size: fromInt8(abs(p.size)), average_entry_price: String(p.entry) })) };
