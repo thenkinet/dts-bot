@@ -1,0 +1,29 @@
+# dts-brake: the emergency brake (design: https://claude.ai/artifact/3RyWcgKxXKjhftkcrdKDzr).
+# It cancels our orders and closes our position without the engine or the guard. It can never open or grow anything.
+# Deployed by its own Workers Builds project (root directory "brake"), so that no other deploy touches it. No public address.
+#
+# Two secrets, entered by Thierry in Cloudflare only: PARADEX_ACCOUNT and PARADEX_BRAKE_KEY (a trade-only subkey of its
+# own). Without them it reads nothing and sends nothing.
+name = "dts-brake"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "BRAKE_DO"
+class_name = "Brake"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Brake"]
+
+# Once a minute: look at the account, and pick up a job that lost its alarm.
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+PARADEX_ENV = "prod"
+
+[observability]
+enabled = true
