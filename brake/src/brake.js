@@ -4,11 +4,12 @@ import { DurableObject } from 'cloudflare:workers';
 import { Paradex, fromInt8 } from '../../src/paradex-client.js';
 import { VERSION } from '../../src/version.js';
 import { Gate } from './gate.js';
-import { LOOK_MS, newJob, step, watch } from './rules.js';
+import { LOOK_MS, newJob, step, uncovered, watch } from './rules.js';
 
 const SHIFT_MS = 20_000;                   // one alarm works this long, then hands over to the next
 const AFTER_ERROR_MS = 1_000;
 const LOG_LINES = 40;
+const NO_GUARD_MS = 180_000;               // the guard looks every minute: this is three missed looks
 
 export class Brake extends DurableObject {
   // tools: only for the tests (a pretend Paradex, a clock that doesn't wait).
@@ -19,6 +20,7 @@ export class Brake extends DurableObject {
     this.gate = tools.gate ?? gateOf(env);
     this.looking = null;
     this.running = false;
+    this.guardAt = null;
   }
 
   // Take the quotes away. The position keeps its stop order.
@@ -79,7 +81,8 @@ export class Brake extends DurableObject {
   }
 
   // Once a minute, and whenever the guard asks. Two callers at once share one look.
-  look() {
+  look(by) {
+    if (by === 'guard') this.guardAt = this.now();
     this.looking ??= this.#look().finally(() => { this.looking = null; });
     return this.looking;
   }
@@ -90,13 +93,20 @@ export class Brake extends DurableObject {
     // A job whose alarm got lost starts again here. While it runs, the stops are its business.
     if (await busy() && !this.running && await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(this.now());
     const errors = [], safely = async (run) => { try { return await run(); } catch (e) { errors.push(String(e?.message || e).slice(0, 200)); return null; } };
-    const at = this.now(), view = await safely(() => this.gate.read());
+    const at = this.now();
+    await this.#job();
+    const view = await safely(() => this.gate.read());
     if (view) {
       this.seen = {
         at, value: await safely(() => this.gate.value()),
         positions: view.positions.map((p) => ({ market: p.market, size: fromInt8(p.size), entry: p.entry })),
         quotes: view.orders.filter((o) => !o.keeps).length, stops: view.orders.filter((o) => o.stop).length,
+        bare: view.positions.filter((p) => uncovered(p, view.orders) > 0n).map((p) => p.market),
+        moves: await this.gate.moves().catch(() => null),
       };
+      // Once a guard has called, it has to go on calling: without it, no quote may stay.
+      if (this.guardAt !== null && at - this.guardAt >= NO_GUARD_MS && this.seen.quotes && !await busy()) await this.#start('cancel', 'the guard has been silent for 3 minutes');
+
       if (!await busy()) {
         const { did, problems } = await watch(this.missing, view, this.gate, at);
         for (const what of did) this.#note(what);
@@ -120,17 +130,18 @@ export class Brake extends DurableObject {
   }
 
   #job() {
-    this.job ??= this.ctx.storage.get(['job', 'log', 'seen', 'missing']).then((m) => {
+    this.job ??= this.ctx.storage.get(['job', 'log', 'seen', 'missing', 'guardAt']).then((m) => {
       this.log = m.get('log') ?? [];
       this.seen = m.get('seen') ?? null;
       this.missing = m.get('missing') ?? {};
+      this.guardAt ??= m.get('guardAt') ?? null;   // the guard may have called just now
       return m.get('job') ?? null;
     })
       .catch((e) => { this.job = undefined; throw e; });
     return this.job;
   }
 
-  async #save() { await this.ctx.storage.put({ job: await this.#job(), log: this.log, seen: this.seen, missing: this.missing }); }
+  async #save() { await this.ctx.storage.put({ job: await this.#job(), log: this.log, seen: this.seen, missing: this.missing, guardAt: this.guardAt }); }
 
   #note(text) {
     const last = this.log.at(-1);

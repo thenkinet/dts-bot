@@ -253,6 +253,8 @@ export class Paradex {
   // property would hide a method of the same name (it did: "account is not a function").
   accountInfo() { return this.priv('GET', '/account'); }       // account_value, free_collateral, ...
 
+  // Deposits and withdrawals, newest first. startAt: ms.
+  transfers(startAt) { return this.priv('GET', `/transfers?start_at=${Math.floor(startAt)}&page_size=100`); }
   getOrder(id) { return this.priv('GET', `/orders/${id}`); }
   // PR #199: our own fills (fee, liquidity, flags such as fastfill / interactive), newest first. startAt: ms.
   fills(market, startAt) { return this.priv('GET', `/fills?market=${encodeURIComponent(market)}${startAt ? `&start_at=${Math.floor(startAt)}` : ''}&page_size=100`); }

@@ -1,0 +1,32 @@
+# dts-guard: says every second whether the engine may trade (design: https://claude.ai/artifact/3RyWcgKxXKjhftkcrdKDzr).
+# Pause, Resume, loss limits and watchdog. It holds no key and no secret. No public address.
+# Deployed by its own Workers Builds project (root directory "guard"), so that no other deploy touches it.
+name = "dts-guard"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "GUARD_DO"
+class_name = "Guard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Guard"]
+
+# "paper": it never calls the brake, whose account is real. "live" also needs the binding below; both in a PR of their own.
+[vars]
+GUARD_MODE = "paper"
+
+# [[services]]
+# binding = "BRAKE"
+# service = "dts-brake"
+# entrypoint = "Door"
+
+# Once a minute, in case an alarm got lost.
+[triggers]
+crons = ["* * * * *"]
+
+[observability]
+enabled = true

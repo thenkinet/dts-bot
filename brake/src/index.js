@@ -8,7 +8,7 @@ const brake = (env) => env.BRAKE_DO.getByName('brake', { locationHint: 'apac-ne'
 
 export class Door extends WorkerEntrypoint {
   status() { return brake(this.env).status(); }
-  look() { return brake(this.env).look(); }
+  look(by) { return brake(this.env).look(by); }
   cancel(by) { return brake(this.env).cancel(by); }
   close(by) { return brake(this.env).close(by); }
 }
