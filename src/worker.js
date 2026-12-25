@@ -51,6 +51,7 @@ import { binanceBoth, egressFromEngine, probeFromHere } from './probes.js';
 import { missingSettings } from './engine.js';
 import { alert, dashboardButton, telegram, telegramButton, telegramOn, telegramPre, webhookSecret } from './telegram.js';
 import { appCommand, runCommand, setCommands } from './commands.js';
+export { Alarms } from './app/alarms-door.js';   // the guard's alerts come in here (service binding only)
 export { AppDesk } from './app/desk.js';   // PR #109: the DTS app's own store (passkeys' public keys, setup links)
 // The Durable Object classes and a few names the tests read, re-exported from where they now live (PR #118).
 export { Control } from './control.js';

@@ -44,7 +44,8 @@ export async function telegramPre(env, text, chatId = env.TELEGRAM_CHAT_ID) {
 // waits only for the hand-over, never for Apple. Telegram is unchanged.
 // PR #197: the app only. Telegram gets the alert only in the old mode (TELEGRAM_ON), or as the emergency backup
 // when the app could not take it (no APP binding, or the hand-over failed).
-export function alert(env, level, text) {
+// wait: only for the guard (app/alarms-door.js); see appAlert.
+export function alert(env, level, text, { wait = false } = {}) {
   // PR #122: every alert sent is a line of the technical log.
   console.log(JSON.stringify({ event: 'alert.sent', level: level === 'critical' ? 'critical' : level === 'info' ? 'info' : 'warning', text: String(text).replace(/<[^>]+>/g, '').slice(0, 300) }));
   const app = appStore(env);
@@ -54,7 +55,7 @@ export function alert(env, level, text) {
   }
   const backup = (why) => (level === 'info' ? false : notify((t) => telegramBackup(env, `${t}\n(The DTS app could not take this alert: ${why}.)`), level, text));
   if (!app) return backup('app not deployed');
-  return app.appAlert(level, text).then(() => true, (e) => {
+  return app.appAlert(level, text, wait).then(() => true, (e) => {
     console.log(JSON.stringify({ event: 'app.alert_handover_failed', error: String(e?.message || e) }));
     return backup('app unreachable');
   });

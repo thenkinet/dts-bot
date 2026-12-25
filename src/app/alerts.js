@@ -21,6 +21,8 @@ export const GROUP_MS = 10 * 60_000;
 export const INBOX_MS = 30 * 86_400_000;
 export const HEARTBEAT_UTC_MIN = 7 * 60;          // 07:00 UTC = 08:00 UTC+1
 export const HEARTBEAT_CHECK_MS = 30 * 60_000;    // confirmation expected within 30 min
+export const GUARD_KEY = 'guard:alive';           // the guard's last "I am alive" (alarms-door.js)
+export const GUARD_LATE_MS = 60 * 60_000;         // it says so at 07:55 UTC+1; older than this at the daily test = missing
 const pad = (t) => String(t).padStart(15, '0');
 const strip = (t) => String(t).replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 // The kind of an alert, for grouping: what comes before the first ":" ("FEED STALE", "LIQUIDITY", ...).
@@ -189,10 +191,13 @@ export class AppAlerts {
 
   async heartbeat(at) {
     if (!(await this.subs()).length) return;
-    const { msg } = await this.addInbox('info', `Daily test alert (${hm1(at)} UTC+1): alerts reach this phone.`, { test: true });
+    // Before the guard is installed there is no word of it, and nothing to miss.
+    const guard = await this.s.get(GUARD_KEY), late = Boolean(guard) && this.now() - guard.at > GUARD_LATE_MS;
+    const { msg } = await this.addInbox('info', `Daily test alert (${hm1(at)} UTC+1): alerts reach this phone.${guard && !late ? ` ${guard.text}` : ''}`, { test: true });
     const r = await this.pushAll(msg, { title: `${LEVELS.info.mark} DTS daily test`, ttl: 6 * 3600 });
     await this.s.put('hb:last', { id: msg.id, at, sent: r.sent, gone: r.gone, ackedAt: null });
     await this.s.put(`due:${pad(at + HEARTBEAT_CHECK_MS)}:hbcheck`, { id: msg.id });
+    if (late) await this.alert('warning', `The guard did not say that it is alive. Last heard ${Math.round((this.now() - guard.at) / 3_600_000)} hours ago`);
   }
   async heartbeatCheck({ id }) {
     const hb = await this.s.get('hb:last');
