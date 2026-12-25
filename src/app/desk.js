@@ -7,7 +7,7 @@
 // Called by the Worker over Durable Object RPC. Every value may carry an expiry; expired values read as absent.
 import { DurableObject } from 'cloudflare:workers';
 import { memoryStore } from './store.js';
-import { AppAlerts } from './alerts.js';
+import { AppAlerts, GUARD_KEY } from './alerts.js';
 import { VERSION } from '../version.js';
 import { TELEGRAM_BACKUP } from '../notify.js';
 
@@ -33,11 +33,15 @@ export class AppDesk extends DurableObject {
 
   // ---- alerts (PR #111) ----
   // From the engine or the front door: stored and pushed here, so the caller never waits for Apple.
-  async appAlert(level, text) {
+  // wait: answer only once the alert is saved and its reminders are set, and fail when that fails (the guard tries again).
+  async appAlert(level, text, wait = false) {
+    if (wait) { await this.alerts.alert(level, text); await this.rearm(); return true; }
     const run = this.alerts.alert(level, text).then(() => this.rearm()).catch((e) => console.log(JSON.stringify({ event: 'app.alert_failed', error: String(e?.message || e) })));
     if (this.ctx.waitUntil) this.ctx.waitUntil(run); else await run;
     return true;
   }
+  // The guard's "I am alive", once a day just before the daily test, which then mentions it.
+  async guardAlive(text) { await this.s.put(GUARD_KEY, { at: Date.now(), text }); return true; }
   pushKey() { return this.alerts.publicKey(); }
   async pushSubscribe(sub, credId, subject) { const id = await this.alerts.subscribe(sub, credId, subject); await this.rearm(); return id; }
   pushUnsubscribe(endpoint) { return this.alerts.unsubscribe(endpoint); }

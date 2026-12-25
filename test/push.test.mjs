@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 const { default: worker } = await import('../src/worker.js');
 import { encrypt, vapidHeader, makeVapid, okEndpoint } from '../src/app/webpush.js';
-import { AppAlerts, nextHeartbeat, kindOf, REPEAT_MS, REPEATS, GROUP_MS, HEARTBEAT_CHECK_MS } from '../src/app/alerts.js';
+import { Alarms } from '../src/app/alarms-door.js';
+import { AppAlerts, GUARD_KEY, nextHeartbeat, kindOf, REPEAT_MS, REPEATS, GROUP_MS, HEARTBEAT_CHECK_MS } from '../src/app/alerts.js';
 import { AppDesk } from '../src/app/desk.js';
 import { memoryStore } from '../src/app/store.js';
 import { b64u, unb64u } from '../src/app/passkey.js';
@@ -287,6 +288,40 @@ await t('Setup on an iPhone that already has its passkey (InvalidStateError) swi
   const blk = APP_HTML.slice(i, i + 500);
   assert.match(blk, /show\(\['v-signin'\]\)/);
   assert.match(blk, /prepare\('login'\)/);
+});
+
+await t('The guard\'s door: alerts reach the app with their level; a wrong level counts as a warning', async () => {
+  const got = [], app = { appAlert: async (level, text) => { got.push([level, text]); return true; }, guardAlive: async (text) => { got.push(['alive', text]); return true; } };
+  const door = new Alarms({}, { APP: { idFromName: () => 'x', get: () => app, getByName: () => app } });
+  assert.equal(await door.tell('critical', 'Guard, a test'), true); assert.equal(await door.tell('alive', 'Guard, fine'), true);
+  assert.deepEqual(got, [['critical', 'Guard, a test'], ['alive', 'Guard, fine']]);
+  app.appAlert = async () => { throw new Error('gone'); };
+  assert.equal(await door.tell('critical', 'x'), false, 'not taken: the guard tries again');
+  assert.equal(await new Alarms({}, {}).tell('alive', 'x'), false);
+});
+
+await t('The guard\'s door with the real app store: "true" only after the alert is saved; a failed save is told', async () => {
+  const st = fakeStorage(), later = [], desk = new AppDesk({ storage: st, waitUntil: (p) => later.push(p) }, {});
+  const door = new Alarms({}, { APP: { idFromName: () => 'x', get: () => desk } });
+  assert.equal(await door.tell('critical', 'Guard, a test'), true); assert.equal(await door.tell('strange', 'Guard, odd'), true);
+  assert.equal(later.length, 0, 'nothing is left for later');
+  const inbox = await desk.pushInbox(); assert.deepEqual(inbox.map((m) => m.level).sort(), ['critical', 'warning']);
+  assert.ok([...st.m.keys()].some((k) => k.includes(':repeat:')), 'the reminder is set'); assert.ok(st._alarm() != null);
+  assert.equal(await door.tell('alive', 'Guard, fine'), true); assert.equal((await desk.get(GUARD_KEY)).text, 'Guard, fine');
+  st.put = async () => { throw new Error('storage is down'); };
+  assert.equal(await door.tell('critical', 'x'), false);
+});
+
+await t('Daily test: it mentions a guard that is alive, warns when the guard went quiet, and says nothing before it is installed', async () => {
+  for (const [ago, body, warned] of [[null, /this phone\.$/, false], [5 * 60_000, /this phone\. Guard, fine$/, false], [25 * 3_600_000, /this phone\.$/, true]]) {
+    const p = await phoneSub(), ps = pushService(), now = Date.UTC(2026, 11, 28, 7, 0, 0), s = memoryStore(fakeStorage(), () => now);
+    const a = new AppAlerts(s, { now: () => now, fetchFn: ps.fetchFn, log: () => {} });
+    await a.subscribe(p.sub, 'c', 'https://x.test'); if (ago) await s.put(GUARD_KEY, { at: now - ago, text: 'Guard, fine' });
+    await a.heartbeat(now);
+    const got = await Promise.all(ps.sent.map((x) => p.decrypt(x.body)));
+    assert.match(got[0].body, body); assert.equal(got.length, warned ? 2 : 1);
+    if (warned) assert.match(got[1].body, /Last heard 25 hours ago/);
+  }
 });
 
 if (fails) { console.log(`${fails} push test(s) failed`); process.exit(1); }
