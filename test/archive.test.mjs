@@ -16,6 +16,9 @@ import { bestOffset, measure, StampCounter, ClockWatch, CLOCK_COLS } from '../sr
 import { clockSource } from '../src/archive/source-clock.js';
 import { CLOCK } from '../src/archive/schemas.js';
 import { venueEntries, H1_CLOCK_PREFIX, VENUE_PREFIXES, clockReaders } from '../src/recorder.js';
+import { deskRangeReader, inPartOrder } from '../src/archive/desk-read.js';
+import { H1_DEPTH_PREFIX, DepthRecorder, DEPTH_ROWS_PER_KEY } from '../src/depth-rec.js';
+import { paradexBookSource } from '../src/archive/source-paradex-book.js';
 import { BBO } from '../src/archive/schemas.js';
 import { binancePerpSocket } from '../src/binance-ws.js';
 import { SNAPSHOT_COLS } from '../src/feed.js';
@@ -548,6 +551,47 @@ await t('Venue clocks: the feed counts burst stamps and keeps clock rows; saved 
   assert.equal(lines[1], `hyperliquid,BTC-PERP,${hour + 5},,,,210,,10`);
   const b = (await gunzip((await bucket.get(rec.files['binance-clock'].key)).bytes)).trim().split('\n');
   assert.equal(b[1], `binance,BTCUSDT-PERP,${hour + 5},-27.5,4,8,-25,-52.5,2`);
+});
+
+// PR #240: storage lists a busy minute's parts as text (:1, :10, :2); the files must still be in time order.
+await t('A minute saved in more than ten parts is archived in time order, from the desk and from the engine', async () => {
+  const hour = Date.parse('2026-12-04T10:00:00Z'), n = BIN_TRADES_PER_KEY * 12 + 5;
+  const store = new Map();
+  for (let i = 0; i < 60; i++) {
+    const m = hour + i * 60_000, count = i === 5 ? n : 1;
+    const trades = Array.from({ length: count }, (_, j) => [m + j, m + j + 20, 91990, 0.002, -1, i * 1_000_000 + j]);
+    const quotes = Array.from({ length: count }, (_, j) => [m + j, m + j + 20, 1, 2, 3, 4]);
+    for (const [k, v] of Object.entries({ ...binanceTradeEntries(H1_BIN_SPOT_PREFIX, m, trades), ...binanceTradeEntries(H1_BIN_PERP_PREFIX, m, trades), ...binanceTradeEntries(H1_BIN_PERP_BBO_PREFIX, m, quotes, HL_BBO_COLS) })) store.set(k, v);
+  }
+  // As Durable Object storage lists it: keys in text order.
+  const list = async (prefix, from, to) => [...store.entries()].filter(([k]) => k.startsWith(prefix) && k >= h1Key(prefix, from) && k < h1Key(prefix, to)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const prefixes = [H1_BIN_SPOT_PREFIX, H1_BIN_PERP_PREFIX, H1_BIN_PERP_BBO_PREFIX];
+  const desk = { coverage: async () => ({ prefixes: Object.fromEntries(prefixes.map((p) => [p, hour])), newest: hour + 3 * H }),
+    list: async ({ prefix, start, end }) => list(prefix, Number(start.slice(prefix.length)), Number(end.slice(prefix.length))) };
+  for (const [where, readRange] of [['desk', deskRangeReader({ desk, engineRead: async () => { throw new Error('not the engine'); } })], ['engine', deskRangeReader({ desk: null, engineRead: list })]]) {
+    const bucket = new FakeBucket();
+    const rec = await archiveHour({ bucket, source: binanceLiveSource, market: 'BTCUSDT', hour, env: { H1_BINANCE_TRADES: 'on' }, readRange, now: hour + 2 * H, version: 'x' });
+    for (const name of ['spot-trades', 'perp-trades', 'perp-bbo']) {
+      const text = await gunzip((await bucket.get(rec.files[name].key)).bytes);
+      const ts = text.trim().split('\n').slice(1).map((l) => Number(l.split(',')[2]));
+      assert.equal(ts.length, 59 + n, `${where} ${name}: every row kept`);
+      assert.ok(ts.every((x, i) => !i || x >= ts[i - 1]), `${where} ${name}: in time order`);
+      assert.equal(rec.files[name].minutes, 60);
+    }
+  }
+});
+
+await t('Part order: the order book (200 rows a part) and per-account keys; other keys stay in text order', async () => {
+  const hour = Date.parse('2026-12-04T10:00:00Z');
+  const rec = new DepthRecorder(), n = DEPTH_ROWS_PER_KEY * 11 + 1;
+  for (let i = 0; i < n; i++) rec.onBook('api', { levels: (s) => [[s === 'BUY' ? 100 : 101, i + 1]], updatedAt: hour + i, seq: i }, hour + i);
+  const items = Object.entries(rec.entries(hour, h1Key)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const read = deskRangeReader({ desk: null, engineRead: async (prefix, from) => (prefix === H1_DEPTH_PREFIX && from === hour ? items : []) });
+  const out = await paradexBookSource.collect(hour, { readRange: read });
+  assert.deepEqual(out['book-top15'].lines.map((l) => Number(l.split(',')[2])), Array.from({ length: n }, (_, i) => i));
+  const a = h1Key('h1r:paradex:', hour), b = h1Key('h1r:paradex:', hour + 60_000);
+  assert.deepEqual(inPartOrder([[a, 1], [`${a}:1`, 2], [`${a}:10`, 3], [`${a}:2`, 4], [b, 5]]).map(([k]) => k), [a, `${a}:1`, `${a}:2`, `${a}:10`, b]);
+  assert.deepEqual(inPartOrder([]), []);
 });
 
 if (fails) { console.log(`\n${fails} archive test(s) FAILED`); process.exit(1); }
