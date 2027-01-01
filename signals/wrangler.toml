@@ -35,7 +35,8 @@ bucket_name = "dts-archive"
 crons = ["* * * * *"]
 
 [vars]
-ROOM = "on"                 # "off" = the room closes its feeds and stays quiet (switch, applies within a minute)
+ROOM = "off"                # PR #242 (Thierry, 1 Jan 2027, cost): paused until real signals are ready. "off" = the room closes its
+                            # feeds and sleeps; "on" = it listens again (applies within a minute of the deploy)
 PERP_RELAY_SLOT = "small-0" # the engine's relay slot; the tap never wakes it
 RELAY_BATCH_MS = "250"      # Binance perp bundles: one message every 250 ms instead of ~100 a second (cost)
 

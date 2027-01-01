@@ -14,5 +14,6 @@ Signals are computed here from our own data, beside the engine, never inside it.
 | step 3 | The engine reads contract v2 from here, paper slots only |
 
 Folders: `src/` = the room shell (DTS Execution). `lib/` and `strategies/` (from step 2) = signal maths and rules (DTS Signals).
-Status: `lookups/signals/latest.txt` in the `dts-archive` bucket, every minute. Switch: `ROOM = "off"`.
+**Paused since PR #242** (Thierry, 1 January 2027), until real signals are ready: it only listened, and being awake day and night used most of Cloudflare's free running time. To start it again: `ROOM = "on"` in `signals/wrangler.toml`.
+Status while it runs: `lookups/signals/latest.txt` in the `dts-archive` bucket, every minute. While paused, that file keeps its last text.
 Deployed by its own Workers Builds project (root directory `signals`).
